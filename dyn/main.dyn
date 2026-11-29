@@ -1,0 +1,90 @@
+// dcf: checks DCF files against schemas and converts them to JSON.
+//
+//   dcf check FILE [--schema SCHEMA]   report the first problem, or nothing
+//   dcf schema SCHEMA                  check a schema file
+//   dcf json FILE [--typed]            print FILE as JSON
+use "dcf"
+use "heap/io"
+use "heap/mem"
+use "std/fs"
+use "std/process"
+use "core/bytes"
+
+const Version: []const u8 = "0.1.0"
+const MaxFile: usize = 64 * mem.MiB
+
+fn usage() i32 {
+  io.eprintln("usage: dcf check FILE [--schema SCHEMA] | dcf schema SCHEMA | dcf json FILE [--typed] | dcf version")
+  return 2
+}
+
+fn read(arena: *mem.Arena, path: []const u8) []const u8!io.IoErr {
+  return try fs.read_all(arena, path, MaxFile)
+}
+
+fn report(arena: *mem.Arena, path: []const u8, problem: *const dcf.Problem) i32 {
+  io.eprintln("{}:{}", path, dcf.describe(arena, problem))
+  return 1
+}
+
+fn check(arena: *mem.Arena, arguments: [][]const u8) i32 {
+  if arguments.len != 1 && !(arguments.len == 3 && bytes.equal(arguments[1], "--schema")) { return usage() }
+  path := arguments[0]
+  source := read(arena, path) catch err {
+    io.eprintln("dcf: {}: {}", path, err)
+    return 1
+  }
+  problem: dcf.Problem
+  root := dcf.parse(arena, source, &problem) catch { return report(arena, path, &problem) }
+  if arguments.len == 3 {
+    schema_source := read(arena, arguments[2]) catch err {
+      io.eprintln("dcf: {}: {}", arguments[2], err)
+      return 1
+    }
+    rules := dcf.schema(arena, schema_source, &problem) catch { return report(arena, arguments[2], &problem) }
+    dcf.check(arena, root, rules, &problem) catch { return report(arena, path, &problem) }
+  }
+  return 0
+}
+
+fn check_schema(arena: *mem.Arena, arguments: [][]const u8) i32 {
+  if arguments.len != 1 { return usage() }
+  source := read(arena, arguments[0]) catch err {
+    io.eprintln("dcf: {}: {}", arguments[0], err)
+    return 1
+  }
+  problem: dcf.Problem
+  _ = dcf.schema(arena, source, &problem) catch { return report(arena, arguments[0], &problem) }
+  return 0
+}
+
+fn json(arena: *mem.Arena, arguments: [][]const u8) i32 {
+  typed := arguments.len == 2 && bytes.equal(arguments[1], "--typed")
+  if arguments.len != 1 && !typed { return usage() }
+  path := arguments[0]
+  source := read(arena, path) catch err {
+    io.eprintln("dcf: {}: {}", path, err)
+    return 1
+  }
+  problem: dcf.Problem
+  root := dcf.parse(arena, source, &problem) catch { return report(arena, path, &problem) }
+  io.println("{}", dcf.to_json(arena, root, typed))
+  return 0
+}
+
+fn main() i32 {
+  program := process.start()
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  if program.args.len < 2 { return usage() }
+  command := program.args[1]
+  rest := program.args[2..]
+  if bytes.equal(command, "check") { return check(arena, rest) }
+  if bytes.equal(command, "schema") { return check_schema(arena, rest) }
+  if bytes.equal(command, "json") { return json(arena, rest) }
+  if bytes.equal(command, "version") {
+    io.println("dcf {}", Version)
+    return 0
+  }
+  return usage()
+}

@@ -1,0 +1,10 @@
+{
+ "path": {
+  "type": "string",
+  "value": "C:\\temp\\new"
+ },
+ "regex": {
+  "type": "string",
+  "value": "^\\d+\"x\"$"
+ }
+}

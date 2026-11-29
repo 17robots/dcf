@@ -1,0 +1,480 @@
+// DCF schemas: rules read from a DCF document, and checking data against them.
+use "core/bytes"
+use "core/unicode/utf8"
+use "heap/bytes/builder"
+use "heap/mem"
+use "heap/strings"
+
+pub enum Type { String, Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, List, Table, Map }
+
+// The rule for one key. A table's rules chain through fields and next; item
+// is the rule for every list item, value for every map member's value. A
+// limit or default that is absent is nil.
+pub struct Rule {
+  name: []const u8,
+  accepts: Type,
+  doc: []const u8,
+  required: bool,
+  default: *const Value,
+  min: *const Value,
+  max: *const Value,
+  one_of: *const Value,
+  fields: *Rule,
+  next: *Rule,
+  item: *Rule,
+  value: *Rule,
+  line: usize,
+  column: usize,
+}
+
+// A schema: the rule for the document's top-level table.
+pub struct Schema { root: Rule }
+
+struct Segment { key: []const u8, index: usize, is_index: bool }
+
+struct Checker {
+  arena: *mem.Arena,
+  problem: *Problem,
+  path: [MaxDepth]Segment,
+  depth: usize,
+  err: Err,
+}
+
+// Reads a schema from source. A syntax error fails with Err.Syntax, a wrong
+// rule with Err.Schema; problem says where.
+pub fn schema(arena: *mem.Arena, source: []const u8, problem: *Problem) *const Schema!Err {
+  document := try parse(arena, source, problem)
+  result := mem.push<Schema>(arena)
+  result.root.accepts = Type.Table
+  result.root.line = 1
+  result.root.column = 1
+  checker := Checker{ arena: arena, problem: problem, err: Err.Schema }
+  result.root.fields = try build_fields(&checker, document)
+  return result
+}
+
+// Checks value, a document's top-level table, against schema. Defaults are
+// not filled in here: decode applies them.
+pub fn check(arena: *mem.Arena, value: *const Value, rules: *const Schema, problem: *Problem) !Err {
+  checker := Checker{ arena: arena, problem: problem, err: Err.Data }
+  try check_value(&checker, value, &rules.root)
+}
+
+pub fn type_name(accepts: Type) []const u8 {
+  case accepts {
+    Type.String => { return "string" }
+    Type.Bool => { return "bool" }
+    Type.I8 => { return "i8" }
+    Type.I16 => { return "i16" }
+    Type.I32 => { return "i32" }
+    Type.I64 => { return "i64" }
+    Type.U8 => { return "u8" }
+    Type.U16 => { return "u16" }
+    Type.U32 => { return "u32" }
+    Type.U64 => { return "u64" }
+    Type.F32 => { return "f32" }
+    Type.F64 => { return "f64" }
+    Type.List => { return "list" }
+    Type.Table => { return "table" }
+    Type.Map => { return "map" }
+  }
+}
+
+fn type_named(name: []const u8, found: *bool) Type {
+  found.* = true
+  if bytes.equal(name, "string") { return Type.String }
+  if bytes.equal(name, "bool") { return Type.Bool }
+  if bytes.equal(name, "int") || bytes.equal(name, "i64") || bytes.equal(name, "isize") { return Type.I64 }
+  if bytes.equal(name, "i8") { return Type.I8 }
+  if bytes.equal(name, "i16") { return Type.I16 }
+  if bytes.equal(name, "i32") { return Type.I32 }
+  if bytes.equal(name, "u8") { return Type.U8 }
+  if bytes.equal(name, "u16") { return Type.U16 }
+  if bytes.equal(name, "u32") { return Type.U32 }
+  if bytes.equal(name, "u64") || bytes.equal(name, "usize") { return Type.U64 }
+  if bytes.equal(name, "float") || bytes.equal(name, "f64") { return Type.F64 }
+  if bytes.equal(name, "f32") { return Type.F32 }
+  if bytes.equal(name, "list") { return Type.List }
+  if bytes.equal(name, "table") { return Type.Table }
+  if bytes.equal(name, "map") { return Type.Map }
+  found.* = false
+  return Type.String
+}
+
+fn integer_type(accepts: Type) bool {
+  case accepts {
+    Type.I8, Type.I16, Type.I32, Type.I64, Type.U8, Type.U16, Type.U32, Type.U64 => { return true }
+    _ => { return false }
+  }
+}
+
+fn number_type(accepts: Type) bool {
+  return integer_type(accepts) || accepts == Type.F32 || accepts == Type.F64
+}
+
+fn push_segment(checker: *Checker, key: []const u8, index: usize, is_index: bool) {
+  if checker.depth < MaxDepth {
+    checker.path[checker.depth] = Segment{ key: key, index: index, is_index: is_index }
+  }
+  checker.depth += 1
+}
+
+fn pop_segment(checker: *Checker) {
+  checker.depth -= 1
+}
+
+fn path_text(checker: *Checker) []const u8 {
+  output: builder.Builder
+  count := checker.depth
+  if count > MaxDepth { count = MaxDepth }
+  for i in 0..count {
+    segment := &checker.path[i]
+    if segment.is_index {
+      builder.append_grow(checker.arena, &output, strings.format(checker.arena, "[{}]", segment.index))
+    } else {
+      if i > 0 { builder.append_grow(checker.arena, &output, ".") }
+      builder.append_grow(checker.arena, &output, segment.key)
+    }
+  }
+  return builder.bytes(&output)
+}
+
+fn complain(checker: *Checker, line: usize, column: usize, message: []const u8) !Err {
+  checker.problem.line = line
+  checker.problem.column = column
+  checker.problem.path = path_text(checker)
+  checker.problem.message = message
+  fail checker.err
+}
+
+// ------------------------------------------------------------ building rules
+
+fn build_fields(checker: *Checker, table: *const Value) *Rule!Err {
+  first: *Rule = nil
+  last: *Rule = nil
+  member := table.first
+  for member != nil {
+    push_segment(checker, member.key, 0, false)
+    rule := try build_rule(checker, member)
+    pop_segment(checker)
+    if last == nil { first = rule } else { last.next = rule }
+    last = rule
+    member = member.next
+  }
+  return first
+}
+
+fn rule_table(checker: *Checker, value: *const Value) !Err {
+  if value.kind != Kind.Table {
+    try complain(checker, value.line, value.column, "a rule is a table: name { type = \"...\" }")
+  }
+}
+
+fn expect_kind(checker: *Checker, value: *const Value, wanted: Kind, message: []const u8) !Err {
+  if value.kind != wanted { try complain(checker, value.line, value.column, message) }
+}
+
+fn build_rule(checker: *Checker, definition: *const Value) *Rule!Err {
+  try rule_table(checker, definition)
+  rule := mem.push<Rule>(checker.arena)
+  rule.name = definition.key
+  rule.line = definition.key_line
+  rule.column = definition.key_column
+  accepts := get(definition, "type")
+  if accepts.kind == Kind.Missing {
+    try complain(checker, definition.line, definition.column, "the rule has no type")
+  }
+  try expect_kind(checker, accepts, Kind.String, "type is a string, such as \"u16\"")
+  found := false
+  rule.accepts = type_named(accepts.text, &found)
+  if !found {
+    try complain(checker, accepts.line, accepts.column, strings.format(checker.arena, "unknown type \"{}\"", accepts.text))
+  }
+  setting := definition.first
+  for setting != nil {
+    key := setting.key
+    if bytes.equal(key, "type") {
+    } else if bytes.equal(key, "doc") {
+      try expect_kind(checker, setting, Kind.String, "doc is a string")
+      rule.doc = setting.text
+    } else if bytes.equal(key, "required") {
+      try expect_kind(checker, setting, Kind.Bool, "required is true or false")
+      rule.required = setting.boolean
+    } else if bytes.equal(key, "default") {
+      rule.default = setting
+    } else if bytes.equal(key, "min") || bytes.equal(key, "max") {
+      if setting.kind != Kind.Integer && setting.kind != Kind.Float {
+        try complain(checker, setting.line, setting.column, strings.format(checker.arena, "{} is a number", key))
+      }
+      if rule.accepts == Type.Bool || rule.accepts == Type.Table {
+        try complain(checker, setting.key_line, setting.key_column,
+          strings.format(checker.arena, "{} does not apply to {}", key, type_name(rule.accepts)))
+      }
+      if bytes.equal(key, "min") { rule.min = setting } else { rule.max = setting }
+    } else if bytes.equal(key, "one_of") {
+      try expect_kind(checker, setting, Kind.List, "one_of is a list")
+      if rule.accepts != Type.String && !number_type(rule.accepts) {
+        try complain(checker, setting.key_line, setting.key_column,
+          strings.format(checker.arena, "one_of does not apply to {}", type_name(rule.accepts)))
+      }
+      rule.one_of = setting
+    } else if bytes.equal(key, "fields") {
+      if rule.accepts != Type.Table { try complain(checker, setting.key_line, setting.key_column, "fields applies to table only") }
+      try expect_kind(checker, setting, Kind.Table, "fields is a table of rules")
+      push_segment(checker, "fields", 0, false)
+      rule.fields = try build_fields(checker, setting)
+      pop_segment(checker)
+    } else if bytes.equal(key, "item") {
+      if rule.accepts != Type.List { try complain(checker, setting.key_line, setting.key_column, "item applies to list only") }
+      push_segment(checker, "item", 0, false)
+      rule.item = try build_rule(checker, setting)
+      pop_segment(checker)
+    } else if bytes.equal(key, "value") {
+      if rule.accepts != Type.Map { try complain(checker, setting.key_line, setting.key_column, "value applies to map only") }
+      push_segment(checker, "value", 0, false)
+      rule.value = try build_rule(checker, setting)
+      pop_segment(checker)
+    } else {
+      try complain(checker, setting.key_line, setting.key_column, strings.format(checker.arena, "unknown rule key \"{}\"", key))
+    }
+    setting = setting.next
+  }
+  if rule.required && rule.default != nil {
+    try complain(checker, rule.default.key_line, rule.default.key_column, "a rule cannot be required and have a default")
+  }
+  if rule.min != nil && rule.max != nil && compare(rule.min, rule.max) > 0 {
+    try complain(checker, rule.min.line, rule.min.column, "min is greater than max")
+  }
+  // A default and each one_of item must pass the rule itself.
+  data := Checker{ arena: checker.arena, problem: checker.problem, err: Err.Schema }
+  data.path = checker.path
+  data.depth = checker.depth
+  if rule.one_of != nil {
+    choices := rule.one_of
+    rule.one_of = nil
+    item := choices.first
+    for item != nil {
+      try check_value(&data, item, rule)
+      item = item.next
+    }
+    rule.one_of = choices
+  }
+  if rule.default != nil {
+    try check_value(&data, rule.default, rule)
+  }
+  return rule
+}
+
+// ------------------------------------------------------------ checking data
+
+// Sign and magnitude order for integers; binary64 order otherwise.
+fn compare(left: *const Value, right: *const Value) i32 {
+  if left.kind == Kind.Integer && right.kind == Kind.Integer {
+    if left.negative != right.negative {
+      if left.negative { return -1 }
+      return 1
+    }
+    order: i32 = 0
+    if left.magnitude < right.magnitude { order = -1 }
+    if left.magnitude > right.magnitude { order = 1 }
+    if left.negative { return -order }
+    return order
+  }
+  a := float64(left)
+  b := float64(right)
+  if a < b { return -1 }
+  if a > b { return 1 }
+  return 0
+}
+
+fn same(left: *const Value, right: *const Value) bool {
+  if left.kind == Kind.String || right.kind == Kind.String {
+    return left.kind == right.kind && bytes.equal(left.text, right.text)
+  }
+  if left.kind == Kind.Bool || right.kind == Kind.Bool {
+    return left.kind == right.kind && left.boolean == right.boolean
+  }
+  return compare(left, right) == 0
+}
+
+fn integer_fits(value: *const Value, accepts: Type) bool {
+  bits: u64 = 64
+  signed := true
+  case accepts {
+    Type.I8 => { bits = 8 }
+    Type.I16 => { bits = 16 }
+    Type.I32 => { bits = 32 }
+    Type.I64 => { bits = 64 }
+    Type.U8 => {
+      bits = 8
+      signed = false
+    }
+    Type.U16 => {
+      bits = 16
+      signed = false
+    }
+    Type.U32 => {
+      bits = 32
+      signed = false
+    }
+    _ => { signed = false }
+  }
+  if !signed {
+    if value.negative { return false }
+    if bits == 64 { return true }
+    return value.magnitude < (#cast(u64, 1) << bits)
+  }
+  limit := #cast(u64, 1) << (bits - 1)
+  if value.negative { return value.magnitude <= limit }
+  return value.magnitude < limit
+}
+
+fn kind_name(value_kind: Kind) []const u8 {
+  case value_kind {
+    Kind.Missing => { return "nothing" }
+    Kind.String => { return "a string" }
+    Kind.Integer => { return "an integer" }
+    Kind.Float => { return "a float" }
+    Kind.Bool => { return "a bool" }
+    Kind.List => { return "a list" }
+    Kind.Table => { return "a table" }
+  }
+}
+
+fn mismatch(checker: *Checker, value: *const Value, rule: *const Rule) !Err {
+  try complain(checker, value.line, value.column,
+    strings.format(checker.arena, "expected {}, found {}", type_name(rule.accepts), kind_name(value.kind)))
+}
+
+fn check_limits(checker: *Checker, value: *const Value, rule: *const Rule, amount: *const Value, what: []const u8) !Err {
+  if rule.min != nil && compare(amount, rule.min) < 0 {
+    try complain(checker, value.line, value.column, strings.format(checker.arena, "{} is below the minimum {}", what, rule.min.text))
+  }
+  if rule.max != nil && compare(amount, rule.max) > 0 {
+    try complain(checker, value.line, value.column, strings.format(checker.arena, "{} is above the maximum {}", what, rule.max.text))
+  }
+}
+
+fn count_value(count: usize) Value {
+  return Value{ kind: Kind.Integer, magnitude: count }
+}
+
+fn check_value(checker: *Checker, value: *const Value, rule: *const Rule) !Err {
+  case rule.accepts {
+    Type.String => {
+      if value.kind != Kind.String { try mismatch(checker, value, rule) }
+      amount := count_value(utf8.codepoint_count(value.text))
+      try check_limits(checker, value, rule, &amount, "the length")
+    }
+    Type.Bool => {
+      if value.kind != Kind.Bool { try mismatch(checker, value, rule) }
+    }
+    Type.F32, Type.F64 => {
+      if value.kind != Kind.Integer && value.kind != Kind.Float { try mismatch(checker, value, rule) }
+      if rule.accepts == Type.F32 {
+        narrow := #cast(f32, float64(value))
+        if narrow - narrow != 0.0 {
+          try complain(checker, value.line, value.column, "the value is out of range for f32")
+        }
+      }
+      try check_limits(checker, value, rule, value, "the value")
+    }
+    Type.List => {
+      if value.kind != Kind.List { try mismatch(checker, value, rule) }
+      amount := count_value(value.count)
+      try check_limits(checker, value, rule, &amount, "the item count")
+      if rule.item != nil {
+        item := value.first
+        index: usize = 0
+        for item != nil {
+          push_segment(checker, "", index, true)
+          try check_value(checker, item, rule.item)
+          pop_segment(checker)
+          index += 1
+          item = item.next
+        }
+      }
+    }
+    Type.Table => {
+      if value.kind != Kind.Table { try mismatch(checker, value, rule) }
+      try check_table(checker, value, rule)
+    }
+    Type.Map => {
+      if value.kind != Kind.Table { try mismatch(checker, value, rule) }
+      amount := count_value(value.count)
+      try check_limits(checker, value, rule, &amount, "the member count")
+      if rule.value != nil {
+        member := value.first
+        for member != nil {
+          push_segment(checker, member.key, 0, false)
+          try check_value(checker, member, rule.value)
+          pop_segment(checker)
+          member = member.next
+        }
+      }
+    }
+    _ => {
+      if value.kind != Kind.Integer { try mismatch(checker, value, rule) }
+      if !integer_fits(value, rule.accepts) {
+        try complain(checker, value.line, value.column,
+          strings.format(checker.arena, "{} is out of range for {}", value.text, type_name(rule.accepts)))
+      }
+      try check_limits(checker, value, rule, value, "the value")
+    }
+  }
+  if rule.one_of != nil {
+    choice := rule.one_of.first
+    for choice != nil {
+      if same(value, choice) { return }
+      choice = choice.next
+    }
+    allowed: builder.Builder
+    choice = rule.one_of.first
+    for choice != nil {
+      if choice.kind == Kind.String {
+        builder.append_grow(checker.arena, &allowed, strings.format(checker.arena, "\"{}\"", choice.text))
+      } else {
+        builder.append_grow(checker.arena, &allowed, choice.text)
+      }
+      if choice.next != nil { builder.append_grow(checker.arena, &allowed, ", ") }
+      choice = choice.next
+    }
+    try complain(checker, value.line, value.column, strings.format(checker.arena, "expected one of {}", builder.bytes(&allowed)))
+  }
+}
+
+fn find_rule(rule: *const Rule, key: []const u8) *Rule {
+  field := rule.fields
+  for field != nil {
+    if bytes.equal(field.name, key) { return field }
+    field = field.next
+  }
+  return nil
+}
+
+fn check_table(checker: *Checker, table: *const Value, rule: *const Rule) !Err {
+  member := table.first
+  for member != nil {
+    field := find_rule(rule, member.key)
+    push_segment(checker, member.key, 0, false)
+    if field == nil {
+      try complain(checker, member.key_line, member.key_column, strings.format(checker.arena, "no rule for key \"{}\"", member.key))
+    }
+    try check_value(checker, member, field)
+    pop_segment(checker)
+    member = member.next
+  }
+  field := rule.fields
+  for field != nil {
+    if field.required && get(table, field.name).kind == Kind.Missing {
+      line := table.line
+      column := table.column
+      if line == 0 {
+        line = 1
+        column = 1
+      }
+      try complain(checker, line, column, strings.format(checker.arena, "missing required key \"{}\"", field.name))
+    }
+    field = field.next
+  }
+}

@@ -1,0 +1,25 @@
+{
+ "server": {
+  "host": {
+   "type": "string",
+   "value": "localhost"
+  },
+  "tls": {
+   "enabled": {
+    "type": "bool",
+    "value": "false"
+   }
+  }
+ },
+ "point": {
+  "x": {
+   "type": "integer",
+   "value": "1"
+  },
+  "y": {
+   "type": "integer",
+   "value": "2"
+  }
+ },
+ "empty": {}
+}

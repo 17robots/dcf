@@ -1,0 +1,14 @@
+// chirp.dcf
+name = "chirp"
+port = 18090
+log = true
+
+database {
+  path = "chirp.sqlite3"
+  cache_size = 65536
+}
+
+routes = [
+  { method = "GET", path = "/" }
+  { method = "POST", path = "/login" }
+]

@@ -1,0 +1,42 @@
+{
+ "a": {
+  "type": "integer",
+  "value": "0"
+ },
+ "b": {
+  "type": "integer",
+  "value": "0"
+ },
+ "c": {
+  "type": "integer",
+  "value": "42"
+ },
+ "d": {
+  "type": "integer",
+  "value": "-17"
+ },
+ "e": {
+  "type": "integer",
+  "value": "1000000"
+ },
+ "f": {
+  "type": "integer",
+  "value": "255"
+ },
+ "g": {
+  "type": "integer",
+  "value": "65280"
+ },
+ "h": {
+  "type": "integer",
+  "value": "493"
+ },
+ "i": {
+  "type": "integer",
+  "value": "10"
+ },
+ "j": {
+  "type": "integer",
+  "value": "-16"
+ }
+}

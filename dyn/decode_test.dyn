@@ -1,0 +1,131 @@
+use "dcf"
+use "heap/mem"
+use "std/testing"
+use "core/bytes"
+
+enum Level { Debug, Info, Warn }
+
+struct Database { path: []const u8, cache_size: usize }
+struct Route { method: []const u8, path: []const u8 }
+
+struct Settings {
+  name: []const u8,
+  port: u16,
+  log: bool,
+  level: Level,
+  ratio: f32,
+  offset: i8,
+  database: Database,
+  routes: []Route,
+  ids: [3]i32,
+}
+
+const Data: []const u8 = `name = "chirp"
+level = "Warn"
+ratio = 0.5
+offset = -128
+database { path = "chirp.sqlite3" }
+routes = [
+  { method = "GET", path = "/" }
+  { method = "POST", path = "/login" }
+]
+ids = [1, -2, 3]
+`
+
+const Rules: []const u8 = `name { type = "string", required = true }
+port { type = "u16", default = 8080 }
+log { type = "bool", default = true }
+level { type = "string", one_of = ["Debug", "Info", "Warn"] }
+ratio { type = "f32" }
+offset { type = "i8" }
+database {
+  type = "table"
+  fields {
+    path { type = "string", required = true }
+    cache_size { type = "usize", default = 65536 }
+  }
+}
+routes { type = "list", item { type = "table", fields { method { type = "string" }, path { type = "string" } } } }
+ids { type = "list", item { type = "i32" } }
+`
+
+fn test_decode_with_schema() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  rules := dcf.schema(arena, Rules, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  settings := Settings{}
+  dcf.read(arena, Data, rules, &settings, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  testing.expect(bytes.equal(settings.name, "chirp"), "name")
+  testing.expect(settings.port == 8080, "port default")
+  testing.expect(settings.log, "log default")
+  testing.expect(settings.level == Level.Warn, "enum")
+  testing.expect(settings.ratio == 0.5, "f32")
+  testing.expect(settings.offset == -128, "i8")
+  testing.expect(bytes.equal(settings.database.path, "chirp.sqlite3"), "nested")
+  testing.expect(settings.database.cache_size == 65536, "nested default")
+  testing.expect(settings.routes.len == 2, "slice length")
+  testing.expect(bytes.equal(settings.routes[1].path, "/login"), "slice item")
+  testing.expect(settings.ids[1] == -2 && settings.ids[2] == 3, "array")
+}
+
+fn test_decode_without_schema() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  settings := Settings{ port: 9000 }
+  dcf.read(arena, Data, nil, &settings, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  testing.expect(settings.port == 9000, "struct default kept")
+  testing.expect(settings.database.cache_size == 0, "no schema default")
+}
+
+fn test_unknown_key() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  settings := Settings{}
+  failed := false
+  dcf.read(arena, "nmae = \"x\"\n", nil, &settings, &problem) catch err {
+    failed = err == dcf.Err.Data
+  }
+  testing.expect(failed, "a typo fails")
+  testing.expect(problem.line == 1 && problem.column == 1, "at the key")
+}
+
+fn test_range() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  settings := Settings{}
+  failed := false
+  dcf.read(arena, "offset = 200\n", nil, &settings, &problem) catch {
+    failed = true
+  }
+  testing.expect(failed, "200 does not fit i8")
+  testing.expect(problem.column == 10, "at the value")
+}
+
+fn test_schema_needs_field() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  rules := dcf.schema(arena, "extra { type = \"bool\" }\n", &problem) catch {
+    testing.expect(false, "schema parses")
+    return
+  }
+  settings := Settings{}
+  failed := false
+  dcf.read(arena, "", rules, &settings, &problem) catch err {
+    failed = err == dcf.Err.Schema
+  }
+  testing.expect(failed, "a rule with no field is a schema error")
+}

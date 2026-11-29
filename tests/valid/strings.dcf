@@ -1,0 +1,6 @@
+a = "plain"
+b = "tab\there"
+c = "quote \" and \\"
+d = "\u{48}\u{1F600}"
+e = ""
+f = "naïve ☃"

@@ -1,0 +1,10 @@
+{
+ "query": {
+  "type": "string",
+  "value": "SELECT id\n  FROM task\n\nWHERE x = \"\t\""
+ },
+ "after": {
+  "type": "integer",
+  "value": "1"
+ }
+}

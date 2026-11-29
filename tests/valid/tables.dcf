@@ -1,0 +1,6 @@
+server {
+  host = "localhost"
+  tls { enabled = false }
+}
+point { x = 1, y = 2 }
+empty {}

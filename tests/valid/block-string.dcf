@@ -1,0 +1,7 @@
+query = """
+  SELECT id
+    FROM task
+
+  WHERE x = "\t"
+  """
+after = 1

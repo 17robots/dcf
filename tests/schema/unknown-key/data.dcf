@@ -1,0 +1,3 @@
+name = "a"
+nmae = "b"
+database { path = "x" }

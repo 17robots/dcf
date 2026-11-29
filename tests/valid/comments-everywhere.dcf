@@ -1,0 +1,7 @@
+a = 1 // one
+b { // open
+  c = 2 // two
+} // close
+l = [ // list
+  1, // item
+]

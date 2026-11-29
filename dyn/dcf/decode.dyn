@@ -1,0 +1,216 @@
+// Filling Dyn values from DCF: fields by name, through #typeof.
+use "core/bytes"
+use "core/reflect"
+use "heap/mem"
+use "heap/strings"
+
+// Parses source, checks it against rules when rules is not nil, and fills
+// target. See decode.
+pub fn read<T>(arena: *mem.Arena, source: []const u8, rules: *const Schema, target: *T, problem: *Problem) !Err {
+  document := try parse(arena, source, problem)
+  if rules != nil { try check(arena, document, rules, problem) }
+  try decode(arena, document, rules, target, problem)
+}
+
+// Fills target from value, a table, by field name. Strings borrow the parse
+// arena; lists become slices pushed on arena. A field whose key is absent
+// keeps its value, or takes the schema's default. Without a schema, a key
+// with no field fails with Err.Data; with one, check has already run, and a
+// rule the struct cannot hold fails with Err.Schema.
+//
+// Field types: bool, every integer and float type, []const u8 and []u8
+// (strings), payload-free enums (from the variant's name as a string),
+// structs (tables), slices and arrays of these (lists; an array needs
+// exactly its length).
+pub fn decode<T>(arena: *mem.Arena, value: *const Value, rules: *const Schema, target: *T, problem: *Problem) !Err {
+  // Boxing T keeps the run-time type table for T and the types inside it.
+  view: any = target.*
+  _ = view
+  decoder := Checker{ arena: arena, problem: problem, err: Err.Data }
+  rule: *const Rule = nil
+  if rules != nil { rule = &rules.root }
+  try decode_into(&decoder, value, rule, #typeof(T).id, #cast(usize, target))
+}
+
+// Scalar types are not in the run-time table unless the program boxes them
+// somewhere, so they are matched here first.
+fn info_of(type_id: u64, address: usize) TypeInfo {
+  if type_id == #typeof(bool).id { return #typeof(bool) }
+  if type_id == #typeof(u8).id { return #typeof(u8) }
+  if type_id == #typeof(u16).id { return #typeof(u16) }
+  if type_id == #typeof(u32).id { return #typeof(u32) }
+  if type_id == #typeof(u64).id { return #typeof(u64) }
+  if type_id == #typeof(usize).id { return #typeof(usize) }
+  if type_id == #typeof(i8).id { return #typeof(i8) }
+  if type_id == #typeof(i16).id { return #typeof(i16) }
+  if type_id == #typeof(i32).id { return #typeof(i32) }
+  if type_id == #typeof(i64).id { return #typeof(i64) }
+  if type_id == #typeof(isize).id { return #typeof(isize) }
+  if type_id == #typeof(f32).id { return #typeof(f32) }
+  if type_id == #typeof(f64).id { return #typeof(f64) }
+  view: any
+  reflect.point(&view, type_id, address)
+  return #typeof(view)
+}
+
+fn wrong_type(decoder: *Checker, value: *const Value, info: TypeInfo) !Err {
+  try complain(decoder, value.line, value.column,
+    strings.format(decoder.arena, "{} cannot hold {}", info.name, kind_name(value.kind)))
+}
+
+fn unsupported(decoder: *Checker, value: *const Value, info: TypeInfo) !Err {
+  decoder.err = Err.Schema
+  try complain(decoder, value.line, value.column, strings.format(decoder.arena, "DCF cannot fill a field of type {}", info.name))
+}
+
+fn decode_into(decoder: *Checker, value: *const Value, rule: *const Rule, type_id: u64, address: usize) !Err {
+  info := info_of(type_id, address)
+  case info.kind {
+    TypeKind.Bool => {
+      if value.kind != Kind.Bool { try wrong_type(decoder, value, info) }
+      #cast(*bool, address).* = value.boolean
+    }
+    TypeKind.Integer => { try decode_integer(decoder, value, info, address) }
+    TypeKind.Float => {
+      if value.kind != Kind.Integer && value.kind != Kind.Float { try wrong_type(decoder, value, info) }
+      if info.size == 4 {
+        #cast(*f32, address).* = #cast(f32, float64(value))
+      } else {
+        #cast(*f64, address).* = float64(value)
+      }
+    }
+    TypeKind.Enum => { try decode_enum(decoder, value, info, address) }
+    TypeKind.Struct => { try decode_struct(decoder, value, rule, info, address) }
+    TypeKind.Slice => {
+      element := info_of(info.element_id, address)
+      if element.kind == TypeKind.Integer && element.size == 1 && value.kind == Kind.String {
+        #cast(*[]const u8, address).* = value.text
+        return
+      }
+      if value.kind != Kind.List { try wrong_type(decoder, value, info) }
+      words := (value.count * element.size + 7) / 8
+      storage := mem.push_array<u64>(decoder.arena, words)
+      base: usize = 0
+      if words > 0 { base = #cast(usize, &storage[0]) }
+      try decode_items(decoder, value, rule, info.element_id, base, element.size)
+      #cast(*usize, address).* = base
+      #cast(*usize, address + 8).* = value.count
+    }
+    TypeKind.Array => {
+      element := info_of(info.element_id, address)
+      if value.kind != Kind.List { try wrong_type(decoder, value, info) }
+      if value.count != info.length {
+        try complain(decoder, value.line, value.column,
+          strings.format(decoder.arena, "{} needs exactly {} items, found {}", info.name, info.length, value.count))
+      }
+      try decode_items(decoder, value, rule, info.element_id, address, element.size)
+    }
+    _ => { try unsupported(decoder, value, info) }
+  }
+}
+
+fn decode_items(decoder: *Checker, value: *const Value, rule: *const Rule, element_id: u64, base: usize, size: usize) !Err {
+  item_rule: *const Rule = nil
+  if rule != nil { item_rule = rule.item }
+  item := value.first
+  index: usize = 0
+  for item != nil {
+    push_segment(decoder, "", index, true)
+    try decode_into(decoder, item, item_rule, element_id, base + index * size)
+    pop_segment(decoder)
+    index += 1
+    item = item.next
+  }
+}
+
+fn decode_integer(decoder: *Checker, value: *const Value, info: TypeInfo, address: usize) !Err {
+  if value.kind != Kind.Integer { try wrong_type(decoder, value, info) }
+  signed := info.name.len > 0 && info.name[0] == 'i'
+  bits := info.size * 8
+  fits := false
+  if signed {
+    limit := #cast(u64, 1) << #cast(u64, bits - 1)
+    if value.negative { fits = value.magnitude <= limit } else { fits = value.magnitude < limit }
+  } else if !value.negative {
+    fits = bits == 64 || value.magnitude < (#cast(u64, 1) << #cast(u64, bits))
+  }
+  if !fits {
+    try complain(decoder, value.line, value.column, strings.format(decoder.arena, "{} is out of range for {}", value.text, info.name))
+  }
+  bits_value := value.magnitude
+  if value.negative { bits_value = #wrapping(0 - value.magnitude) }
+  if info.size == 1 {
+    #cast(*u8, address).* = bits_value & 0xff
+  } else if info.size == 2 {
+    #cast(*u16, address).* = bits_value & 0xffff
+  } else if info.size == 4 {
+    #cast(*u32, address).* = bits_value & 0xffffffff
+  } else {
+    #cast(*u64, address).* = bits_value
+  }
+}
+
+fn decode_enum(decoder: *Checker, value: *const Value, info: TypeInfo, address: usize) !Err {
+  for variant in info.variants {
+    if variant.type_id != 0 { try unsupported(decoder, value, info) }
+  }
+  if value.kind != Kind.String { try wrong_type(decoder, value, info) }
+  for variant in info.variants {
+    if !bytes.equal(variant.name, value.text) { continue }
+    tag := #cast(u64, variant.value)
+    if info.size == 1 {
+      #cast(*u8, address).* = tag & 0xff
+    } else if info.size == 2 {
+      #cast(*u16, address).* = tag & 0xffff
+    } else if info.size == 4 {
+      #cast(*u32, address).* = tag & 0xffffffff
+    } else {
+      #cast(*u64, address).* = tag
+    }
+    return
+  }
+  try complain(decoder, value.line, value.column, strings.format(decoder.arena, "{} has no variant \"{}\"", info.name, value.text))
+}
+
+fn decode_struct(decoder: *Checker, value: *const Value, rule: *const Rule, info: TypeInfo, address: usize) !Err {
+  if value.kind != Kind.Table { try wrong_type(decoder, value, info) }
+  member := value.first
+  for member != nil {
+    field_rule: *const Rule = nil
+    if rule != nil { field_rule = find_rule(rule, member.key) }
+    push_segment(decoder, member.key, 0, false)
+    found := false
+    for field in info.fields {
+      if !bytes.equal(field.name, member.key) { continue }
+      found = true
+      try decode_into(decoder, member, field_rule, field.type_id, address + #cast(usize, field.value))
+    }
+    if !found {
+      if rule != nil { decoder.err = Err.Schema }
+      try complain(decoder, member.key_line, member.key_column, strings.format(decoder.arena, "{} has no field \"{}\"", info.name, member.key))
+    }
+    pop_segment(decoder)
+    member = member.next
+  }
+  if rule == nil { return }
+  // Every rule needs a field, and absent keys take their defaults.
+  field_rule := rule.fields
+  for field_rule != nil {
+    matched := false
+    for field in info.fields {
+      if !bytes.equal(field.name, field_rule.name) { continue }
+      matched = true
+      if field_rule.default != nil && get(value, field_rule.name).kind == Kind.Missing {
+        push_segment(decoder, field_rule.name, 0, false)
+        try decode_into(decoder, field_rule.default, field_rule, field.type_id, address + #cast(usize, field.value))
+        pop_segment(decoder)
+      }
+    }
+    if !matched {
+      decoder.err = Err.Schema
+      try complain(decoder, field_rule.line, field_rule.column,
+        strings.format(decoder.arena, "the schema has a rule \"{}\" but {} has no such field", field_rule.name, info.name))
+    }
+    field_rule = field_rule.next
+  }
+}

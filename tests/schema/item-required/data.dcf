@@ -1,0 +1,5 @@
+name = "a"
+database { path = "x" }
+routes = [
+  { method = "GET" }
+]

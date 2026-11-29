@@ -1,0 +1,24 @@
+{
+ "routes": [
+  {
+   "method": {
+    "type": "string",
+    "value": "GET"
+   },
+   "path": {
+    "type": "string",
+    "value": "/"
+   }
+  },
+  {
+   "method": {
+    "type": "string",
+    "value": "POST"
+   },
+   "path": {
+    "type": "string",
+    "value": "/login"
+   }
+  }
+ ]
+}

@@ -1,0 +1,3 @@
+port = 1
+database { path = "x" }
+routes = [ { path = "/" } ]

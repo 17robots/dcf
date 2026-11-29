@@ -1,0 +1,10 @@
+{
+ "on": {
+  "type": "bool",
+  "value": "true"
+ },
+ "off": {
+  "type": "bool",
+  "value": "false"
+ }
+}

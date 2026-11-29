@@ -1,0 +1,23 @@
+// chirp.schema.dcf
+name { type = "string", required = true, doc = "Shown in logs." }
+port { type = "u16", default = 8080, min = 1 }
+log { type = "bool", default = false }
+database {
+  type = "table"
+  required = true
+  fields {
+    path { type = "string", required = true }
+    cache_size { type = "usize", default = 65536 }
+  }
+}
+routes {
+  type = "list"
+  min = 1
+  item {
+    type = "table"
+    fields {
+      method { type = "string", one_of = ["GET", "POST", "DELETE"] }
+      path { type = "string", required = true }
+    }
+  }
+}

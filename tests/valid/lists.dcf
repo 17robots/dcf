@@ -1,0 +1,8 @@
+empty = []
+mixed = [1, "two", 3.0, true]
+nested = [[1, 2], []]
+lines = [
+  1
+  2,
+  3,
+]

@@ -1,0 +1,3 @@
+name = "a"
+database { path = "x" }
+routes = [ { method = "PUT", path = "/" } ]

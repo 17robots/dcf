@@ -1,0 +1,26 @@
+{
+ "a": {
+  "type": "string",
+  "value": "plain"
+ },
+ "b": {
+  "type": "string",
+  "value": "tab\there"
+ },
+ "c": {
+  "type": "string",
+  "value": "quote \" and \\"
+ },
+ "d": {
+  "type": "string",
+  "value": "H😀"
+ },
+ "e": {
+  "type": "string",
+  "value": ""
+ },
+ "f": {
+  "type": "string",
+  "value": "naïve ☃"
+ }
+}

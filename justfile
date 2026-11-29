@@ -1,0 +1,17 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+dyn := env('DYN', 'dyn')
+
+build:
+    mkdir -p build
+    {{dyn}} build dyn --release --output build/dcf
+    cc -std=c99 -Wall -Wextra -Wpedantic -O2 -o build/dcf-c c/dcf_tool.c -lm
+
+test: build
+    python3 tests/run.py build/dcf
+    python3 tests/run.py build/dcf-c
+    {{dyn}} test dyn
+    cc -std=c99 -Wall -Wextra -g -fsanitize=address,undefined -o build/test-resolve c/test_resolve.c -lm
+    build/test-resolve
+
+differential: build
+    python3 tests/differential.py build/dcf build/dcf-c 3000

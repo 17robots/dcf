@@ -1,0 +1,16 @@
+{
+ "Content-Type": {
+  "type": "string",
+  "value": "text/html"
+ },
+ "a b": {
+  "type": "integer",
+  "value": "1"
+ },
+ "headers": {
+  "X-Id": {
+   "type": "string",
+   "value": "7"
+  }
+ }
+}

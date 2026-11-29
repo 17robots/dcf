@@ -1,0 +1,3 @@
+name = "a"
+port = 70000
+database { path = "x" }

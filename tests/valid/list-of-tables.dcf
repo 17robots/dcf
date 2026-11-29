@@ -1,0 +1,5 @@
+routes = [
+  { method = "GET", path = "/" }
+  { method = "POST"
+    path = "/login" }
+]

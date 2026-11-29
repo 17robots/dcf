@@ -1,0 +1,30 @@
+{
+ "a": {
+  "type": "float",
+  "value": "1.5"
+ },
+ "b": {
+  "type": "float",
+  "value": "-0.25"
+ },
+ "c": {
+  "type": "float",
+  "value": "6.02e23"
+ },
+ "d": {
+  "type": "float",
+  "value": "1e-9"
+ },
+ "e": {
+  "type": "float",
+  "value": "1000.5"
+ },
+ "f": {
+  "type": "float",
+  "value": "0.0"
+ },
+ "g": {
+  "type": "float",
+  "value": "2e+3"
+ }
+}

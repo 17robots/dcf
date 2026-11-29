@@ -1,0 +1,14 @@
+{
+ "_private": {
+  "type": "integer",
+  "value": "1"
+ },
+ "snake_case": {
+  "type": "integer",
+  "value": "2"
+ },
+ "Camel9": {
+  "type": "integer",
+  "value": "3"
+ }
+}

@@ -1,0 +1,48 @@
+{
+ "empty": [],
+ "mixed": [
+  {
+   "type": "integer",
+   "value": "1"
+  },
+  {
+   "type": "string",
+   "value": "two"
+  },
+  {
+   "type": "float",
+   "value": "3.0"
+  },
+  {
+   "type": "bool",
+   "value": "true"
+  }
+ ],
+ "nested": [
+  [
+   {
+    "type": "integer",
+    "value": "1"
+   },
+   {
+    "type": "integer",
+    "value": "2"
+   }
+  ],
+  []
+ ],
+ "lines": [
+  {
+   "type": "integer",
+   "value": "1"
+  },
+  {
+   "type": "integer",
+   "value": "2"
+  },
+  {
+   "type": "integer",
+   "value": "3"
+  }
+ ]
+}

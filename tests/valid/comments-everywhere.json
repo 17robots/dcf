@@ -1,0 +1,18 @@
+{
+ "a": {
+  "type": "integer",
+  "value": "1"
+ },
+ "b": {
+  "c": {
+   "type": "integer",
+   "value": "2"
+  }
+ },
+ "l": [
+  {
+   "type": "integer",
+   "value": "1"
+  }
+ ]
+}

@@ -1,0 +1,48 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    env:
+      DYN_VERSION: 0.1.0-preview.50
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Dyn
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v$DYN_VERSION" -R 17robots/dyn \
+            -p "dyn-$DYN_VERSION-linux-x86_64-glibc2.39.tar.gz" -D "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/dyn"
+          tar -xzf "$RUNNER_TEMP/dyn-$DYN_VERSION-linux-x86_64-glibc2.39.tar.gz" \
+            -C "$RUNNER_TEMP/dyn" --strip-components 1
+          echo "$RUNNER_TEMP/dyn/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: |
+          mkdir -p build
+          dyn build dyn --release --output build/dcf
+          cc -std=c99 -Wall -Wextra -Wpedantic -Werror -O2 -o build/dcf-c c/dcf_tool.c -lm
+
+      - name: Conformance
+        run: |
+          python3 tests/run.py build/dcf
+          python3 tests/run.py build/dcf-c
+
+      - name: C SDK under sanitizers
+        run: |
+          cc -std=c99 -Wall -Wextra -g -fsanitize=address,undefined -o build/dcf-c-asan c/dcf_tool.c -lm
+          python3 tests/run.py build/dcf-c-asan
+          cc -std=c99 -Wall -Wextra -g -fsanitize=address,undefined -o build/test-resolve c/test_resolve.c -lm
+          build/test-resolve
+
+      - name: Differential
+        run: python3 tests/differential.py build/dcf build/dcf-c 3000
+
+      # `dyn test dyn` waits for the Dyn release after preview 50, which puts
+      # slice element types in the run-time type table (see README).

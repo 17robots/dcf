@@ -58,7 +58,8 @@ dcf json FILE [--typed]            # FILE as JSON
 dcf version
 ```
 
-Build it with `just build` (needs `dyn`); the binary is `build/dcf`.
+Build it with `just build`; the binary is `build/dcf`. It needs Dyn
+0.1.0-preview.50 or later and a C99 compiler for `dcf-c`.
 
 ## Dyn SDK
 
@@ -141,3 +142,16 @@ just differential  # mutated inputs: the Dyn and C tools must agree
 
 `tests/run.py TOOL` runs the conformance suite against any implementation
 that provides the `dcf` commands, so a new SDK proves itself the same way.
+
+## Dyn versions
+
+The Dyn SDK and the tool build with Dyn 0.1.0-preview.50. Filling a slice of
+structs, such as `routes: []Route`, needs the next Dyn release: preview 50
+leaves struct element types out of the run-time type table, and `dcf.read`
+reports `DCF cannot fill a field of type` for them. Every other field type
+works with preview 50.
+
+## License
+
+MIT; see [LICENSE](LICENSE). `c/dcf.h` carries the same notice so it can be
+copied on its own.

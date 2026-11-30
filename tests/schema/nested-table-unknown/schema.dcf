@@ -1,1 +1,3 @@
-db { type = "table", fields { path { type = "string" } } }
+db: {
+  path: string
+}

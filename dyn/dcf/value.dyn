@@ -10,7 +10,8 @@ pub enum Kind { Missing, String, Integer, Float, Bool, List, Table }
 // a table's children carry their key. Integers keep their magnitude and
 // sign, so every integer from -2^63 through 2^64-1 is exact. Numbers also
 // keep their text without underscores (decimal for integers, as written for
-// floats).
+// floats). A table made by dotted keys (a.b = 1) is dotted; one written as a
+// block is not.
 pub struct Value {
   kind: Kind,
   text: []const u8,
@@ -27,6 +28,7 @@ pub struct Value {
   column: usize,
   key_line: usize,
   key_column: usize,
+  dotted: bool,
 }
 
 // The value of a key that is absent, or of a list position past the end.

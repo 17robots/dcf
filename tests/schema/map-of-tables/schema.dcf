@@ -1,0 +1,4 @@
+env: map {
+  value: string required
+  secret: bool = false
+}

@@ -20,33 +20,31 @@ struct Settings {
   ids: [3]i32,
 }
 
-const Data: []const u8 = `name = "chirp"
-level = "Warn"
+const Data: []const u8 = `name = chirp
+level = Warn
 ratio = 0.5
 offset = -128
-database { path = "chirp.sqlite3" }
+database.path = chirp.sqlite3
 routes = [
-  { method = "GET", path = "/" }
-  { method = "POST", path = "/login" }
+  { method = GET, path = / }
+  { method = POST, path = /login }
 ]
 ids = [1, -2, 3]
 `
 
-const Rules: []const u8 = `name { type = "string", required = true }
-port { type = "u16", default = 8080 }
-log { type = "bool", default = true }
-level { type = "string", one_of = ["Debug", "Info", "Warn"] }
-ratio { type = "f32" }
-offset { type = "i8" }
-database {
-  type = "table"
-  fields {
-    path { type = "string", required = true }
-    cache_size { type = "usize", default = 65536 }
-  }
+const Rules: []const u8 = `/// Shown in logs.
+name: string required
+port: u16 = 8080
+log: bool = true
+level: Debug | Info | Warn
+ratio: f32
+offset: i8
+database: {
+  path: string required
+  cache_size: usize = 65536
 }
-routes { type = "list", item { type = "table", fields { method { type = "string" }, path { type = "string" } } } }
-ids { type = "list", item { type = "i32" } }
+routes: [{ method: string, path: string }]
+ids: [i32]
 `
 
 fn test_decode_with_schema() {
@@ -118,7 +116,7 @@ fn test_schema_needs_field() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   problem: dcf.Problem
-  rules := dcf.schema(arena, "extra { type = \"bool\" }\n", &problem) catch {
+  rules := dcf.schema(arena, "extra: bool\n", &problem) catch {
     testing.expect(false, "schema parses")
     return
   }
@@ -128,4 +126,34 @@ fn test_schema_needs_field() {
     failed = err == dcf.Err.Schema
   }
   testing.expect(failed, "a rule with no field is a schema error")
+}
+
+fn test_schema_doc() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  rules := dcf.schema(arena, Rules, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  testing.expect(bytes.equal(rules.root.fields.doc, "Shown in logs."), "doc")
+  testing.expect(rules.root.fields.next.doc.len == 0, "no doc")
+}
+
+fn test_dotted_keys() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  root := dcf.parse(arena, "a.b = 1\nc = 2\na.d = x\n", &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  a := dcf.get(root, "a")
+  testing.expect(dcf.length(root) == 2 && dcf.length(a) == 2, "two tables, two members")
+  testing.expect(bytes.equal(dcf.text(dcf.get(a, "d")), "x"), "bare word")
+  _ = dcf.parse(arena, "a { b = 1 }\na.c = 2\n", &problem) catch {
+    testing.expect(problem.line == 2 && problem.column == 1, "a block and a dotted key")
+    return
+  }
+  testing.expect(false, "a block and a dotted key fail")
 }

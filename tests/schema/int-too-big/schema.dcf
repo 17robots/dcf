@@ -1,1 +1,1 @@
-n { type = "int" }
+n: int

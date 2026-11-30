@@ -1,0 +1,13 @@
+// chirp.schema.dcf
+/// Shown in logs.
+name: string required
+port: u16 = 8080 min 1
+log: bool = false
+database: {
+  path: string required
+  cache_size: usize = 65536
+} required
+routes: [{
+  method: GET | POST | DELETE
+  path: string required
+}] min 1

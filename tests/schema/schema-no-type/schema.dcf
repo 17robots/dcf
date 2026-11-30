@@ -1,1 +1,2 @@
-a { required = true }
+a:
+b: u8

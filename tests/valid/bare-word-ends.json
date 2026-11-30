@@ -1,0 +1,30 @@
+{
+  "a": [
+    {
+      "type": "string",
+      "value": "x"
+    },
+    {
+      "type": "string",
+      "value": "y"
+    }
+  ],
+  "b": {
+    "c": {
+      "type": "string",
+      "value": "z"
+    }
+  },
+  "d": {
+    "type": "string",
+    "value": "w"
+  },
+  "e": {
+    "type": "string",
+    "value": "v"
+  },
+  "f": {
+    "type": "string",
+    "value": "tab"
+  }
+}

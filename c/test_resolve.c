@@ -7,12 +7,13 @@
 #include <string.h>
 
 static const char schema_text[] =
-  "port { type = \"u16\", default = 8080 }\n"
-  "database { type = \"table\", fields { path { type = \"string\", required = true }\n"
-  "  cache_size { type = \"usize\", default = 65536 } } }\n"
-  "routes { type = \"list\", item { type = \"table\", fields { method { type = \"string\", default = \"GET\" }\n"
-  "  path { type = \"string\" } } } }\n";
-static const char data_text[] = "database { path = \"x.db\" }\nroutes = [ { path = \"/\" }, { method = \"POST\", path = \"/a\" } ]\n";
+  "port: u16 = 8080\n"
+  "database: {\n"
+  "  path: string required\n"
+  "  cache_size: usize = 65536\n"
+  "}\n"
+  "routes: [{ method: GET | POST = GET, path: string }]\n";
+static const char data_text[] = "database.path = x.db\nroutes = [ { path = / }, { method = POST, path = /a } ]\n";
 
 int main(void) {
   dcf_problem problem;

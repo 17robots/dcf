@@ -1,0 +1,4 @@
+name = chirp
+database.path = chirp.sqlite3
+routes = [{ method = GET, path = / }]
+database.cache_size = 1

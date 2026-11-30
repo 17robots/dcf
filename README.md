@@ -59,7 +59,7 @@ dcf version
 ```
 
 Build it with `just build`; the binary is `build/dcf`. It needs Dyn
-0.1.0-preview.50 or later and a C99 compiler for `dcf-c`.
+0.1.0-preview.52 or later and a C99 compiler for `dcf-c`.
 
 ## Dyn SDK
 
@@ -110,9 +110,6 @@ enums (from the variant name as a string), structs, and slices or arrays of
 these. `dcf.parse`, `dcf.get`, `dcf.at` and the value accessors read the tree
 directly. Everything lives in the arena you pass.
 
-Filling a slice of structs needs a Dyn compiler whose `#typeof` on an `any`
-finds slice element types (the change after 0.1.0-preview.50).
-
 ## C SDK
 
 ```c
@@ -145,11 +142,10 @@ that provides the `dcf` commands, so a new SDK proves itself the same way.
 
 ## Dyn versions
 
-The Dyn SDK and the tool build with Dyn 0.1.0-preview.50. Filling a slice of
-structs, such as `routes: []Route`, needs the next Dyn release: preview 50
-leaves struct element types out of the run-time type table, and `dcf.read`
-reports `DCF cannot fill a field of type` for them. Every other field type
-works with preview 50.
+The Dyn SDK and the tool build with Dyn 0.1.0-preview.52. Preview 50 and
+earlier do not build them: the pre-freeze release (preview 51) removed
+`parse.valid` and `builder.append_grow`, and `dyn fix` migrated the rest. Every field type, including slices of structs such as
+`routes: []Route`, decodes with preview 52.
 
 ## License
 

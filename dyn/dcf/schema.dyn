@@ -130,10 +130,10 @@ fn path_text(checker: *Checker) []const u8 {
   for i in 0..count {
     segment := &checker.path[i]
     if segment.is_index {
-      builder.append_grow(checker.arena, &output, strings.format(checker.arena, "[{}]", segment.index))
+      builder.append(checker.arena, &output, strings.format(checker.arena, "[{}]", segment.index))
     } else {
-      if i > 0 { builder.append_grow(checker.arena, &output, ".") }
-      builder.append_grow(checker.arena, &output, segment.key)
+      if i > 0 { builder.append(checker.arena, &output, ".") }
+      builder.append(checker.arena, &output, segment.key)
     }
   }
   return builder.bytes(&output)
@@ -432,11 +432,11 @@ fn check_value(checker: *Checker, value: *const Value, rule: *const Rule) !Err {
     choice = rule.one_of.first
     for choice != nil {
       if choice.kind == Kind.String {
-        builder.append_grow(checker.arena, &allowed, strings.format(checker.arena, "\"{}\"", choice.text))
+        builder.append(checker.arena, &allowed, strings.format(checker.arena, "\"{}\"", choice.text))
       } else {
-        builder.append_grow(checker.arena, &allowed, choice.text)
+        builder.append(checker.arena, &allowed, choice.text)
       }
-      if choice.next != nil { builder.append_grow(checker.arena, &allowed, ", ") }
+      if choice.next != nil { builder.append(checker.arena, &allowed, ", ") }
       choice = choice.next
     }
     try complain(checker, value.line, value.column, strings.format(checker.arena, "expected one of {}", builder.bytes(&allowed)))

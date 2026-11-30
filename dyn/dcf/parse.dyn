@@ -544,11 +544,11 @@ fn number(state: *Parser) *Value!Err {
   if is_float {
     value.kind = Kind.Float
     value.negative = false
-    if !parse.valid<f64>(value.text) {
+    value.float = parse.value<f64>(value.text) catch {
       state.at = start
       try failure(state, "invalid float")
+      return value
     }
-    value.float = parse.parse<f64>(value.text)
     if value.float - value.float != 0.0 {
       state.at = start
       try failure(state, "float is out of range")
@@ -557,7 +557,7 @@ fn number(state: *Parser) *Value!Err {
   }
   digits_text := value.text
   if value.negative { digits_text = digits_text[1..] }
-  magnitude := parse.u64_decimal(digits_text) catch {
+  magnitude := parse.value<u64>(digits_text) catch {
     state.at = start
     try failure(state, "integer is out of range")
     return value

@@ -14,44 +14,44 @@ pub fn to_json(arena: *mem.Arena, value: *const Value, typed: bool) []const u8 {
 
 fn json_string(arena: *mem.Arena, output: *builder.Builder, source: []const u8) {
   digits := "0123456789abcdef"
-  builder.append_grow(arena, output, "\"")
+  builder.append(arena, output, "\"")
   start: usize = 0
   for i in 0..source.len {
     byte := source[i]
     if byte != '"' && byte != '\\' && byte >= 0x20 { continue }
-    builder.append_grow(arena, output, source[start..i])
+    builder.append(arena, output, source[start..i])
     start = i + 1
     if byte == '"' {
-      builder.append_grow(arena, output, "\\\"")
+      builder.append(arena, output, "\\\"")
     } else if byte == '\\' {
-      builder.append_grow(arena, output, "\\\\")
+      builder.append(arena, output, "\\\\")
     } else if byte == '\n' {
-      builder.append_grow(arena, output, "\\n")
+      builder.append(arena, output, "\\n")
     } else if byte == '\r' {
-      builder.append_grow(arena, output, "\\r")
+      builder.append(arena, output, "\\r")
     } else if byte == '\t' {
-      builder.append_grow(arena, output, "\\t")
+      builder.append(arena, output, "\\t")
     } else {
       escape: [6]u8 = ['\\', 'u', '0', '0', digits[byte >> 4], digits[byte & 15]]
-      builder.append_grow(arena, output, escape[..])
+      builder.append(arena, output, escape[..])
     }
   }
-  builder.append_grow(arena, output, source[start..])
-  builder.append_grow(arena, output, "\"")
+  builder.append(arena, output, source[start..])
+  builder.append(arena, output, "\"")
 }
 
 fn typed_scalar(arena: *mem.Arena, output: *builder.Builder, name: []const u8, content: []const u8) {
-  builder.append_grow(arena, output, "{\"type\":\"")
-  builder.append_grow(arena, output, name)
-  builder.append_grow(arena, output, "\",\"value\":")
+  builder.append(arena, output, "{\"type\":\"")
+  builder.append(arena, output, name)
+  builder.append(arena, output, "\",\"value\":")
   json_string(arena, output, content)
-  builder.append_grow(arena, output, "}")
+  builder.append(arena, output, "}")
 }
 
 fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, typed: bool) {
   case kind(value) {
     Kind.Missing => {
-      builder.append_grow(arena, output, "null")
+      builder.append(arena, output, "null")
     }
     Kind.String => {
       if typed {
@@ -64,14 +64,14 @@ fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, 
       if typed {
         typed_scalar(arena, output, "integer", value.text)
       } else {
-        builder.append_grow(arena, output, value.text)
+        builder.append(arena, output, value.text)
       }
     }
     Kind.Float => {
       if typed {
         typed_scalar(arena, output, "float", value.text)
       } else {
-        builder.append_grow(arena, output, value.text)
+        builder.append(arena, output, value.text)
       }
     }
     Kind.Bool => {
@@ -80,30 +80,30 @@ fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, 
       if typed {
         typed_scalar(arena, output, "bool", words)
       } else {
-        builder.append_grow(arena, output, words)
+        builder.append(arena, output, words)
       }
     }
     Kind.List => {
-      builder.append_grow(arena, output, "[")
+      builder.append(arena, output, "[")
       child := value.first
       for child != nil {
         write_json(arena, output, child, typed)
-        if child.next != nil { builder.append_grow(arena, output, ",") }
+        if child.next != nil { builder.append(arena, output, ",") }
         child = child.next
       }
-      builder.append_grow(arena, output, "]")
+      builder.append(arena, output, "]")
     }
     Kind.Table => {
-      builder.append_grow(arena, output, "{")
+      builder.append(arena, output, "{")
       child := value.first
       for child != nil {
         json_string(arena, output, child.key)
-        builder.append_grow(arena, output, ":")
+        builder.append(arena, output, ":")
         write_json(arena, output, child, typed)
-        if child.next != nil { builder.append_grow(arena, output, ",") }
+        if child.next != nil { builder.append(arena, output, ",") }
         child = child.next
       }
-      builder.append_grow(arena, output, "}")
+      builder.append(arena, output, "}")
     }
   }
 }

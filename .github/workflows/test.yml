@@ -8,7 +8,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     env:
-      DYN_VERSION: 0.1.0-preview.50
+      DYN_VERSION: 0.1.0-preview.52
     steps:
       - uses: actions/checkout@v4
 
@@ -44,5 +44,5 @@ jobs:
       - name: Differential
         run: python3 tests/differential.py build/dcf build/dcf-c 3000
 
-      # `dyn test dyn` waits for the Dyn release after preview 50, which puts
-      # slice element types in the run-time type table (see README).
+      - name: Dyn SDK tests
+        run: dyn test dyn

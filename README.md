@@ -1,53 +1,62 @@
 # DCF
 
-DCF is a configuration format with schemas. Strings are always quoted, so the
-text never decides a type by guessing. A schema, written in DCF too, says
-which keys a file must have, their types, their defaults and their limits.
+DCF is a configuration format with schemas. Words are strings, numbers are
+numbers, and `true` and `false` are bools; the text never turns one into
+another by guessing. A schema says which keys a file must have, their types,
+their defaults and their limits.
 
 ```dcf
 // app.dcf
-name = "chirp"
+name = chirp
 port = 18090
-
-database {
-  path = "chirp.sqlite3"
-}
+database.path = data/chirp.sqlite3
 
 routes = [
-  { method = "GET", path = "/" }
-  { method = "POST", path = "/login" }
+  { method = GET, path = / }
+  { method = POST, path = /login }
 ]
 ```
 
 ```dcf
 // app.schema.dcf
-name { type = "string", required = true }
-port { type = "u16", default = 8080, min = 1 }
-database { type = "table", required = true, fields { path { type = "string", required = true } } }
-routes { type = "list", item { type = "table", fields {
-  method { type = "string", one_of = ["GET", "POST"] }
-  path { type = "string", required = true }
-} } }
+/// Shown in logs.
+name: string required
+port: u16 = 8080 min 1
+database: {
+  path: string required
+}
+routes: [{
+  method: GET | POST
+  path: string required
+}]
 ```
 
-If the second route said `method = "PUT"`, the check would report:
+If the second route said `method = PUT`, the check would report:
 
 ```sh
 $ dcf check app.dcf --schema app.schema.dcf
-app.dcf:11:14: routes[1].method: expected one of "GET", "POST"
+app.dcf:8:14: routes[1].method: expected one of "GET", "POST"
 ```
 
-The format and schema rules are in [SPEC.md](SPEC.md).
+Strings with spaces, escapes or other punctuation are quoted
+(`title = "Chirp: a tiny web app"`, `url = "https://example.com"`), and a
+table can also be written as a block, `database { path = data/chirp.sqlite3 }`.
+
+The format and schema rules are in [SPEC.md](SPEC.md). Version 0.2 added
+bare words, dotted keys and schema type lines; [CHANGES.md](CHANGES.md) says
+how to move 0.1 schemas with `dcf migrate-schema`.
 
 ## What is here
 
 | Path | What |
 | --- | --- |
-| [SPEC.md](SPEC.md) | DCF 0.1: the format and schemas |
+| [SPEC.md](SPEC.md) | DCF 0.2: the format and schemas |
 | [dyn/dcf](dyn/dcf) | Dyn SDK: parse, schemas, checking, filling Dyn structs |
 | [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool, built with the Dyn SDK |
 | [c/dcf.h](c/dcf.h) | C SDK: one header, C99 |
+| [examples](examples) | a configuration file and its schema |
 | [tests](tests) | the conformance suite every SDK runs |
+| [CHANGES.md](CHANGES.md) | what changed in each version, and how to migrate |
 
 ## The `dcf` tool
 
@@ -55,6 +64,7 @@ The format and schema rules are in [SPEC.md](SPEC.md).
 dcf check FILE [--schema SCHEMA]   # the first problem as FILE:LINE:COLUMN: PATH: MESSAGE
 dcf schema SCHEMA                  # check a schema file
 dcf json FILE [--typed]            # FILE as JSON
+dcf migrate-schema SCHEMA          # a DCF 0.1 schema as 0.2 type lines
 dcf version
 ```
 
@@ -139,6 +149,9 @@ just differential  # mutated inputs: the Dyn and C tools must agree
 
 `tests/run.py TOOL` runs the conformance suite against any implementation
 that provides the `dcf` commands, so a new SDK proves itself the same way.
+`tests/differential.py` generates documents and schemas (bare words, dotted
+keys, type lines, docs) and mutates the suite's files, and checks that the two
+tools give the same output or fail at the same place.
 
 ## Dyn versions
 

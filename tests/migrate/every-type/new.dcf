@@ -1,0 +1,28 @@
+// Header comment.
+
+// Second header line.
+s: string
+b: bool = true
+i: int min -5 max 16
+i8: i8
+i16: i16
+i32: i32
+i64: i64
+u8: u8
+u16: u16
+u32: u32
+u64: u64 = 18446744073709551615
+isize: isize
+usize: usize
+float: float = 1000.5
+f64: f64 min -1.5e3
+f32: f32
+
+// A comment above, after a blank line.
+list: [[u8]] max 3
+map: map {
+  a: string
+}
+empty: {}
+empty_fields: {}
+"quoted-key": string = "two words"

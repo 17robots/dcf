@@ -1,1 +1,1 @@
-code { type = "string", max = 3 }
+code: string max 3

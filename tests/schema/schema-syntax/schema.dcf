@@ -1,1 +1,1 @@
-a { type = string }
+a: [u8

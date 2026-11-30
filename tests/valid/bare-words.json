@@ -1,0 +1,128 @@
+{
+  "name": {
+    "type": "string",
+    "value": "chirp"
+  },
+  "path": {
+    "type": "string",
+    "value": "data/chirp.sqlite3"
+  },
+  "host": {
+    "type": "string",
+    "value": "localhost:8080"
+  },
+  "method": {
+    "type": "string",
+    "value": "GET"
+  },
+  "root": {
+    "type": "string",
+    "value": "/var/lib/chirp"
+  },
+  "list": [
+    {
+      "type": "string",
+      "value": "a"
+    },
+    {
+      "type": "string",
+      "value": "b"
+    },
+    {
+      "type": "string",
+      "value": "c"
+    }
+  ],
+  "hidden": {
+    "type": "string",
+    "value": ".config"
+  },
+  "here": {
+    "type": "string",
+    "value": "./run"
+  },
+  "up": {
+    "type": "string",
+    "value": "../shared"
+  },
+  "slash": {
+    "type": "string",
+    "value": "/"
+  },
+  "dot": {
+    "type": "string",
+    "value": "."
+  },
+  "private": {
+    "type": "string",
+    "value": "_x"
+  },
+  "mixed": {
+    "type": "string",
+    "value": "user@example.com"
+  },
+  "plus": {
+    "type": "string",
+    "value": "c++"
+  },
+  "target": {
+    "type": "string",
+    "value": "x86_64-none"
+  },
+  "version": {
+    "type": "string",
+    "value": "v1.2.3"
+  },
+  "words": {
+    "type": "string",
+    "value": "null"
+  },
+  "inf": {
+    "type": "string",
+    "value": "inf"
+  },
+  "enabled": {
+    "type": "string",
+    "value": "yes"
+  },
+  "almost": {
+    "type": "string",
+    "value": "truex"
+  },
+  "yes_bool": {
+    "type": "bool",
+    "value": "true"
+  },
+  "no_bool": {
+    "type": "bool",
+    "value": "false"
+  },
+  "spaced": {
+    "type": "string",
+    "value": "word"
+  },
+  "inline": {
+    "a": {
+      "type": "string",
+      "value": "b"
+    },
+    "c": {
+      "type": "string",
+      "value": "d"
+    }
+  },
+  "nested": [
+    [
+      {
+        "type": "string",
+        "value": "x"
+      }
+    ],
+    [
+      {
+        "type": "string",
+        "value": "y"
+      }
+    ]
+  ]
+}

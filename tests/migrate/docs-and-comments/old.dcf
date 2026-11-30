@@ -1,0 +1,17 @@
+// About the port.
+port {
+  // dropped: inside a rule
+  type = "u16"
+  doc = "The port.\n\nSecond paragraph."
+}
+/// Not a doc in 0.1.
+host { type = "string" }
+db {
+  type = "table"
+  fields {
+    // Where the file lives.
+    path { type = "string", doc = "A path." }
+
+    size { type = "u64" }
+  }
+}

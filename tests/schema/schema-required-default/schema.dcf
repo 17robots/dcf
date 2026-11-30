@@ -1,1 +1,1 @@
-a { type = "u8", required = true, default = 1 }
+a: u8 = 1 required

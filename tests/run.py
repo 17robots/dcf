@@ -6,6 +6,8 @@ tool. The tool must provide the dcf commands:
   TOOL check FILE [--schema S]    exit 0, or exit 1 with FILE:LINE:COLUMN: ...
                                   on stderr (the schema's path when the
                                   schema is at fault)
+  TOOL migrate-schema FILE        a DCF 0.1 schema as 0.2 type lines on
+                                  stdout, or exit 1 with FILE:LINE:COLUMN: ...
 
 usage: tests/run.py TOOL [TOOL ARGS...]"""
 import json
@@ -92,6 +94,27 @@ for directory in sorted(p for p in (HERE / "schema").iterdir() if p.is_dir()):
     found = position(result.stderr, schema if which == "schema" else data)
     if result.returncode != 1 or found != where:
         failures.append(f"schema/{directory.name}: want {which} {where}, got exit {result.returncode}: {message}")
+
+for directory in sorted(p for p in (HERE / "migrate").iterdir() if p.is_dir()):
+    count += 1
+    old = directory / "old.dcf"
+    result = run("migrate-schema", str(old))
+    message = result.stderr.decode(errors="replace").strip()
+    if (directory / "expect").exists():
+        wanted = (directory / "expect").read_text().strip()
+        found = position(result.stderr, old)
+        if result.returncode != 1 or found != wanted:
+            failures.append(f"migrate/{directory.name}: want {wanted}, got exit {result.returncode} at {found}: {message}")
+        continue
+    wanted = (directory / "new.dcf").read_bytes()
+    if result.returncode != 0 or result.stdout != wanted:
+        failures.append(f"migrate/{directory.name}: exit {result.returncode}: {message}\n"
+                        f"{result.stdout.decode(errors='replace')}")
+        continue
+    # The converted schema must read as a 0.2 schema.
+    check = run("schema", str(directory / "new.dcf"))
+    if check.returncode != 0:
+        failures.append(f"migrate/{directory.name}: new.dcf does not read: {check.stderr.decode(errors='replace').strip()}")
 
 for failure in failures:
     print("FAIL", failure)

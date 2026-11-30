@@ -1,1 +1,1 @@
-ports { type = "list", item { type = "u16" } }
+ports: [u16]

@@ -1,0 +1,12 @@
+// A comment.
+/// The name.
+/// Shown in logs.
+name: string required
+
+/// The database.
+database: {
+  /// Where it lives.
+  path: string = data/chirp.sqlite3
+}
+////
+odd: u8

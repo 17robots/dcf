@@ -1,0 +1,25 @@
+name = chirp
+path = data/chirp.sqlite3
+host = localhost:8080
+method = GET
+root = /var/lib/chirp
+list = [a, b, c]
+hidden = .config
+here = ./run
+up = ../shared
+slash = /
+dot = .
+private = _x
+mixed = user@example.com
+plus = c++
+target = x86_64-none
+version = v1.2.3
+words = null
+inf = inf
+enabled = yes
+almost = truex
+yes_bool = true
+no_bool = false
+spaced = word // a comment after a space
+inline { a = b, c = d}
+nested = [[x], [y]]

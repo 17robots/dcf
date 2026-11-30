@@ -1,1 +1,1 @@
-a { type = "bool", min = 1 }
+a: bool min 1

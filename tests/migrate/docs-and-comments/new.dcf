@@ -1,0 +1,14 @@
+// About the port.
+/// The port.
+///
+/// Second paragraph.
+port: u16
+// Not a doc in 0.1.
+host: string
+db: {
+  // Where the file lives.
+  /// A path.
+  path: string
+
+  size: u64
+}

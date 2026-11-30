@@ -1,0 +1,15 @@
+word: string = machine
+path: string = /var/lib/x
+url: string = "http://example.com"
+escaped: string = "tab\there \"q\" \\ \u{01}"
+truthy: string = "true"
+number_like: string = "1.2.3"
+dot_number: string = ".5"
+empty: string = ""
+list: [string] = [a, "b c", "true"]
+table: {
+  x: u8
+  y: {
+    z: string
+  }
+} = { x = 1, y { z = w } }

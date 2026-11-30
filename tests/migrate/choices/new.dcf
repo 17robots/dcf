@@ -1,0 +1,4 @@
+method: GET | POST | "two words" = GET
+only: "only"
+level: 1 | 2 | 4
+ratio: 1.0 | 2.5

@@ -1,0 +1,4 @@
+method { type = "string", one_of = ["GET", "POST", "two words"], default = "GET" }
+only { type = "string", one_of = ["only"] }
+level { type = "u8", one_of = [1, 2, 4] }
+ratio { type = "f64", one_of = [1, 2.5] }

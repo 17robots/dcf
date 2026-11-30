@@ -1,0 +1,78 @@
+{
+  "database": {
+    "path": {
+      "type": "string",
+      "value": "chirp.sqlite3"
+    },
+    "cache_size": {
+      "type": "integer",
+      "value": "65536"
+    }
+  },
+  "port": {
+    "type": "integer",
+    "value": "8080"
+  },
+  "a": {
+    "b": {
+      "c": {
+        "type": "integer",
+        "value": "1"
+      },
+      "d": {
+        "type": "integer",
+        "value": "2"
+      }
+    },
+    "e": {
+      "type": "integer",
+      "value": "3"
+    }
+  },
+  "x.y": {
+    "z": {
+      "type": "integer",
+      "value": "4"
+    }
+  },
+  "w": {
+    "q r": {
+      "type": "integer",
+      "value": "5"
+    }
+  },
+  "t": {
+    "u": {
+      "v": {
+        "type": "integer",
+        "value": "6"
+      }
+    }
+  },
+  "block": {
+    "inner": {
+      "deep": {
+        "type": "integer",
+        "value": "7"
+      }
+    },
+    "other": {
+      "type": "integer",
+      "value": "8"
+    }
+  },
+  "items": [
+    {
+      "k": {
+        "l": {
+          "type": "integer",
+          "value": "9"
+        },
+        "m": {
+          "type": "integer",
+          "value": "10"
+        }
+      }
+    }
+  ]
+}

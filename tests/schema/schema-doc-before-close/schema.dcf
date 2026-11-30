@@ -1,0 +1,4 @@
+db: {
+  path: string
+  /// Nothing.
+}

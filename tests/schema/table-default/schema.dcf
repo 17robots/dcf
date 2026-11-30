@@ -1,0 +1,1 @@
+db: { path: string, size: u32 } = { path = x, size = 1 }

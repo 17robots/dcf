@@ -1,0 +1,4 @@
+name = chirp
+database.path = x
+database.size = 1
+routes = [{ path = / }]

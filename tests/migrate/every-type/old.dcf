@@ -1,0 +1,26 @@
+// Header comment.
+
+// Second header line.
+s { type = "string" }
+b { type = "bool", default = true }
+i { type = "int", min = -5, max = 0x10 }
+i8 { type = "i8" }
+i16 { type = "i16" }
+i32 { type = "i32" }
+i64 { type = "i64" }
+u8 { type = "u8" }
+u16 { type = "u16" }
+u32 { type = "u32" }
+u64 { type = "u64", default = 18446744073709551615 }
+isize { type = "isize" }
+usize { type = "usize" }
+float { type = "float", default = 1_000.5 }
+f64 { type = "f64", min = -1.5e3 }
+f32 { type = "f32" }
+
+// A comment above, after a blank line.
+list { type = "list", item { type = "list", item { type = "u8" } }, max = 3 }
+map { type = "map", value { type = "table", fields { a { type = "string" } } } }
+empty { type = "table" }
+empty_fields { type = "table", fields { } }
+"quoted-key" { type = "string", default = "two words" }

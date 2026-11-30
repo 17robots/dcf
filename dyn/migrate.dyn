@@ -1,0 +1,431 @@
+// dcf migrate-schema: a DCF 0.1 schema (rule tables) as DCF 0.2 type lines.
+//
+// Each rule becomes key: TYPE [= DEFAULT] [required] [min V] [max V], its doc
+// the /// lines above it. Comment lines directly above a rule, and the lines
+// above the first rule, are kept; comments inside rule tables are dropped.
+use "dcf"
+use "core/bytes"
+use "heap/bytes/builder"
+use "heap/mem"
+use "heap/strings"
+
+struct Migration {
+  arena: *mem.Arena,
+  source: []const u8,
+  starts: []usize,
+  output: builder.Builder,
+  problem: *dcf.Problem,
+}
+
+const RuleKeys: [10][]const u8 = ["type", "doc", "required", "default", "min", "max", "one_of", "fields", "item", "value"]
+const Limits: [2][]const u8 = ["min", "max"]
+const Scalars: [16][]const u8 = ["string", "bool", "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize",
+  "float", "f64", "f32"]
+
+// The 0.2 text of the 0.1 schema in source. Errors are the 0.1 schema's, at
+// their place in source.
+pub fn migrate_schema(arena: *mem.Arena, source: []const u8, problem: *dcf.Problem) []const u8!dcf.Err {
+  root := try dcf.parse(arena, source, problem)
+  migration := Migration{ arena: arena, source: source, starts: line_starts(arena, source), problem: problem }
+  member := root.first
+  first := true
+  for member != nil {
+    try emit_rule(&migration, member, 0, "", first, true)
+    first = false
+    member = member.next
+  }
+  if first {
+    // No rules: keep the comments, up to the last line that has any.
+    last := migration.starts.len
+    for last >= 1 && line_text(&migration, last).len == 0 {
+      last -= 1
+    }
+    emit_comments(&migration, last + 1, 0, true, true)
+  }
+  text := builder.bytes(&migration.output)
+  check: dcf.Problem
+  _ = dcf.schema(arena, text, &check) catch {
+    problem.line = 1
+    problem.column = 1
+    problem.path = ""
+    problem.message = strings.format(arena, "the converted schema does not read back, at its line {}:{}: {}", check.line, check.column,
+      check.message)
+    fail .Schema
+  }
+  return text
+}
+
+fn line_starts(arena: *mem.Arena, source: []const u8) []usize {
+  count: usize = 1
+  for i in 0..source.len {
+    if source[i] == '\n' { count += 1 }
+  }
+  starts := mem.push_array<usize>(arena, count)
+  starts[0] = 0
+  line: usize = 1
+  for i in 0..source.len {
+    if source[i] == '\n' {
+      starts[line] = i + 1
+      line += 1
+    }
+  }
+  return starts
+}
+
+// Line number (from 1) without its line ending and leading whitespace.
+fn line_text(migration: *const Migration, number: usize) []const u8 {
+  start := migration.starts[number - 1]
+  end := migration.source.len
+  if number < migration.starts.len { end = migration.starts[number] - 1 }
+  text := migration.source[start..end]
+  if text.len > 0 && text[text.len - 1] == '\r' { text = text[..text.len - 1] }
+  if number == 1 && bytes.starts_with(text, "\xef\xbb\xbf") { text = text[3..] }
+  at: usize = 0
+  for at < text.len && (text[at] == ' ' || text[at] == '\t') {
+    at += 1
+  }
+  return text[at..]
+}
+
+fn complain(migration: *Migration, line: usize, column: usize, path: []const u8, message: []const u8) !dcf.Err {
+  migration.problem.line = line
+  migration.problem.column = column
+  migration.problem.path = path
+  migration.problem.message = message
+  fail .Schema
+}
+
+fn put(migration: *Migration, text: []const u8) {
+  builder.append(migration.arena, &migration.output, text)
+}
+
+fn put_indent(migration: *Migration, indent: usize) {
+  for _ in 0..indent {
+    put(migration, " ")
+  }
+}
+
+// A kept comment line; "///" and longer runs of slashes become "//" so they
+// do not read as docs.
+fn put_comment(migration: *Migration, text: []const u8, indent: usize) {
+  rest := text
+  for rest.len > 0 && rest[0] == '/' {
+    rest = rest[1..]
+  }
+  put_indent(migration, indent)
+  put(migration, "//")
+  put(migration, rest)
+  put(migration, "\n")
+}
+
+fn emit_comments(migration: *Migration, key_line: usize, indent: usize, first: bool, top: bool) {
+  if top && first {
+    for number in 1..key_line {
+      text := line_text(migration, number)
+      if text.len == 0 {
+        put(migration, "\n")
+      } else {
+        put_comment(migration, text, indent)
+      }
+    }
+    return
+  }
+  above := key_line - 1
+  for above >= 1 && bytes.starts_with(line_text(migration, above), "//") {
+    above -= 1
+  }
+  if !first && above >= 1 && line_text(migration, above).len == 0 { put(migration, "\n") }
+  for number in above + 1..key_line {
+    put_comment(migration, line_text(migration, number), indent)
+  }
+}
+
+fn join_path(arena: *mem.Arena, path: []const u8, key: []const u8) []const u8 {
+  if path.len == 0 { return key }
+  return strings.format(arena, "{}.{}", path, key)
+}
+
+fn emit_rule(migration: *Migration, rule: *const dcf.Value, indent: usize, parent: []const u8, first: bool, top: bool) !dcf.Err {
+  path := join_path(migration.arena, parent, rule.key)
+  if rule.kind != dcf.Kind.Table {
+    try complain(migration, rule.line, rule.column, path, "a rule is a table: name { type = \"...\" }")
+  }
+  emit_comments(migration, rule.key_line, indent, first, top)
+  doc := dcf.get(rule, "doc")
+  if !dcf.is_missing(doc) {
+    if doc.kind != dcf.Kind.String { try complain(migration, doc.line, doc.column, path, "doc is a string") }
+    pieces := bytes.splitter(doc.text, "\n")
+    for {
+      piece := bytes.next_split(&pieces)
+      if pieces.ended { break }
+      put_indent(migration, indent)
+      put(migration, "///")
+      if piece.len > 0 {
+        put(migration, " ")
+        put(migration, piece)
+      }
+      put(migration, "\n")
+    }
+  }
+  put_indent(migration, indent)
+  put(migration, key_text(migration.arena, rule.key))
+  put(migration, ": ")
+  try emit_type(migration, rule, indent, path, false)
+  put(migration, "\n")
+}
+
+fn known(names: []const []const u8, name: []const u8) bool {
+  for candidate in names {
+    if bytes.equal(candidate, name) { return true }
+  }
+  return false
+}
+
+fn is_float_type(name: []const u8) bool {
+  return bytes.equal(name, "float") || bytes.equal(name, "f64") || bytes.equal(name, "f32")
+}
+
+fn is_number(value: *const dcf.Value) bool {
+  return value.kind == dcf.Kind.Integer || value.kind == dcf.Kind.Float
+}
+
+// The type, then (unless the rule is a list item or map value) the default
+// and the modifiers.
+fn emit_type(migration: *Migration, rule: *const dcf.Value, indent: usize, path: []const u8, inner: bool) !dcf.Err {
+  if rule.kind != dcf.Kind.Table {
+    try complain(migration, rule.line, rule.column, path, "a rule is a table: name { type = \"...\" }")
+  }
+  setting := rule.first
+  for setting != nil {
+    if !known(RuleKeys[..], setting.key) {
+      try complain(migration, setting.key_line, setting.key_column, path, strings.format(migration.arena, "unknown rule key \"{}\"", setting.key))
+    }
+    if inner && (bytes.equal(setting.key, "default") || bytes.equal(setting.key, "required") || bytes.equal(setting.key, "min") ||
+        bytes.equal(setting.key, "max")) {
+      try complain(migration, setting.key_line, setting.key_column, path,
+        strings.format(migration.arena, "DCF 0.2 cannot write {} on a list item or map value", setting.key))
+    }
+    setting = setting.next
+  }
+  accepts := dcf.get(rule, "type")
+  if dcf.is_missing(accepts) { try complain(migration, rule.line, rule.column, path, "the rule has no type") }
+  if accepts.kind != dcf.Kind.String { try complain(migration, accepts.line, accepts.column, path, "type is a string, such as \"u16\"") }
+  name := accepts.text
+  if !known(Scalars[..], name) && !bytes.equal(name, "list") && !bytes.equal(name, "table") && !bytes.equal(name, "map") {
+    try complain(migration, accepts.line, accepts.column, path, strings.format(migration.arena, "unknown type \"{}\"", name))
+  }
+  fields := dcf.get(rule, "fields")
+  item := dcf.get(rule, "item")
+  value := dcf.get(rule, "value")
+  one_of := dcf.get(rule, "one_of")
+  if !dcf.is_missing(fields) && !bytes.equal(name, "table") {
+    try complain(migration, fields.key_line, fields.key_column, path, "fields applies to table only")
+  }
+  if !dcf.is_missing(item) && !bytes.equal(name, "list") {
+    try complain(migration, item.key_line, item.key_column, path, "item applies to list only")
+  }
+  if !dcf.is_missing(value) && !bytes.equal(name, "map") {
+    try complain(migration, value.key_line, value.key_column, path, "value applies to map only")
+  }
+  if !dcf.is_missing(one_of) {
+    try emit_choice(migration, one_of, name, path)
+  } else if bytes.equal(name, "table") {
+    if !dcf.is_missing(fields) && fields.kind != dcf.Kind.Table {
+      try complain(migration, fields.line, fields.column, path, "fields is a table of rules")
+    }
+    if dcf.length(fields) == 0 {
+      put(migration, "{}")
+    } else {
+      put(migration, "{\n")
+      member := fields.first
+      first := true
+      for member != nil {
+        try emit_rule(migration, member, indent + 2, path, first, false)
+        first = false
+        member = member.next
+      }
+      put_indent(migration, indent)
+      put(migration, "}")
+    }
+  } else if bytes.equal(name, "list") {
+    if dcf.is_missing(item) {
+      try complain(migration, accepts.line, accepts.column, path, "DCF 0.2 lists need an item type: add item { type = \"...\" }")
+    }
+    put(migration, "[")
+    try emit_type(migration, item, indent, path, true)
+    put(migration, "]")
+  } else if bytes.equal(name, "map") {
+    if dcf.is_missing(value) {
+      try complain(migration, accepts.line, accepts.column, path, "DCF 0.2 maps need a value type: add value { type = \"...\" }")
+    }
+    put(migration, "map ")
+    try emit_type(migration, value, indent, path, true)
+  } else {
+    put(migration, name)
+  }
+  if inner { return }
+  default := dcf.get(rule, "default")
+  if !dcf.is_missing(default) {
+    put(migration, " = ")
+    put(migration, value_text(migration.arena, default))
+  }
+  required := dcf.get(rule, "required")
+  if !dcf.is_missing(required) {
+    if required.kind != dcf.Kind.Bool { try complain(migration, required.line, required.column, path, "required is true or false") }
+    if required.boolean { put(migration, " required") }
+  }
+  for limit_name in Limits[..] {
+    limit := dcf.get(rule, limit_name)
+    if dcf.is_missing(limit) { continue }
+    if !is_number(limit) {
+      try complain(migration, limit.line, limit.column, path, strings.format(migration.arena, "{} is a number", limit_name))
+    }
+    if bytes.equal(name, "bool") || bytes.equal(name, "table") {
+      try complain(migration, limit.key_line, limit.key_column, path, strings.format(migration.arena, "{} does not apply to {}", limit_name, name))
+    }
+    put(migration, " ")
+    put(migration, limit_name)
+    put(migration, " ")
+    put(migration, limit.text)
+  }
+}
+
+// one_of as a choice. Integers in a float rule's one_of are written as floats
+// so the choice stays a float choice.
+fn emit_choice(migration: *Migration, one_of: *const dcf.Value, name: []const u8, path: []const u8) !dcf.Err {
+  if one_of.kind != dcf.Kind.List { try complain(migration, one_of.line, one_of.column, path, "one_of is a list") }
+  if !bytes.equal(name, "string") && !known(Scalars[2..], name) {
+    try complain(migration, one_of.key_line, one_of.key_column, path, strings.format(migration.arena, "one_of does not apply to {}", name))
+  }
+  if one_of.count == 0 { try complain(migration, one_of.line, one_of.column, path, "one_of is empty") }
+  choice := one_of.first
+  for choice != nil {
+    fits := false
+    if bytes.equal(name, "string") {
+      fits = choice.kind == dcf.Kind.String
+    } else if is_float_type(name) {
+      fits = is_number(choice)
+    } else {
+      fits = choice.kind == dcf.Kind.Integer
+    }
+    if !fits {
+      try complain(migration, choice.line, choice.column, path, strings.format(migration.arena, "the one_of item does not fit {}", name))
+    }
+    if choice != one_of.first { put(migration, " | ") }
+    if choice.kind == dcf.Kind.String {
+      if one_of.count > 1 && bareable(choice.text) {
+        put(migration, choice.text)
+      } else {
+        put(migration, quote(migration.arena, choice.text))
+      }
+    } else {
+      put(migration, choice.text)
+      if choice.kind == dcf.Kind.Integer && is_float_type(name) { put(migration, ".0") }
+    }
+    choice = choice.next
+  }
+}
+
+fn word_byte(byte: u8) bool {
+  return bytes.ascii_is_alpha(byte) || bytes.ascii_is_digit(byte) || byte == '_' || byte == '-' || byte == '.' || byte == '/' ||
+    byte == ':' || byte == '@' || byte == '+'
+}
+
+// Whether text reads back as the same string when written as a bare word.
+fn bareable(text: []const u8) bool {
+  if text.len == 0 || bytes.equal(text, "true") || bytes.equal(text, "false") || bytes.contains(text, "//") { return false }
+  first := text[0]
+  if first == '.' {
+    if text.len > 1 && bytes.ascii_is_digit(text[1]) { return false }
+  } else if !bytes.ascii_is_alpha(first) && first != '_' && first != '/' { return false }
+  for byte in text {
+    if !word_byte(byte) { return false }
+  }
+  return true
+}
+
+fn bare_key(text: []const u8) bool {
+  if text.len == 0 || !(bytes.ascii_is_alpha(text[0]) || text[0] == '_') { return false }
+  for byte in text {
+    if !(bytes.ascii_is_alpha(byte) || bytes.ascii_is_digit(byte) || byte == '_') { return false }
+  }
+  return true
+}
+
+fn key_text(arena: *mem.Arena, key: []const u8) []const u8 {
+  if bare_key(key) { return key }
+  return quote(arena, key)
+}
+
+fn quote(arena: *mem.Arena, text: []const u8) []const u8 {
+  output: builder.Builder
+  builder.append(arena, &output, "\"")
+  for byte in text {
+    if byte == '"' {
+      builder.append(arena, &output, "\\\"")
+    } else if byte == '\\' {
+      builder.append(arena, &output, "\\\\")
+    } else if byte == '\n' {
+      builder.append(arena, &output, "\\n")
+    } else if byte == '\r' {
+      builder.append(arena, &output, "\\r")
+    } else if byte == '\t' {
+      builder.append(arena, &output, "\\t")
+    } else if byte < 0x20 || byte == 0x7f {
+      digits := "0123456789abcdef"
+      escape: [6]u8 = ['\\', 'u', '{', digits[byte >> 4], digits[byte & 15], '}']
+      builder.append(arena, &output, escape[..])
+    } else {
+      single: [1]u8 = [byte]
+      builder.append(arena, &output, single[..])
+    }
+  }
+  builder.append(arena, &output, "\"")
+  return builder.bytes(&output)
+}
+
+// value in data syntax, on one line.
+fn value_text(arena: *mem.Arena, value: *const dcf.Value) []const u8 {
+  case value.kind {
+    dcf.Kind.String => {
+      if bareable(value.text) { return value.text }
+      return quote(arena, value.text)
+    }
+    dcf.Kind.Bool => {
+      if value.boolean { return "true" }
+      return "false"
+    }
+    dcf.Kind.List => {
+      output: builder.Builder
+      builder.append(arena, &output, "[")
+      item := value.first
+      for item != nil {
+        builder.append(arena, &output, value_text(arena, item))
+        if item.next != nil { builder.append(arena, &output, ", ") }
+        item = item.next
+      }
+      builder.append(arena, &output, "]")
+      return builder.bytes(&output)
+    }
+    dcf.Kind.Table => {
+      if value.count == 0 { return "{}" }
+      output: builder.Builder
+      builder.append(arena, &output, "{ ")
+      member := value.first
+      for member != nil {
+        builder.append(arena, &output, key_text(arena, member.key))
+        if member.kind == dcf.Kind.Table {
+          builder.append(arena, &output, " ")
+        } else {
+          builder.append(arena, &output, " = ")
+        }
+        builder.append(arena, &output, value_text(arena, member))
+        if member.next != nil { builder.append(arena, &output, ", ") }
+        member = member.next
+      }
+      builder.append(arena, &output, " }")
+      return builder.bytes(&output)
+    }
+    _ => { return value.text }
+  }
+}

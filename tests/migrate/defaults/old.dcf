@@ -1,0 +1,10 @@
+word { type = "string", default = "machine" }
+path { type = "string", default = "/var/lib/x" }
+url { type = "string", default = "http://example.com" }
+escaped { type = "string", default = "tab\there \"q\" \\ \u{1}" }
+truthy { type = "string", default = "true" }
+number_like { type = "string", default = "1.2.3" }
+dot_number { type = "string", default = ".5" }
+empty { type = "string", default = "" }
+list { type = "list", item { type = "string" }, default = ["a", "b c", "true"] }
+table { type = "table", fields { x { type = "u8" }, y { type = "table", fields { z { type = "string" } } } }, default { x = 1, y { z = "w" } } }

@@ -1,4 +1,4 @@
-env: map [{
-  value: string required
+env?: map { {
+  value: string
   secret: bool = false
-}]
+} }

@@ -1,6 +1,51 @@
 # Changes
 
-## 0.2.0 (unreleased)
+## 0.3.0
+
+Cleaner schemas, durations/sizes, overlay merging, and first-class tooling.
+
+### Data
+- **Durations and byte sizes:** `500ns`, `100us`, `250ms`, `5s`, `10m`, `2h`,
+  `7d` (`duration`, stored as `u64` nanoseconds) and `512B`, `10KB`, `2MB`,
+  `1GB`, `1TB`, `4KiB`, `64MiB`, `2GiB`, `1TiB` (`size`, stored as `u64`
+  bytes).
+- **`key = { ... }` accepted:** table members may be written either
+  `key { ... }` or `key = { ... }`; `dcf fmt` canonicalizes to `key { ... }`.
+- **Quoting hints:** parse errors on unquoted URLs (`https://...`) or
+  digit-leading tokens (`127.0.0.1:8080`) quote the exact offending token in
+  the diagnostic message.
+
+### Schemas
+- **Required by default + `?` for optional:** `key: TYPE` is required,
+  `key?: TYPE` is optional with no default, and `key: TYPE = DEFAULT` is
+  optional with a default (`?` + `= DEFAULT` is an error). The `required`
+  modifier is removed.
+- **`map { TYPE }`:** maps now use braces (`map { string max 256 }`) so braces
+  always mean tables/maps and brackets always mean lists (`map { [string] }`).
+- **Top-level non-recursive `type` aliases:** `type Port = u16 min 1`,
+  `type Route = { method: Method, path: string }`. Fields literally named
+  `type:` continue to work normally.
+- **`duration` and `size` schema types:** bounded by unit-matched `min`/`max`
+  and usable in choices (`500ms | 1s | 5s`).
+
+### Tooling & SDKs
+- **Overlay merging & resolution:** `dcf.merge` / `dcf_merge` recursively merge
+  tables while replacing scalars and lists; `dcf.resolve` fills schema defaults
+  into tables, lists, and maps; CLI `check` and `json` accept multiple overlay
+  files and `--resolve`.
+- **`dcf fmt [--check] [--write] [--schema]`:** canonical formatter for `.dcf`
+  and `.schema.dcf`.
+- **`dcf json-schema SCHEMA`:** exports DCF 0.3 schemas to JSON Schema draft
+  2020-12 (`$defs`, `required`, `minimum`/`maximum`, `enum`, `description`).
+- **`dcf lsp`:** built-in Language Server (diagnostics with `//@schema` /
+  sibling schema discovery, hover with `///` docs, key/type/choice completion,
+  alias go-to-definition, formatting, and quoting quick-fixes).
+- **Editor grammars:** TextMate (`editors/textmate/dcf.tmLanguage.json`) and
+  Tree-sitter (`editors/tree-sitter-dcf/`) grammars.
+- **`dcf migrate-schema`:** converts both DCF 0.1 rule tables and DCF 0.2
+  type-line schemas to DCF 0.3.
+
+## 0.2.0
 
 A less noisy syntax. Every 0.1 data file reads the same in 0.2; schemas move
 to type lines.

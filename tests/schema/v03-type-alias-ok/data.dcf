@@ -1,0 +1,3 @@
+primary { host = api.local }
+backups = [{ host = b1.local, port = 8443 }]
+type = http

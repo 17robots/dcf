@@ -34,7 +34,8 @@ corpus = data_corpus + schema_corpus + old_corpus
 pieces = [b"=", b"{", b"}", b"[", b"]", b",", b"\n", b"\r\n", b"\r", b"\"", b"`", b'"""', b"//", b"\\", b"\\u{",
           b"0x", b"-", b"_", b".", b"e", b"1", b"0", b"true", b"key", b" ", b"\t", b"\x00", b"\xff", b"\xe2\x98\x83",
           b"/", b":", b"@", b"+", b"|", b"///", b"a.b", b".5", b"1.2.3", b"http://", b"word", b"required", b"min ",
-          b"max ", b"map ", b"map [", b"string", b"u8", b"[u16]", b"[u16 min 1]", b": ", b" | ", b"= "]
+          b"max ", b"map ", b"map {", b"map [", b"string", b"u8", b"[u16]", b"[u16 min 1]", b": ", b"?: ", b" | ",
+          b"= ", b"type ", b"5s", b"100ms", b"64KiB", b"duration", b"size"]
 
 GOOD_WORDS = ["chirp", "GET", "POST", "a", "b.c", "/var/lib", "./x", "../y", ".hidden", ".", "/", "_u", "x86_64-none",
               "user@host", "c++", "localhost:8080", "v1.2.3", "truex", "null", "inf", "yes", "map", "string", "u8",
@@ -63,7 +64,7 @@ def mutate(data, pool):
 
 def number():
     return rng.choice(["0", "1", "-1", "7", "300", "65536", "-129", "1.5", "-0.25", "1e3", "0xff", "1_000",
-                       "18446744073709551615", "9223372036854775808", "1e400"])
+                       "18446744073709551615", "9223372036854775808", "1e400", "5s", "100ms", "4KiB", "16MiB"])
 
 
 class Noise:
@@ -113,7 +114,8 @@ def data_member(depth, used):
         # Dotted: reuse a prefix sometimes, so dotted tables spread.
         key = rng.choice(["t", "t.u", key]) + "." + key
     if depth < 3 and rng.random() < 0.2:
-        return key + " { " + ", ".join(data_member(depth + 1, set()) for _ in range(rng.randint(0, 3))) + " }"
+        sep = rng.choice([" ", " = "])
+        return key + sep + "{ " + ", ".join(data_member(depth + 1, set()) for _ in range(rng.randint(0, 3))) + " }"
     return key + rng.choice([" = ", "=", " =  "]) + data_value(depth)
 
 
@@ -128,18 +130,30 @@ def document():
 
 INTEGERS = ["int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize"]
 FLOATS = ["float", "f64", "f32"]
+DURATIONS = ["10ms", "100ms", "500ms", "1s", "5s", "1m"]
+SIZES = ["64B", "4KiB", "64KiB", "1MiB", "16MiB"]
 
 
 def gen_inner_modifiers(inner):
     modifiers = []
-    if inner[0] == "scalar" and inner[1] in INTEGERS + FLOATS or inner[0] in ("list", "map") or \
+    if inner[0] == "scalar" and inner[1] == "duration":
+        if rng.random() < 0.35:
+            modifiers.append("min " + ("10ms" if not bad() else rng.choice(["5s", "10", "x"])))
+        if rng.random() < 0.35:
+            modifiers.append("max " + ("1m" if not bad() else rng.choice(["1ms", "10"])))
+    elif inner[0] == "scalar" and inner[1] == "size":
+        if rng.random() < 0.35:
+            modifiers.append("min " + ("64B" if not bad() else rng.choice(["1MiB", "10", "x"])))
+        if rng.random() < 0.35:
+            modifiers.append("max " + ("16MiB" if not bad() else rng.choice(["1B", "10"])))
+    elif inner[0] == "scalar" and inner[1] in INTEGERS + FLOATS or inner[0] in ("list", "map") or \
             inner[0] == "scalar" and inner[1] == "string" or bad():
         if rng.random() < 0.35:
-            modifiers.append("min " + ("0" if not bad() else rng.choice(["5", "x", "-1"])))
+            modifiers.append("min " + ("0" if not bad() else rng.choice(["5", "x", "-1", "5s"])))
         if rng.random() < 0.35:
-            modifiers.append("max " + ("100" if not bad() else rng.choice(["0", "2.5"])))
+            modifiers.append("max " + ("100" if not bad() else rng.choice(["0", "2.5", "4KiB"])))
     if bad():
-        modifiers.append(rng.choice(["required", "= 1", "bogus"]))
+        modifiers.append(rng.choice(["required", "= 1", "?", "bogus"]))
     rng.shuffle(modifiers)
     return modifiers
 
@@ -155,7 +169,7 @@ def gen_type(depth):
         value = gen_type(depth + 1)
         return ("map", value, gen_inner_modifiers(value))
     if pick < 0.45:
-        kind = rng.choice(["word", "word", "int", "float", "bool"])
+        kind = rng.choice(["word", "word", "int", "float", "bool", "duration", "size"])
         count = rng.randint(1, 4)
         if kind == "word":
             values = rng.sample(GOOD_WORDS[:16] + ["\"quoted\"", "`raw`"], count)
@@ -165,14 +179,18 @@ def gen_type(depth):
             values = [str(v) for v in rng.sample(range(-5, 50), count)]
         elif kind == "float":
             values = [f"{v}.5" for v in rng.sample(range(0, 20), count)]
+        elif kind == "duration":
+            values = rng.sample(DURATIONS, min(count, len(DURATIONS)))
+        elif kind == "size":
+            values = rng.sample(SIZES, min(count, len(SIZES)))
         else:
             values = rng.sample(["true", "false"], min(count, 2))
             if len(values) == 1:
                 values.append(values[0])
         if bad():
-            values.append(rng.choice(["1", "x", "true", "2.5"]))
+            values.append(rng.choice(["1", "x", "true", "2.5", "5s"]))
         return ("choice", kind, values)
-    return ("scalar", rng.choice(["string", "bool"] + INTEGERS + FLOATS) if not bad() else
+    return ("scalar", rng.choice(["string", "bool", "duration", "size"] + INTEGERS + FLOATS) if not bad() else
             rng.choice(["text", "list", "table", "true"]))
 
 
@@ -182,20 +200,32 @@ def gen_members(depth, count):
     for _ in range(count):
         key = fresh_key(used)
         t = gen_type(depth)
-        required = rng.random() < 0.3
+        optional = rng.random() < 0.4
         default = None
-        if not required and rng.random() < 0.3 or bad():
+        if not optional and rng.random() < 0.35 or (optional and bad()):
             default = gen_value(t, 2)
-        modifiers = ["required"] if required else []
-        if t[0] == "scalar" and t[1] in INTEGERS + FLOATS or t[0] in ("list", "map") or \
+        modifiers = []
+        if bad() and rng.random() < 0.2:
+            modifiers.append("required")
+        if t[0] == "scalar" and t[1] == "duration":
+            if rng.random() < 0.35:
+                modifiers.append("min " + ("10ms" if not bad() else rng.choice(["5s", "10"])))
+            if rng.random() < 0.35:
+                modifiers.append("max " + ("1m" if not bad() else rng.choice(["1ms", "10"])))
+        elif t[0] == "scalar" and t[1] == "size":
+            if rng.random() < 0.35:
+                modifiers.append("min " + ("64B" if not bad() else rng.choice(["1MiB", "10"])))
+            if rng.random() < 0.35:
+                modifiers.append("max " + ("16MiB" if not bad() else rng.choice(["1B", "10"])))
+        elif t[0] == "scalar" and t[1] in INTEGERS + FLOATS or t[0] in ("list", "map") or \
                 t[0] == "scalar" and t[1] == "string" or bad():
             if rng.random() < 0.4:
-                modifiers.append("min " + ("0" if not bad() else rng.choice(["5", "x", "-1"])))
+                modifiers.append("min " + ("0" if not bad() else rng.choice(["5", "x", "-1", "5s"])))
             if rng.random() < 0.4:
-                modifiers.append("max " + ("100" if not bad() else rng.choice(["0", "2.5"])))
+                modifiers.append("max " + ("100" if not bad() else rng.choice(["0", "2.5", "4KiB"])))
         rng.shuffle(modifiers)
         doc = rng.choice(["Doc.", "Two☃", ""]) if rng.random() < 0.2 else None
-        members.append((key, t, default, modifiers, doc))
+        members.append((key, t, optional, default, modifiers, doc))
     return members
 
 
@@ -210,8 +240,8 @@ def render_type(t, indent):
     if t[0] == "map":
         mods = (" " + " ".join(t[2])) if t[2] else ""
         if bad():
-            return "map " + render_type(t[1], indent)
-        return "map" + rng.choice([" ", " ", ""]) + "[" + render_type(t[1], indent) + mods + "]"
+            return rng.choice(["map " + render_type(t[1], indent), "map [" + render_type(t[1], indent) + mods + "]"])
+        return "map" + rng.choice([" ", " ", ""]) + "{ " + render_type(t[1], indent) + mods + " }"
     if not t[1]:
         return "{}"
     inner = indent + "  "
@@ -220,12 +250,13 @@ def render_type(t, indent):
 
 def render_members(members, indent):
     out = ""
-    for key, t, default, modifiers, doc in members:
+    for key, t, optional, default, modifiers, doc in members:
         if doc is not None:
             out += indent + "/// " + doc + "\n"
             if bad():
                 out += "\n"
-        line = indent + key + rng.choice([": ", ":", " : "]) + render_type(t, indent)
+        q = "?" if optional else ""
+        line = indent + key + q + rng.choice([": ", ":", " : "]) + render_type(t, indent)
         if default is not None:
             line += " = " + default
         if modifiers:
@@ -245,6 +276,10 @@ def gen_value(t, depth):
             return rng.choice(GOOD_WORDS + ["\"two words\"", "`raw`"])
         if name == "bool":
             return rng.choice(["true", "false"])
+        if name == "duration":
+            return rng.choice(DURATIONS)
+        if name == "size":
+            return rng.choice(SIZES)
         if name in INTEGERS:
             return str(rng.randint(0, 100))
         if name in FLOATS:
@@ -256,26 +291,26 @@ def gen_value(t, depth):
         used = set()
         return "{ " + ", ".join(render_data_member(fresh_key(used), t[1], depth + 1, "")
                                 for _ in range(rng.randint(0, 3))) + " }"
-    present = [m for m in t[1] if "required" in m[3] or rng.random() < 0.6 or bad()]
+    present = [m for m in t[1] if (not m[2] and m[3] is None) or rng.random() < 0.6 or bad()]
     return "{ " + ", ".join(render_data_member(m[0], m[1], depth + 1, "") for m in present) + " }"
 
 
 def render_data_member(key, t, depth, prefix):
     value = gen_value(t, depth)
     if value.startswith("{"):
-        return prefix + key + " " + value
+        return prefix + key + rng.choice([" ", " = "]) + value
     return prefix + key + " = " + value
 
 
 def gen_data(members):
     lines = []
-    for key, t, default, modifiers, doc in members:
-        if "required" not in modifiers and rng.random() < 0.3 and not bad():
+    for key, t, optional, default, modifiers, doc in members:
+        is_req = not optional and default is None
+        if not is_req and rng.random() < 0.3 and not bad():
             continue
         if t[0] == "table" and t[1] and rng.random() < 0.4:
-            # Dotted keys, spread through the file.
             for inner in t[1]:
-                if "required" in inner[3] or rng.random() < 0.6:
+                if (not inner[2] and inner[3] is None) or rng.random() < 0.6:
                     lines.insert(rng.randint(0, len(lines)), render_data_member(inner[0], inner[1], 1, key + "."))
             continue
         lines.insert(rng.randint(0, len(lines)), render_data_member(key, t, 0, ""))
@@ -286,8 +321,11 @@ def gen_data(members):
 
 def schema_and_data():
     Noise.rate = rng.choice([0.0, 0.0, 0.0, 0.03, 0.15])
+    prefix = ""
+    if rng.random() < 0.35:
+        prefix = "type Port = u16 min 1\ntype Tag = string min 1 max 32\n"
     members = gen_members(0, rng.randint(1, 6))
-    text = render_members(members, "")
+    text = prefix + render_members(members, "")
     if bad():
         text += "/// dangling\n"
     return text.encode(), gen_data(members)

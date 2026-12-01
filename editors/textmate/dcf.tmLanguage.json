@@ -1,0 +1,137 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "DCF",
+  "scopeName": "source.dcf",
+  "fileTypes": ["dcf", "schema.dcf"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#type_alias" },
+    { "include": "#strings" },
+    { "include": "#booleans" },
+    { "include": "#numbers" },
+    { "include": "#schema_keywords" },
+    { "include": "#schema_types" },
+    { "include": "#keys" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.dcf",
+          "match": "///.*$"
+        },
+        {
+          "name": "meta.preprocessor.dcf",
+          "match": "//@schema\\b.*$"
+        },
+        {
+          "name": "comment.line.double-slash.dcf",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "type_alias": {
+      "match": "^\\s*(type)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(=)",
+      "captures": {
+        "1": { "name": "keyword.declaration.type.dcf" },
+        "2": { "name": "entity.name.type.dcf" },
+        "3": { "name": "keyword.operator.assignment.dcf" }
+      }
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.dcf",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            { "include": "#escapes" }
+          ]
+        },
+        {
+          "name": "string.quoted.double.dcf",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            { "include": "#escapes" }
+          ]
+        },
+        {
+          "name": "string.quoted.raw.dcf",
+          "begin": "`",
+          "end": "`"
+        }
+      ]
+    },
+    "escapes": {
+      "name": "constant.character.escape.dcf",
+      "match": "\\\\([\"\\\\nrt]|u\\{[0-9A-Fa-f]{1,6}\\})"
+    },
+    "booleans": {
+      "name": "constant.language.boolean.dcf",
+      "match": "\\b(true|false)\\b"
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.unit.dcf",
+          "match": "\\b(?:0|[1-9](?:_?[0-9])*)(?:ns|us|ms|s|m|h|d|KiB|MiB|GiB|TiB|KB|MB|GB|TB|B)\\b"
+        },
+        {
+          "name": "constant.numeric.hex.dcf",
+          "match": "-?0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*\\b"
+        },
+        {
+          "name": "constant.numeric.octal.dcf",
+          "match": "-?0o[0-7](?:_?[0-7])*\\b"
+        },
+        {
+          "name": "constant.numeric.binary.dcf",
+          "match": "-?0b[01](?:_?[01])*\\b"
+        },
+        {
+          "name": "constant.numeric.float.dcf",
+          "match": "-?(?:0|[1-9](?:_?[0-9])*)(?:\\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*)"
+        },
+        {
+          "name": "constant.numeric.integer.dcf",
+          "match": "-?(?:0|[1-9](?:_?[0-9])*)\\b"
+        }
+      ]
+    },
+    "schema_keywords": {
+      "name": "keyword.other.dcf",
+      "match": "\\b(map|min|max)\\b"
+    },
+    "schema_types": {
+      "name": "support.type.primitive.dcf",
+      "match": "\\b(string|bool|int|i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|float|f32|f64|duration|size)\\b"
+    },
+    "keys": {
+      "patterns": [
+        {
+          "match": "([A-Za-z_][A-Za-z0-9_]*)(\\?)?\\s*(?=:)",
+          "captures": {
+            "1": { "name": "variable.other.property.dcf" },
+            "2": { "name": "keyword.operator.optional.dcf" }
+          }
+        },
+        {
+          "match": "([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)\\s*(?=[={])",
+          "captures": {
+            "1": { "name": "variable.other.property.dcf" }
+          }
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        { "name": "keyword.operator.dcf", "match": "[=:|]" },
+        { "name": "punctuation.section.braces.dcf", "match": "[{}]" },
+        { "name": "punctuation.section.brackets.dcf", "match": "[\\[\\]]" },
+        { "name": "punctuation.separator.comma.dcf", "match": "," }
+      ]
+    }
+  }
+}

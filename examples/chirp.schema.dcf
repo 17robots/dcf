@@ -1,17 +1,33 @@
 // chirp.schema.dcf
+type NonEmpty = string min 1 max 256
+type Port = u16 min 1
+type Method = GET | POST | DELETE
+
+type Route = {
+  method: Method = GET
+  path: NonEmpty
+  timeout: duration = 5s min 100ms max 1m
+}
+
 /// Shown in logs.
-name: string required
+name: NonEmpty
 /// The port chirp listens on.
-port: u16 = 8080 min 1
+port: Port = 8080
 log: bool = false
+
 database: {
   /// A SQLite file, made on first run.
-  path: string required
-  cache_size: usize = 65536
-} required
-routes: [{
-  method: GET | POST | DELETE
-  path: string required
-}] min 1
+  path: NonEmpty
+  cache_size: size = 64KiB min 4KiB
+}
+
+/// Optional TLS settings; required fields apply when present.
+tls?: {
+  cert: NonEmpty
+  key: NonEmpty
+}
+
+routes: [Route] min 1
+
 /// Extra environment for request handlers.
-env: map [string max 256]
+env?: map { string max 256 }

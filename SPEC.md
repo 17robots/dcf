@@ -1,10 +1,11 @@
-# DCF 0.2
+# DCF 0.3
 
 DCF is a configuration format. A file holds keys and values. A schema, written
 with the same values, says which keys a file must have, their types, their
 defaults and their limits. The text never turns a word into a number or a
-bool: `8080` is a number, `true` and `false` are bools, and a word such as
-`chirp` or `/var/lib/chirp` is a string.
+bool: `8080` is a number, `5s` is a duration, `64KiB` is a byte size, `true`
+and `false` are bools, and a word such as `chirp` or `/var/lib/chirp` is a
+string.
 
 ```dcf
 // chirp.dcf
@@ -13,19 +14,21 @@ port = 18090
 log = true
 
 database.path = data/chirp.sqlite3
-database.cache_size = 65536
+database.cache_size = 64KiB
 
 routes = [
   { method = GET, path = / }
-  { method = POST, path = /login }
+  { method = POST, path = /login, timeout = 2s }
 ]
 ```
 
 Files use the extension `.dcf`. A schema conventionally uses `.schema.dcf`.
 
-Every DCF 0.1 data file is a valid 0.2 file with the same meaning. 0.2 schemas
-are written as type lines (section 4) instead of 0.1's rule tables; `dcf
-migrate-schema` converts them. [CHANGES.md](CHANGES.md) has the details.
+Every DCF 0.1 and 0.2 data file is a valid 0.3 file with the same meaning.
+0.3 schemas are required-by-default (`?` for optional), use `map { TYPE }`,
+and add top-level non-recursive `type` aliases plus `duration` and `size`
+types; `dcf migrate-schema` converts 0.1 and 0.2 schemas to 0.3.
+[CHANGES.md](CHANGES.md) has the details.
 
 ## 1. Text
 
@@ -47,8 +50,10 @@ comments. In a schema, a comment that starts with `///` is a doc (section 4).
 | Integer | `42`, `-7`, `1_000_000`, `0xff`, `0o755`, `0b1010` |
 | Float | `1.5`, `-0.25`, `6.02e23`, `1e-9` |
 | Bool | `true`, `false` |
+| Duration | `500ns`, `100us`, `250ms`, `5s`, `10m`, `2h`, `7d` |
+| Size | `512B`, `10KB`, `2MB`, `1GB`, `1TB`, `4KiB`, `64MiB`, `2GiB`, `1TiB` |
 | List | `[ value, value ]` |
-| Table | `{ key = value }`, or as a member, `key { ... }` |
+| Table | `{ key = value }`, `key { ... }`, or `key = { ... }` |
 
 There is no null. A key that is absent is absent; `null` is the string
 `"null"`.
@@ -144,7 +149,19 @@ leading-zero rule. `_` works as in integers. There is no infinity or NaN. A
 float that overflows binary64 is an error.
 
 A number ends like a bare word: a letter, digit, `_`, `-`, `.`, `/`, `:`, `@`
-or `+` right after it is an error.
+or `+` right after it is an error (other than a duration or size unit suffix on
+a nonnegative decimal integer).
+
+### Durations and byte sizes
+
+A nonnegative decimal integer followed directly by a unit suffix is a duration
+(stored as exact `u64` nanoseconds) or a byte size (stored as exact `u64`
+bytes). Overflowing `u64` is an error.
+
+| Kind | Units |
+| --- | --- |
+| Duration | `ns` (1), `us` (10^3), `ms` (10^6), `s` (10^9), `m` (60s), `h` (3600s), `d` (86400s) |
+| Size | `B` (1), `KB` (10^3), `MB` (10^6), `GB` (10^9), `TB` (10^12), `KiB` (2^10), `MiB` (2^20), `GiB` (2^30), `TiB` (2^40) |
 
 ## 3. Documents, tables and lists
 
@@ -156,8 +173,8 @@ key = value
 key { members }
 ```
 
-The second form is the only way to write a table as a member. `key = { ... }`
-is an error, so a table has one spelling in each position.
+`key = { members }` is accepted as equivalent to `key { members }`; `dcf fmt`
+canonicalizes table members to `key { ... }`.
 
 A key segment is bare, `[A-Za-z_][A-Za-z0-9_]*`, or quoted with `"` like a
 string (escapes allowed, not empty). A bare key and a quoted key with the same
@@ -225,44 +242,69 @@ nesting. Each segment of a dotted key but the last counts as a level.
 
 ## 4. Schemas
 
-A schema is a list of members, one per line or separated by commas, each a
-key, a colon and a type:
+A schema is a list of top-level type aliases and members, one per line or
+separated by commas:
 
 ```dcf
 // chirp.schema.dcf
+type NonEmpty = string min 1 max 256
+type Port = u16 min 1
+type Route = {
+  method: GET | POST | DELETE = GET
+  path: NonEmpty
+  timeout: duration = 5s min 100ms max 1m
+}
+
 /// Shown in logs.
-name: string required
-port: u16 = 8080 min 1
+name: NonEmpty
+port: Port = 8080
 log: bool = false
 database: {
-  path: string required
-  cache_size: usize = 65536
-} required
-routes: [{
-  method: GET | POST | DELETE
-  path: string required
-}] min 1
-env: map [string max 256]
+  path: NonEmpty
+  cache_size: size = 64KiB min 4KiB
+}
+tls?: {
+  cert: NonEmpty
+  key: NonEmpty
+}
+routes: [Route] min 1
+env?: map { string max 256 }
 ```
 
 Each member of the schema is the rule for the key with the same name in the
 data's top-level table.
 
+### Type aliases
+
+A top-level alias names a reusable type and optional `min`/`max` limits:
+
+```dcf
+type Name = TYPE [min V] [max V]
+```
+
+- Aliases are top-level only, non-recursive, and must be defined before use.
+- An alias cannot redefine a built-in type name or carry a default or `?`.
+- A field literally named `type` (`type: string`, `type?: string`) still works
+  normally because `type` is only an alias when followed by whitespace and a
+  bare identifier.
+
 ### Members
 
 ```
-key: TYPE [= DEFAULT] [required] [min V] [max V]
+key[?]: TYPE [= DEFAULT] [min V] [max V]
 ```
 
+- **Required by default:** `key: TYPE` is required. `key?: TYPE` is optional
+  with no default. `key: TYPE = DEFAULT` is optional and defaults to `DEFAULT`.
+  Writing both `?` and `= DEFAULT` is a schema error.
 - The key is a bare key or a quoted key, not a dotted one. A key appears once
   in each table.
 - `= DEFAULT` comes right after the type. It is any value, written as in data:
-  `= localhost:8080`, `= 8080`, `= [a, b]`, and for a table, `= { path = x }`.
-  A default after a modifier is an error.
-- Then the modifiers, in any order, each at most once: `required`, `min V`,
-  `max V`. V is an integer or a float. Any other word there is an error.
-- A member ends at the end of its line or at a comma. Only `{ ... }` and
-  `[ ... ]` types and a choice's `|` (below) carry it onto the next lines.
+  `= localhost:8080`, `= 8080`, `= 5s`, `= [a, b]`, and for a table,
+  `= { path = x }`. A default after a modifier is an error.
+- Then the limits, in either order, each at most once: `min V`, `max V`.
+- A member ends at the end of its line or at a comma. Only `{ ... }`,
+  `[ ... ]`, `map { ... }`, and a choice's `|` carry it onto the next lines.
 
 ### Types
 
@@ -276,29 +318,30 @@ key: TYPE [= DEFAULT] [required] [min V] [max V]
 | `isize`, `usize` | as `i64` and `u64` |
 | `float`, `f64` | a float, or an integer, taken as binary64 |
 | `f32` | as `f64`, and finite after rounding to binary32 |
-| `{ members }` | a table whose keys are exactly these members' (some may be absent); `{}` has none |
+| `duration` | a duration literal (`5s`, `100ms`, ...), bounded by duration `min`/`max` |
+| `size` | a byte size literal (`64KiB`, `10MB`, ...), bounded by size `min`/`max` |
+| `Alias` | a previously declared top-level `type` alias |
+| `{ members }` | a table whose keys are exactly these members' (`{}` has none) |
 | `[TYPE]` | a list whose every item is a TYPE (with optional `min`/`max` inside `[ ... ]`) |
-| `map [TYPE]` | a table with any keys, whose every member's value is a TYPE (with optional `min`/`max` inside `[ ... ]`) |
+| `map { TYPE }` | a table with any keys, whose every member's value is a TYPE (with optional `min`/`max` inside `{ ... }`) |
 | `v1 \| v2 \| ...` | a choice: one of these values |
 
 `{ members }` holds members as the schema's top level does, on separate lines
 or separated by commas: `point: { x: f64, y: f64 }`.
 
-`[TYPE]` and `map [TYPE]` take any type, so `[[u8]]`, `[{ ... }]` and
-`map [[string]]` work. Inside `[ ... ]`, the item or value type may carry
-`min V` and `max V` limits (each at most once, in either order) to bound each
-item or value:
+`[TYPE]` and `map { TYPE }` take any type, so `[[u8]]`, `[{ ... }]` and
+`map { [string] }` work. Inside `[ ... ]` or `map { ... }`, the item or value
+type may carry `min V` and `max V` limits:
 
 ```dcf
 tags: [string max 64] min 1
-env: map [string max 256]
+env?: map { string max 256 }
 ports: [u16 min 1] = [80]
 ```
 
-`= DEFAULT`, `required`, `min` and `max` outside the brackets apply to the list
-or map itself (`min` and `max` count its items or members). `required` and
-`= DEFAULT` inside `[ ... ]` are errors, since items in a list or map are never
-absent.
+`= DEFAULT`, `min` and `max` outside the container apply to the list or map
+itself (`min` and `max` count its items or members). `?`, `required` and
+`= DEFAULT` inside `[ ... ]` or `map { ... }` are errors.
 
 ### Choices
 
@@ -308,31 +351,32 @@ A choice is one or more values separated by `|`:
 method: GET | POST | DELETE = GET
 level: 1 | 2 | 4
 ratio: 0.5 | 1.0
+timeout: 500ms | 1s | 5s
 path: `C:\temp` | "two words" | plain
 ```
 
-- The values are bare words, quoted or raw strings, numbers, or bools, all of
-  one kind. A string choice has type `string`, an integer choice `int`, a
-  float choice `f64` and a bool choice `bool`. Mixing kinds is an error.
+- The values are bare words, quoted or raw strings, numbers, bools, durations,
+  or sizes, all of one kind. Mixing kinds is an error.
 - A bare word followed by `|` is a choice value even when it is a type name:
   `kind: string | bool` accepts the strings `"string"` and `"bool"`. A single
   bare word with no `|` is a type name, so a choice of one string is quoted:
-  `mode: "only"`. A choice of one number is just the number.
-- A line may end after a `|`; the choice goes on with the next line. A bare
-  word in a choice may be followed by `|` directly: `GET|POST`.
-- Every value must pass the member's other rules (`min`, `max`, the range of
-  `int`), and data must equal one of them.
+  `mode: "only"`.
+- A line may end after a `|`; the choice goes on with the next line.
+- Every value must pass the member's other rules (`min`, `max`, integer range),
+  and data must equal one of them.
 
 ### Limits
 
-`min` and `max` bound a number's value. For a string they bound its length in
-Unicode scalar values, for a list its number of items and for a map its number
-of members. They apply to choices of strings and numbers. On `bool`, a bool
-choice and `{ ... }` they are errors.
+`min` and `max` bound a number's value (with numbers), a duration's value
+(with duration literals), or a size's value (with size literals). For a string
+they bound its length in Unicode scalar values, for a list its item count, and
+for a map its member count. On `bool`, a bool choice, and `{ ... }` they are
+errors.
 
 ### Docs
 
-`///` lines directly above a member are its doc, for people and tools:
+`///` lines directly above a member or `type` alias are its doc, for people
+and tools (`dcf lsp`, `dcf json-schema`):
 
 ```dcf
 /// Where the database lives.
@@ -342,9 +386,7 @@ path: string = data/chirp.sqlite3
 
 - The doc is the text after `///` on each line, less one space if there is
   one, joined by line feeds.
-- A `///` line must be on its own line, and the run of `///` lines must be
-  directly above a member: a blank line, a `//` comment, a `}` or the end of
-  the file after it is an error, and so is `///` after other text on a line.
+- A `///` line must be on its own line, directly above a member or type alias.
 - `//` is an ordinary comment anywhere. In a data file `///` is an ordinary
   comment too.
 
@@ -352,20 +394,17 @@ path: string = data/chirp.sqlite3
 
 These make a schema invalid:
 
-- `required` together with a default.
-- A default that fails the member's own rules, such as `a: u8 = 300` or
-  `method: GET | POST = PUT`.
-- A choice value that fails them, such as `code: a | bbbb max 3`.
-- `min` greater than `max`.
-- A modifier that does not apply to the type, an unknown modifier, a modifier
-  given twice, or `min` or `max` without a number.
-- `required` or `= DEFAULT` inside `[ ... ]` (on a list item or map value).
-- An unknown type name, such as `text`, or `list` and `table`, which 0.2 spells
-  `[TYPE]` and `{ ... }`.
-- A 0.1 rule table, `name { type = "string" }`; the message points to
-  `dcf migrate-schema`.
+- `?` together with `= DEFAULT`.
+- `required` modifier or `map [...]` from 0.2, or a 0.1 rule table; messages
+  point to `dcf migrate-schema`.
+- A default or choice value that fails the member's own rules.
+- `min` greater than `max`, mismatched limit kinds (e.g. `duration min 10`),
+  or a limit on `bool` / `{ ... }`.
+- `?`, `required`, or `= DEFAULT` inside `[ ... ]`, `map { ... }`, or on a
+  `type` alias.
+- Unknown, duplicate, recursive, or built-in-shadowing type alias names.
 
-### Checking
+### Checking and overlays
 
 A table is checked member by member:
 
@@ -374,16 +413,15 @@ A table is checked member by member:
 3. A rule whose key is absent: if it is required, that is an error; if it has a
    default, the default is the value; otherwise the key stays absent.
 
-Every error reports the line and column of the value or key at fault, the path
-of keys and list positions that leads to it (such as `routes[1].method`), and
-the rule it broke. Errors in a schema report the path of member keys that
-leads to the rule (such as `routes.method`).
+Multiple data files can be layered via `dcf.merge` / `dcf_merge` (or passing
+multiple files to `dcf check` / `dcf json`): nested tables merge recursively by
+key while scalars and lists replace.
 
 ## 5. Grammar
 
 The grammar below sums up sections 2 to 4. `ws` is spaces, tabs and `//`
 comments; `nl` is a line ending. Whitespace may stand between tokens except
-inside a key, a number or a word.
+inside a key, a number, a unit literal or a word.
 
 ```
 document  = sep? (member (sep member)*)? sep?
@@ -392,31 +430,31 @@ member    = key ws ("=" ws value | "{" table "}")
 key       = segment ("." segment)*
 segment   = [A-Za-z_][A-Za-z0-9_]* | quoted
 value     = scalar | block | "[" list "]" | "{" table "}"
-scalar    = quoted | raw | number | "true" | "false" | word
+scalar    = quoted | raw | duration | size | number | "true" | "false" | word
 word      = (letter | "_" | "/" | "." not before a digit) (letter | digit | [_\-./:@+])*
             -- not containing "//"; followed by ws, ",", "]", "}" or nl
 
-schema    = sep? (rule (sep rule)*)? sep?
-rule      = doc* segment ws ":" ws type (ws "=" ws value)? (ws modifier)*
+schema    = sep? (item (sep item)*)? sep?
+item      = alias | rule
+alias     = doc* "type" ws ident ws "=" ws inner
+rule      = doc* segment "?"? ws ":" ws type (ws "=" ws value)? (ws limit)*
 doc       = "///" text nl
-modifier  = "required" | limit
-limit     = "min" ws number | "max" ws number
-type      = name | "{" schema "}" | "[" inner "]" | "map" ws "[" inner "]" | choice
+limit     = "min" ws bound | "max" ws bound
+type      = name | ident | "{" table_schema "}" | "[" inner "]" | "map" ws "{" inner "}" | choice
 inner     = type (ws limit)*
 name      = "string" | "bool" | "int" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16"
-          | "u32" | "u64" | "isize" | "usize" | "float" | "f64" | "f32"
-choice    = scalar (ws "|" ws nl* scalar)*   -- a lone bare word is a name
+          | "u32" | "u64" | "isize" | "usize" | "float" | "f64" | "f32" | "duration" | "size"
+choice    = scalar (ws "|" ws nl* scalar)*   -- a lone bare word is a type name
 ```
 
 ## 6. Reporting errors
 
 A reader reports the line and column of the first error (both start at 1;
 columns count Unicode scalar values) and a message. Messages are not part of
-the format, but they should name what was expected, such as
-`expected "=" or "{" after the key`, and say how to fix a common mistake, such
-as quoting a string.
+the format, but they should name what was expected and show how to fix common
+mistakes, such as quoting an unquoted URL or IP address.
 
 ## 7. Versions
 
-This is DCF 0.2. Until 1.0, versions may change the format; each change is
+This is DCF 0.3. Until 1.0, versions may change the format; each change is
 recorded in [CHANGES.md](CHANGES.md) with how to update files.

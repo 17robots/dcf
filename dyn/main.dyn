@@ -1,9 +1,13 @@
-// dcf: checks DCF files against schemas and converts them to JSON.
+// dcf: checks, merges, formats, converts, and serves LSP for DCF 0.3 files.
 //
-//   dcf check FILE [--schema SCHEMA]   report the first problem, or nothing
-//   dcf schema SCHEMA                  check a schema file
-//   dcf json FILE [--typed]            print FILE as JSON
-//   dcf migrate-schema SCHEMA          print a DCF 0.1 schema as 0.2 type lines
+//   dcf check FILE [OVERLAY...] [--schema SCHEMA]
+//   dcf schema SCHEMA
+//   dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed]
+//   dcf fmt FILE [--check] [--write] [--schema]
+//   dcf json-schema SCHEMA
+//   dcf lsp
+//   dcf migrate-schema SCHEMA
+//   dcf version
 use "dcf"
 use "heap/io"
 use "heap/mem"
@@ -11,11 +15,11 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: []const u8 = "0.2.0"
+const Version: []const u8 = "0.3.0"
 const MaxFile: usize = 64 * mem.MiB
 
 fn usage() i32 {
-  io.eprintln("usage: dcf check FILE [--schema SCHEMA] | dcf schema SCHEMA | dcf json FILE [--typed] | dcf migrate-schema SCHEMA | dcf version")
+  io.eprintln("usage: dcf check FILE [OVERLAY...] [--schema SCHEMA] | dcf schema SCHEMA | dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] | dcf fmt FILE [--check] [--write] [--schema] | dcf json-schema SCHEMA | dcf lsp | dcf migrate-schema SCHEMA | dcf version")
   return 2
 }
 
@@ -28,23 +32,67 @@ fn report(arena: *mem.Arena, path: []const u8, problem: *const dcf.Problem) i32 
   return 1
 }
 
-fn check(arena: *mem.Arena, arguments: [][]const u8) i32 {
-  if arguments.len != 1 && !(arguments.len == 3 && bytes.equal(arguments[1], "--schema")) { return usage() }
-  path := arguments[0]
-  source := read(arena, path) catch err {
-    io.eprintln("dcf: {}: {}", path, err)
-    return 1
+fn check_or_json(arena: *mem.Arena, arguments: [][]const u8, is_json: bool) i32 {
+  typed := false
+  do_resolve := false
+  schema_path: []const u8 = ""
+  files: [64][]const u8
+  file_count: usize = 0
+  i: usize = 0
+  for i < arguments.len {
+    arg := arguments[i]
+    if bytes.equal(arg, "--schema") {
+      if i + 1 >= arguments.len || schema_path.len > 0 { return usage() }
+      schema_path = arguments[i + 1]
+      i += 2
+      continue
+    }
+    if is_json && bytes.equal(arg, "--typed") {
+      typed = true
+      i += 1
+      continue
+    }
+    if is_json && bytes.equal(arg, "--resolve") {
+      do_resolve = true
+      i += 1
+      continue
+    }
+    if arg.len > 1 && arg[0] == '-' { return usage() }
+    if file_count >= 64 { return usage() }
+    files[file_count] = arg
+    file_count += 1
+    i += 1
   }
+  if file_count == 0 || (do_resolve && schema_path.len == 0) { return usage() }
   problem: dcf.Problem
-  root := dcf.parse(arena, source, &problem) catch { return report(arena, path, &problem) }
-  if arguments.len == 3 {
-    schema_source := read(arena, arguments[2]) catch err {
-      io.eprintln("dcf: {}: {}", arguments[2], err)
+  root: *const dcf.Value = nil
+  for idx in 0..file_count {
+    path := files[idx]
+    source := read(arena, path) catch err {
+      io.eprintln("dcf: {}: {}", path, err)
       return 1
     }
-    rules := dcf.schema(arena, schema_source, &problem) catch { return report(arena, arguments[2], &problem) }
-    dcf.check(arena, root, rules, &problem) catch { return report(arena, path, &problem) }
+    layer := dcf.parse(arena, source, &problem) catch { return report(arena, path, &problem) }
+    if root == nil {
+      root = layer
+    } else {
+      root = dcf.merge(arena, root, layer)
+    }
   }
+  if schema_path.len > 0 {
+    schema_source := read(arena, schema_path) catch err {
+      io.eprintln("dcf: {}: {}", schema_path, err)
+      return 1
+    }
+    rules := dcf.schema(arena, schema_source, &problem) catch { return report(arena, schema_path, &problem) }
+    last_path := files[file_count - 1]
+    if do_resolve {
+      root = dcf.resolve(arena, root, rules, &problem) catch { return report(arena, last_path, &problem) }
+    } else {
+      dcf.check(arena, root, rules, &problem) catch { return report(arena, last_path, &problem) }
+    }
+  }
+  if is_json { io.println("{}", dcf.to_json(arena, root, typed)) }
   return 0
 }
 
@@ -59,17 +107,63 @@ fn check_schema(arena: *mem.Arena, arguments: [][]const u8) i32 {
   return 0
 }
 
-fn json(arena: *mem.Arena, arguments: [][]const u8) i32 {
-  typed := arguments.len == 2 && bytes.equal(arguments[1], "--typed")
-  if arguments.len != 1 && !typed { return usage() }
-  path := arguments[0]
+fn cmd_fmt(arena: *mem.Arena, arguments: [][]const u8) i32 {
+  check_only := false
+  write_back := false
+  force_schema := false
+  path: []const u8 = ""
+  for arg in arguments {
+    if bytes.equal(arg, "--check") {
+      check_only = true
+    } else if bytes.equal(arg, "--write") || bytes.equal(arg, "-w") {
+      write_back = true
+    } else if bytes.equal(arg, "--schema") {
+      force_schema = true
+    } else if arg.len > 1 && arg[0] == '-' {
+      return usage()
+    } else if path.len == 0 {
+      path = arg
+    } else {
+      return usage()
+    }
+  }
+  if path.len == 0 { return usage() }
   source := read(arena, path) catch err {
     io.eprintln("dcf: {}: {}", path, err)
     return 1
   }
+  is_schema := force_schema || bytes.ends_with(path, ".schema.dcf")
   problem: dcf.Problem
-  root := dcf.parse(arena, source, &problem) catch { return report(arena, path, &problem) }
-  io.println("{}", dcf.to_json(arena, root, typed))
+  formatted: []const u8 = ""
+  if is_schema {
+    formatted = format_schema(arena, source, &problem) catch { return report(arena, path, &problem) }
+  } else {
+    formatted = format_data(arena, source, &problem) catch { return report(arena, path, &problem) }
+  }
+  if check_only {
+    if !bytes.equal(formatted, source) { return 1 }
+    return 0
+  }
+  if write_back {
+    fs.write_all(path, formatted) catch err {
+      io.eprintln("dcf: {}: {}", path, err)
+      return 1
+    }
+    return 0
+  }
+  io.print("{}", formatted)
+  return 0
+}
+
+fn cmd_json_schema(arena: *mem.Arena, arguments: [][]const u8) i32 {
+  if arguments.len != 1 { return usage() }
+  source := read(arena, arguments[0]) catch err {
+    io.eprintln("dcf: {}: {}", arguments[0], err)
+    return 1
+  }
+  problem: dcf.Problem
+  rules := dcf.schema(arena, source, &problem) catch { return report(arena, arguments[0], &problem) }
+  io.println("{}", schema_to_json_schema(arena, rules))
   return 0
 }
 
@@ -92,9 +186,12 @@ fn main() i32 {
   if program.args.len < 2 { return usage() }
   command := program.args[1]
   rest := program.args[2..]
-  if bytes.equal(command, "check") { return check(arena, rest) }
+  if bytes.equal(command, "check") { return check_or_json(arena, rest, false) }
   if bytes.equal(command, "schema") { return check_schema(arena, rest) }
-  if bytes.equal(command, "json") { return json(arena, rest) }
+  if bytes.equal(command, "json") { return check_or_json(arena, rest, true) }
+  if bytes.equal(command, "fmt") { return cmd_fmt(arena, rest) }
+  if bytes.equal(command, "json-schema") { return cmd_json_schema(arena, rest) }
+  if bytes.equal(command, "lsp") { return run_lsp() }
   if bytes.equal(command, "migrate-schema") { return migrate(arena, rest) }
   if bytes.equal(command, "version") {
     io.println("dcf {}", Version)

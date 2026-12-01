@@ -1,6 +1,7 @@
 // DCF values as JSON, for tools that do not read DCF.
 use "heap/bytes/builder"
 use "heap/mem"
+use "heap/strings"
 
 // value as JSON text. Tables become objects in file order, lists arrays.
 // typed writes each scalar as {"type": ..., "value": "..."} with the value's
@@ -81,6 +82,22 @@ fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, 
         typed_scalar(arena, output, "bool", words)
       } else {
         builder.append(arena, output, words)
+      }
+    }
+    Kind.Duration => {
+      digits := strings.format(arena, "{}", value.magnitude)
+      if typed {
+        typed_scalar(arena, output, "duration", digits)
+      } else {
+        builder.append(arena, output, digits)
+      }
+    }
+    Kind.Size => {
+      digits := strings.format(arena, "{}", value.magnitude)
+      if typed {
+        typed_scalar(arena, output, "size", digits)
+      } else {
+        builder.append(arena, output, digits)
       }
     }
     Kind.List => {

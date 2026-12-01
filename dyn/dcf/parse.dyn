@@ -204,14 +204,31 @@ fn word_start(state: *const Parser) bool {
   return bare_key_start(byte) || byte == '/'
 }
 
+fn ascii_alpha(byte: u8) bool {
+  return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+}
+
+fn token_preview(state: *const Parser, start: usize) []const u8 {
+  end := start
+  for end < state.source.len && end - start < 64 {
+    byte := state.source[end]
+    if byte == ' ' || byte == '\t' || byte == ',' || byte == ']' || byte == '}' || byte == '\n' || byte == '\r' || byte == '"' {
+      break
+    }
+    end += 1
+  }
+  return state.source[start..end]
+}
+
 // A bare word at state.at. It ends at whitespace, ",", "]", "}", the end of
 // the line or the text, or at extra when extra is not 0 ("|" in schema types).
 fn word(state: *Parser, extra: u8) []const u8!Err {
   start := state.at
   for word_byte(peek(state)) {
     if peek(state) == '/' && peek_at(state, 1) == '/' {
+      preview := token_preview(state, start)
       state.at = start
-      try failure(state, "a bare word cannot contain \"//\": quote it")
+      try failure(state, strings.format(state.arena, "a bare word cannot contain \"//\": quote \"{}\"", preview))
     }
     state.at += 1
   }
@@ -301,7 +318,6 @@ fn member(state: *Parser, table: *Value) !Err {
   if peek(state) == '=' {
     state.at += 1
     try skip_space(state)
-    if peek(state) == '{' { try failure(state, "a table member is written key { ... }, without \"=\"") }
     value = try parse_value(state)
   } else if peek(state) == '{' {
     value = node(state, Kind.Table)
@@ -640,7 +656,22 @@ fn number(state: *Parser) *Value!Err {
     }
     if (try digits(state, 10, clean, &length)) == 0 { try failure(state, "expected a digit in the exponent") }
   }
-  if word_byte(peek(state)) { try failure(state, "unexpected character in a number: quote it if it is a string") }
+  suffix: []const u8 = ""
+  unit_kind := Kind.Integer
+  factor: u64 = 0
+  if !is_float && !value.negative && ascii_alpha(peek(state)) {
+    suffix_start := state.at
+    for ascii_alpha(peek(state)) {
+      state.at += 1
+    }
+    if !word_byte(peek(state)) {
+      cand := state.source[suffix_start..state.at]
+      factor = unit_factor(cand, &unit_kind)
+      if factor > 0 { suffix = cand }
+    }
+    if factor == 0 { state.at = suffix_start }
+  }
+  if word_byte(peek(state)) { try bad_number_char(state, start) }
   value.text = clean[..length]
   if is_float {
     value.kind = Kind.Float
@@ -660,14 +691,102 @@ fn number(state: *Parser) *Value!Err {
   if value.negative { digits_text = digits_text[1..] }
   magnitude := parse.value<u64>(digits_text) catch {
     state.at = start
+    if factor > 0 {
+      if unit_kind == Kind.Duration { try failure(state, "duration is out of range") }
+      try failure(state, "size is out of range")
+    }
     try failure(state, "integer is out of range")
+    return value
+  }
+  if factor > 0 {
+    if magnitude > 0xffffffffffffffff / factor {
+      state.at = start
+      if unit_kind == Kind.Duration { try failure(state, "duration is out of range") }
+      try failure(state, "size is out of range")
+    }
+    value.kind = unit_kind
+    value.magnitude = magnitude * factor
+    value.text = strings.format(state.arena, "{}{}", magnitude, suffix)
     return value
   }
   return try finish_integer(state, value, magnitude, start)
 }
 
+fn unit_factor(suffix: []const u8, kind_out: *Kind) u64 {
+  if bytes.equal(suffix, "ns") {
+    kind_out.* = Kind.Duration
+    return 1
+  }
+  if bytes.equal(suffix, "us") {
+    kind_out.* = Kind.Duration
+    return 1000
+  }
+  if bytes.equal(suffix, "ms") {
+    kind_out.* = Kind.Duration
+    return 1000000
+  }
+  if bytes.equal(suffix, "s") {
+    kind_out.* = Kind.Duration
+    return 1000000000
+  }
+  if bytes.equal(suffix, "m") {
+    kind_out.* = Kind.Duration
+    return 60000000000
+  }
+  if bytes.equal(suffix, "h") {
+    kind_out.* = Kind.Duration
+    return 3600000000000
+  }
+  if bytes.equal(suffix, "d") {
+    kind_out.* = Kind.Duration
+    return 86400000000000
+  }
+  if bytes.equal(suffix, "B") {
+    kind_out.* = Kind.Size
+    return 1
+  }
+  if bytes.equal(suffix, "KB") {
+    kind_out.* = Kind.Size
+    return 1000
+  }
+  if bytes.equal(suffix, "MB") {
+    kind_out.* = Kind.Size
+    return 1000000
+  }
+  if bytes.equal(suffix, "GB") {
+    kind_out.* = Kind.Size
+    return 1000000000
+  }
+  if bytes.equal(suffix, "TB") {
+    kind_out.* = Kind.Size
+    return 1000000000000
+  }
+  if bytes.equal(suffix, "KiB") {
+    kind_out.* = Kind.Size
+    return 1024
+  }
+  if bytes.equal(suffix, "MiB") {
+    kind_out.* = Kind.Size
+    return 1048576
+  }
+  if bytes.equal(suffix, "GiB") {
+    kind_out.* = Kind.Size
+    return 1073741824
+  }
+  if bytes.equal(suffix, "TiB") {
+    kind_out.* = Kind.Size
+    return 1099511627776
+  }
+  return 0
+}
+
+fn bad_number_char(state: *Parser, start: usize) !Err {
+  preview := token_preview(state, start)
+  try failure(state, strings.format(state.arena, "unexpected character in a number: quote \"{}\" if it is a string", preview))
+}
+
 fn finish_integer(state: *Parser, value: *Value, magnitude: u64, start: usize) *Value!Err {
-  if word_byte(peek(state)) { try failure(state, "unexpected character in a number: quote it if it is a string") }
+  if word_byte(peek(state)) { try bad_number_char(state, start) }
   if value.negative && magnitude > 0x8000000000000000 {
     state.at = start
     try failure(state, "integer is out of range")

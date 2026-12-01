@@ -15,6 +15,7 @@ struct Settings {
   level: Level,
   ratio: f32,
   offset: i8,
+  timeout_ns: u64,
   database: Database,
   routes: []Route,
   ids: [3]i32,
@@ -24,6 +25,7 @@ const Data: []const u8 = `name = chirp
 level = Warn
 ratio = 0.5
 offset = -128
+timeout_ns = 5s
 database.path = chirp.sqlite3
 routes = [
   { method = GET, path = / }
@@ -32,18 +34,22 @@ routes = [
 ids = [1, -2, 3]
 `
 
-const Rules: []const u8 = `/// Shown in logs.
-name: string required
-port: u16 = 8080
+const Rules: []const u8 = `type Port = u16 min 1
+type Route = { method: string, path: string }
+
+/// Shown in logs.
+name: string
+port: Port = 8080
 log: bool = true
 level: Debug | Info | Warn
 ratio: f32
 offset: i8
+timeout_ns: duration = 1s min 100ms max 1m
 database: {
-  path: string required
-  cache_size: usize = 65536
+  path: string
+  cache_size: size = 64KiB min 4KiB
 }
-routes: [{ method: string, path: string }]
+routes: [Route]
 ids: [i32]
 `
 
@@ -66,8 +72,9 @@ fn test_decode_with_schema() {
   testing.expect(settings.level == Level.Warn, "enum")
   testing.expect(settings.ratio == 0.5, "f32")
   testing.expect(settings.offset == -128, "i8")
+  testing.expect(settings.timeout_ns == 5000000000, "duration decoded to ns")
   testing.expect(bytes.equal(settings.database.path, "chirp.sqlite3"), "nested")
-  testing.expect(settings.database.cache_size == 65536, "nested default")
+  testing.expect(settings.database.cache_size == 65536, "size default decoded to bytes")
   testing.expect(settings.routes.len == 2, "slice length")
   testing.expect(bytes.equal(settings.routes[1].path, "/login"), "slice item")
   testing.expect(settings.ids[1] == -2 && settings.ids[2] == 3, "array")
@@ -116,7 +123,7 @@ fn test_schema_needs_field() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   problem: dcf.Problem
-  rules := dcf.schema(arena, "extra: bool\n", &problem) catch {
+  rules := dcf.schema(arena, "extra?: bool\n", &problem) catch {
     testing.expect(false, "schema parses")
     return
   }
@@ -167,11 +174,11 @@ fn expect_schema_err(arena: *mem.Arena, source: []const u8, expected: dcf.Err, l
   testing.expect(false, label)
 }
 
-fn test_bracket_constraints() {
+fn test_v03_constraints() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   problem: dcf.Problem
-  rules := dcf.schema(arena, "tags: [string min 1 max 4] min 1\nenv: map [string max 4]\nports: [u16 min 1] = [80]\n", &problem) catch {
+  rules := dcf.schema(arena, "type Tag = string min 1 max 4\ntags: [Tag] min 1\nenv?: map { string max 4 }\nports: [u16 min 1] = [80]\n", &problem) catch {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
@@ -203,7 +210,39 @@ fn test_bracket_constraints() {
   }
   testing.expect(failed, "map value exceeds max")
   testing.expect(bytes.equal(problem.path, "env.k"), "map value error path")
-  expect_schema_err(arena, "tags: [string required]\n", dcf.Err.Schema, "required inside brackets fails")
-  expect_schema_err(arena, "env: map [string = x]\n", dcf.Err.Schema, "default inside brackets fails")
-  expect_schema_err(arena, "env: map string\n", dcf.Err.Syntax, "unbracketed map fails")
+  expect_schema_err(arena, "tags: [string required]\n", dcf.Err.Schema, "required inside list fails")
+  expect_schema_err(arena, "env: map { string = x }\n", dcf.Err.Schema, "default inside map fails")
+  expect_schema_err(arena, "env: map [string]\n", dcf.Err.Syntax, "0.2 map brackets fail")
+  expect_schema_err(arena, "a?: u8 = 1\n", dcf.Err.Schema, "optional with default fails")
+}
+
+fn test_merge_and_resolve() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  base := dcf.parse(arena, "name = app\ndb { host = localhost, port = 5432 }\ntags = [a, b]\n", &problem) catch {
+    testing.expect(false, "base parses")
+    return
+  }
+  overlay := dcf.parse(arena, "db { port = 6432 }\ntags = [prod]\ntimeout = 15s\n", &problem) catch {
+    testing.expect(false, "overlay parses")
+    return
+  }
+  merged := dcf.merge(arena, base, overlay)
+  testing.expect(bytes.equal(dcf.text(dcf.get(merged, "name")), "app"), "base kept")
+  db := dcf.get(merged, "db")
+  testing.expect(bytes.equal(dcf.text(dcf.get(db, "host")), "localhost"), "nested base kept")
+  testing.expect(dcf.uint64(dcf.get(db, "port")) == 6432, "nested overlay applied")
+  testing.expect(dcf.length(dcf.get(merged, "tags")) == 1, "list replaced")
+  testing.expect(dcf.duration_ns(dcf.get(merged, "timeout")) == 15000000000, "duration overlay")
+
+  rules := dcf.schema(arena, "name: string\ndb: { host: string, port: u16 = 5432 }\ntags: [string]\ntimeout: duration = 5s\nretries: u8 = 3\n", &problem) catch {
+    testing.expect(false, "schema parses")
+    return
+  }
+  resolved := dcf.resolve(arena, merged, rules, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  testing.expect(dcf.uint64(dcf.get(resolved, "retries")) == 3, "resolve filled default")
 }

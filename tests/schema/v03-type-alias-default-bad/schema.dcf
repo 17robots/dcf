@@ -1,0 +1,2 @@
+type Port = u16 = 80
+p: Port

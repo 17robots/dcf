@@ -1,1 +1,1 @@
-levels: map [debug | info]
+levels?: map { debug | info }

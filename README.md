@@ -19,15 +19,18 @@ routes = [
 
 ```dcf
 // app.schema.dcf
+type Port = u16 min 1
+
 /// Shown in logs.
-name: string required
-port: u16 = 8080 min 1
+name: string
+port: Port = 8080
 database: {
-  path: string required
+  path: string
 }
 routes: [{
   method: GET | POST
-  path: string required
+  path: string
+  timeout: duration = 5s min 100ms
 }]
 ```
 
@@ -40,31 +43,38 @@ app.dcf:8:14: routes[1].method: expected one of "GET", "POST"
 
 Strings with spaces, escapes or other punctuation are quoted
 (`title = "Chirp: a tiny web app"`, `url = "https://example.com"`), and a
-table can also be written as a block, `database { path = data/chirp.sqlite3 }`.
+table can also be written as a block, `database { path = data/chirp.sqlite3 }`
+(or `database = { ... }`, which `dcf fmt` normalizes to `database { ... }`).
 
-The format and schema rules are in [SPEC.md](SPEC.md). Version 0.2 added
-bare words, dotted keys and schema type lines; [CHANGES.md](CHANGES.md) says
-how to move 0.1 schemas with `dcf migrate-schema`.
+The format and schema rules are in [SPEC.md](SPEC.md). Version 0.3 adds
+required-by-default schemas with `?` optional keys, `map { TYPE }`, top-level
+`type` aliases, `duration`/`size` literals, overlay merging, `dcf fmt`,
+`dcf json-schema`, `dcf lsp`, and editor grammars; [CHANGES.md](CHANGES.md)
+says how to migrate 0.1/0.2 schemas with `dcf migrate-schema`.
 
 ## What is here
 
 | Path | What |
 | --- | --- |
-| [SPEC.md](SPEC.md) | DCF 0.2: the format and schemas |
-| [dyn/dcf](dyn/dcf) | Dyn SDK: parse, schemas, checking, filling Dyn structs |
-| [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool, built with the Dyn SDK |
+| [SPEC.md](SPEC.md) | DCF 0.3: the format and schemas |
+| [dyn/dcf](dyn/dcf) | Dyn SDK: parse, merge, schemas, checking, resolving, filling Dyn structs |
+| [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool (`check`, `schema`, `json`, `fmt`, `json-schema`, `lsp`, `migrate-schema`) |
 | [c/dcf.h](c/dcf.h) | C SDK: one header, C99 |
+| [editors](editors) | TextMate & Tree-sitter grammars and LSP editor setup |
 | [examples](examples) | a configuration file and its schema |
-| [tests](tests) | the conformance suite every SDK runs |
+| [tests](tests) | the conformance, tooling, and differential fuzzing suites |
 | [CHANGES.md](CHANGES.md) | what changed in each version, and how to migrate |
 
 ## The `dcf` tool
 
 ```sh
-dcf check FILE [--schema SCHEMA]   # the first problem as FILE:LINE:COLUMN: PATH: MESSAGE
-dcf schema SCHEMA                  # check a schema file
-dcf json FILE [--typed]            # FILE as JSON
-dcf migrate-schema SCHEMA          # a DCF 0.1 schema as 0.2 type lines
+dcf check FILE [OVERLAY...] [--schema SCHEMA]
+dcf schema SCHEMA
+dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed]
+dcf fmt FILE [--check] [--write] [--schema]
+dcf json-schema SCHEMA
+dcf lsp
+dcf migrate-schema SCHEMA
 dcf version
 ```
 

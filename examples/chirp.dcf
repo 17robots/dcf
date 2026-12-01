@@ -4,11 +4,11 @@ port = 18090
 log = true
 
 database.path = data/chirp.sqlite3
-database.cache_size = 65536
+database.cache_size = 64KiB
 
 routes = [
   { method = GET, path = / }
-  { method = POST, path = /login }
+  { method = POST, path = /login, timeout = 2s }
 ]
 
 env {

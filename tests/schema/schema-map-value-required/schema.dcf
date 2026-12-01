@@ -1,1 +1,1 @@
-env: map [string required]
+env: map { string required }

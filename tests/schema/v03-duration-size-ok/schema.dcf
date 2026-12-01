@@ -1,0 +1,3 @@
+timeout: duration = 5s min 100ms max 1m
+cache: size = 64KiB min 4KiB max 1GiB
+tier: 500ms | 1s | 5s

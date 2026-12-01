@@ -1,0 +1,3 @@
+timeout = 250ms
+cache = 16MiB
+tier = 1000ms

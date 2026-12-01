@@ -1,0 +1,2 @@
+name: string
+tls?: { cert: string, key: string }

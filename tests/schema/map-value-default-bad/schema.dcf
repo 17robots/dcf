@@ -1,1 +1,1 @@
-env: map [string max 3] = { a = toolong }
+env: map { string max 3 } = { a = toolong }

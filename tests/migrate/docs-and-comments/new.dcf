@@ -2,13 +2,13 @@
 /// The port.
 ///
 /// Second paragraph.
-port: u16
+port?: u16
 // Not a doc in 0.1.
-host: string
-db: {
+host?: string
+db?: {
   // Where the file lives.
   /// A path.
-  path: string
+  path?: string
 
-  size: u64
+  size?: u64
 }

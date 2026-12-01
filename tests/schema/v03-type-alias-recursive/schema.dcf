@@ -1,0 +1,2 @@
+type Node = { next?: Node }
+root: Node

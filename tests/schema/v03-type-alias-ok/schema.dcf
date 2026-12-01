@@ -1,0 +1,9 @@
+type NonEmpty = string min 1 max 32
+type Port = u16 min 1
+type Endpoint = {
+  host: NonEmpty
+  port: Port = 443
+}
+primary: Endpoint
+backups?: [Endpoint] min 1
+type: NonEmpty

@@ -1,0 +1,10 @@
+// 0.2 schema
+/// Service name.
+name: string required
+port: u16 = 8080 min 1
+note: string
+db: {
+  path: string required
+  pool: u16 = 8
+} required
+env: map [string max 256]

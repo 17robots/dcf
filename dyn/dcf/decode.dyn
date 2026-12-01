@@ -124,7 +124,7 @@ fn decode_items(decoder: *Checker, value: *const Value, rule: *const Rule, eleme
 }
 
 fn decode_integer(decoder: *Checker, value: *const Value, info: TypeInfo, address: usize) !Err {
-  if value.kind != Kind.Integer { try wrong_type(decoder, value, info) }
+  if value.kind != Kind.Integer && value.kind != Kind.Duration && value.kind != Kind.Size { try wrong_type(decoder, value, info) }
   signed := info.name.len > 0 && info.name[0] == 'i'
   bits := info.size * 8
   fits := false

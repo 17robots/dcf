@@ -1,0 +1,398 @@
+// dcf fmt: canonical formatter for DCF data files and DCF 0.3 schemas.
+use "dcf"
+use "core/bytes"
+use "heap/bytes/builder"
+use "heap/mem"
+use "heap/strings"
+
+struct Formatter {
+  arena: *mem.Arena,
+  source: []const u8,
+  starts: []usize,
+  output: builder.Builder,
+}
+
+fn fmt_put(f: *Formatter, text: []const u8) {
+  builder.append(f.arena, &f.output, text)
+}
+
+fn fmt_indent(f: *Formatter, indent: usize) {
+  for _ in 0..indent {
+    fmt_put(f, " ")
+  }
+}
+
+fn fmt_line_text(f: *const Formatter, number: usize) []const u8 {
+  start := f.starts[number - 1]
+  end := f.source.len
+  if number < f.starts.len { end = f.starts[number] - 1 }
+  text := f.source[start..end]
+  if text.len > 0 && text[text.len - 1] == '\r' { text = text[..text.len - 1] }
+  if number == 1 && bytes.starts_with(text, "\xef\xbb\xbf") { text = text[3..] }
+  at: usize = 0
+  for at < text.len && (text[at] == ' ' || text[at] == '\t') {
+    at += 1
+  }
+  return text[at..]
+}
+
+fn fmt_emit_comments(f: *Formatter, key_line: usize, indent: usize, first: bool, top: bool, skip_docs: bool) {
+  if key_line <= 1 { return }
+  if top && first {
+    prev_blank := false
+    for number in 1..key_line {
+      text := fmt_line_text(f, number)
+      if text.len == 0 {
+        if !prev_blank && builder.bytes(&f.output).len > 0 { fmt_put(f, "\n") }
+        prev_blank = true
+      } else if bytes.starts_with(text, "//") {
+        if skip_docs && bytes.starts_with(text, "///") { continue }
+        fmt_indent(f, indent)
+        fmt_put(f, text)
+        fmt_put(f, "\n")
+        prev_blank = false
+      }
+    }
+    return
+  }
+  above := key_line - 1
+  for above >= 1 && bytes.starts_with(fmt_line_text(f, above), "//") {
+    above -= 1
+  }
+  if !first && above >= 1 && fmt_line_text(f, above).len == 0 { fmt_put(f, "\n") }
+  for number in above + 1..key_line {
+    text := fmt_line_text(f, number)
+    if skip_docs && bytes.starts_with(text, "///") { continue }
+    fmt_indent(f, indent)
+    fmt_put(f, text)
+    fmt_put(f, "\n")
+  }
+}
+
+// ------------------------------------------------------------ formatting data
+
+fn is_scalar_kind(k: dcf.Kind) bool {
+  return k != dcf.Kind.List && k != dcf.Kind.Table
+}
+
+fn can_inline_table(v: *const dcf.Value) bool {
+  if v.count == 0 { return true }
+  if v.count > 4 { return false }
+  total: usize = 0
+  m := v.first
+  for m != nil {
+    if !is_scalar_kind(m.kind) { return false }
+    if m.kind == dcf.Kind.String && bytes.contains(m.text, "\n") { return false }
+    total += m.key.len + m.text.len + 6
+    m = m.next
+  }
+  return total <= 72
+}
+
+fn can_inline_list(v: *const dcf.Value) bool {
+  if v.count == 0 { return true }
+  if v.count > 6 { return false }
+  total: usize = 0
+  item := v.first
+  for item != nil {
+    if !is_scalar_kind(item.kind) { return false }
+    if item.kind == dcf.Kind.String && bytes.contains(item.text, "\n") { return false }
+    total += item.text.len + 3
+    item = item.next
+  }
+  return total <= 72
+}
+
+fn fmt_block_string(f: *Formatter, text: []const u8, indent: usize) {
+  fmt_put(f, "\"\"\"\n")
+  pieces := bytes.splitter(text, "\n")
+  for {
+    piece := bytes.next_split(&pieces)
+    if pieces.ended { break }
+    if piece.len > 0 {
+      fmt_indent(f, indent + 2)
+      for byte in piece {
+        if byte == '\\' {
+          fmt_put(f, "\\\\")
+        } else if byte == '\r' {
+          fmt_put(f, "\\r")
+        } else if byte == '\t' {
+          fmt_put(f, "\\t")
+        } else if byte < 0x20 || byte == 0x7f {
+          digits := "0123456789abcdef"
+          esc: [6]u8 = ['\\', 'u', '{', digits[byte >> 4], digits[byte & 15], '}']
+          fmt_put(f, esc[..])
+        } else {
+          single: [1]u8 = [byte]
+          fmt_put(f, single[..])
+        }
+      }
+    }
+    fmt_put(f, "\n")
+  }
+  fmt_indent(f, indent)
+  fmt_put(f, "\"\"\"")
+}
+
+fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize) {
+  case v.kind {
+    dcf.Kind.String => {
+      if bytes.contains(v.text, "\n") {
+        fmt_block_string(f, v.text, indent)
+      } else if bareable(v.text) {
+        fmt_put(f, v.text)
+      } else {
+        fmt_put(f, quote(f.arena, v.text))
+      }
+    }
+    dcf.Kind.Bool => {
+      if v.boolean { fmt_put(f, "true") } else { fmt_put(f, "false") }
+    }
+    dcf.Kind.List => {
+      if v.count == 0 {
+        fmt_put(f, "[]")
+        return
+      }
+      if can_inline_list(v) {
+        fmt_put(f, "[")
+        item := v.first
+        for item != nil {
+          fmt_value(f, item, indent)
+          if item.next != nil { fmt_put(f, ", ") }
+          item = item.next
+        }
+        fmt_put(f, "]")
+        return
+      }
+      fmt_put(f, "[\n")
+      item := v.first
+      for item != nil {
+        fmt_indent(f, indent + 2)
+        fmt_value(f, item, indent + 2)
+        fmt_put(f, "\n")
+        item = item.next
+      }
+      fmt_indent(f, indent)
+      fmt_put(f, "]")
+    }
+    dcf.Kind.Table => {
+      if v.count == 0 {
+        fmt_put(f, "{}")
+        return
+      }
+      if can_inline_table(v) {
+        fmt_put(f, "{ ")
+        m := v.first
+        for m != nil {
+          fmt_put(f, key_text(f.arena, m.key))
+          fmt_put(f, " = ")
+          fmt_value(f, m, indent)
+          if m.next != nil { fmt_put(f, ", ") }
+          m = m.next
+        }
+        fmt_put(f, " }")
+        return
+      }
+      fmt_put(f, "{\n")
+      fmt_table_members(f, v, indent + 2, false)
+      fmt_indent(f, indent)
+      fmt_put(f, "}")
+    }
+    _ => { fmt_put(f, v.text) }
+  }
+}
+
+fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top: bool) {
+  m := table.first
+  first := true
+  for m != nil {
+    fmt_emit_comments(f, m.key_line, indent, first, top, false)
+    fmt_indent(f, indent)
+    fmt_put(f, key_text(f.arena, m.key))
+    if m.kind == dcf.Kind.Table {
+      if m.count == 0 {
+        fmt_put(f, " {}\n")
+      } else {
+        fmt_put(f, " {\n")
+        fmt_table_members(f, m, indent + 2, false)
+        fmt_indent(f, indent)
+        fmt_put(f, "}\n")
+      }
+    } else {
+      fmt_put(f, " = ")
+      fmt_value(f, m, indent)
+      fmt_put(f, "\n")
+    }
+    first = false
+    m = m.next
+  }
+}
+
+pub fn format_data(arena: *mem.Arena, source: []const u8, problem: *dcf.Problem) []const u8!dcf.Err {
+  root := try dcf.parse(arena, source, problem)
+  f := Formatter{ arena: arena, source: source, starts: line_starts(arena, source) }
+  if root.first == nil {
+    last := f.starts.len
+    for last >= 1 && fmt_line_text(&f, last).len == 0 {
+      last -= 1
+    }
+    if last >= 1 { fmt_emit_comments(&f, last + 1, 0, true, true, false) }
+    return builder.bytes(&f.output)
+  }
+  fmt_table_members(&f, root, 0, true)
+  return builder.bytes(&f.output)
+}
+
+// ------------------------------------------------------------ formatting schemas
+
+fn fmt_doc_lines(f: *Formatter, doc: []const u8, indent: usize) {
+  if doc.len == 0 { return }
+  pieces := bytes.splitter(doc, "\n")
+  for {
+    piece := bytes.next_split(&pieces)
+    if pieces.ended { break }
+    fmt_indent(f, indent)
+    fmt_put(f, "///")
+    if piece.len > 0 {
+      fmt_put(f, " ")
+      fmt_put(f, piece)
+    }
+    fmt_put(f, "\n")
+  }
+}
+
+fn find_schema_alias(aliases: *const dcf.Alias, name: []const u8) *const dcf.Alias {
+  cursor := aliases
+  for cursor != nil {
+    if bytes.equal(cursor.name, name) { return cursor }
+    cursor = cursor.next
+  }
+  return nil
+}
+
+fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, use_alias: bool) {
+  if use_alias && rule.alias_name.len > 0 {
+    fmt_put(f, rule.alias_name)
+    return
+  }
+  if rule.one_of != nil {
+    choice := rule.one_of.first
+    for choice != nil {
+      if choice != rule.one_of.first { fmt_put(f, " | ") }
+      if choice.kind == dcf.Kind.String {
+        if rule.one_of.count > 1 && bareable(choice.text) {
+          fmt_put(f, choice.text)
+        } else {
+          fmt_put(f, quote(f.arena, choice.text))
+        }
+      } else if choice.kind == dcf.Kind.Bool {
+        if choice.boolean { fmt_put(f, "true") } else { fmt_put(f, "false") }
+      } else {
+        fmt_put(f, choice.text)
+      }
+      choice = choice.next
+    }
+    return
+  }
+  case rule.accepts {
+    dcf.Type.Table => {
+      if rule.fields == nil {
+        fmt_put(f, "{}")
+        return
+      }
+      fmt_put(f, "{\n")
+      field := rule.fields
+      first := true
+      for field != nil {
+        fmt_schema_rule(f, field, aliases, indent + 2, first, false)
+        first = false
+        field = field.next
+      }
+      fmt_indent(f, indent)
+      fmt_put(f, "}")
+    }
+    dcf.Type.List => {
+      fmt_put(f, "[")
+      fmt_rule_type(f, rule.item, aliases, indent, true)
+      fmt_rule_limits(f, rule.item, aliases, true)
+      fmt_put(f, "]")
+    }
+    dcf.Type.Map => {
+      fmt_put(f, "map { ")
+      fmt_rule_type(f, rule.value, aliases, indent, true)
+      fmt_rule_limits(f, rule.value, aliases, true)
+      fmt_put(f, " }")
+    }
+    _ => { fmt_put(f, dcf.type_name(rule.accepts)) }
+  }
+}
+
+fn fmt_rule_limits(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, skip_alias_limits: bool) {
+  alias_min: *const dcf.Value = nil
+  alias_max: *const dcf.Value = nil
+  if skip_alias_limits && rule.alias_name.len > 0 {
+    alias := find_schema_alias(aliases, rule.alias_name)
+    if alias != nil {
+      alias_min = alias.rule.min
+      alias_max = alias.rule.max
+    }
+  }
+  if rule.min != nil && rule.min != alias_min {
+    fmt_put(f, " min ")
+    fmt_put(f, rule.min.text)
+  }
+  if rule.max != nil && rule.max != alias_max {
+    fmt_put(f, " max ")
+    fmt_put(f, rule.max.text)
+  }
+}
+
+fn fmt_schema_rule(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, first: bool, top: bool) {
+  fmt_emit_comments(f, rule.line, indent, first, top, true)
+  fmt_doc_lines(f, rule.doc, indent)
+  fmt_indent(f, indent)
+  fmt_put(f, key_text(f.arena, rule.name))
+  if rule.optional { fmt_put(f, "?") }
+  fmt_put(f, ": ")
+  fmt_rule_type(f, rule, aliases, indent, true)
+  if rule.default != nil {
+    fmt_put(f, " = ")
+    fmt_put(f, value_text(f.arena, rule.default))
+  }
+  fmt_rule_limits(f, rule, aliases, true)
+  fmt_put(f, "\n")
+}
+
+pub fn format_schema(arena: *mem.Arena, source: []const u8, problem: *dcf.Problem) []const u8!dcf.Err {
+  rules := try dcf.schema(arena, source, problem)
+  f := Formatter{ arena: arena, source: source, starts: line_starts(arena, source) }
+  first := true
+  alias := rules.aliases
+  for alias != nil {
+    fmt_emit_comments(&f, alias.line, 0, first, true, true)
+    fmt_doc_lines(&f, alias.doc, 0)
+    fmt_put(&f, "type ")
+    fmt_put(&f, alias.name)
+    fmt_put(&f, " = ")
+    fmt_rule_type(&f, alias.rule, rules.aliases, 0, false)
+    fmt_rule_limits(&f, alias.rule, rules.aliases, false)
+    fmt_put(&f, "\n")
+    first = false
+    alias = alias.next
+  }
+  if rules.aliases != nil && rules.root.fields != nil { fmt_put(&f, "\n") }
+  field := rules.root.fields
+  for field != nil {
+    fmt_schema_rule(&f, field, rules.aliases, 0, first, true)
+    first = false
+    field = field.next
+  }
+  if first {
+    last := f.starts.len
+    for last >= 1 && fmt_line_text(&f, last).len == 0 {
+      last -= 1
+    }
+    if last >= 1 { fmt_emit_comments(&f, last + 1, 0, true, true, false) }
+  }
+  return builder.bytes(&f.output)
+}

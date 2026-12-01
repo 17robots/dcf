@@ -1,0 +1,182 @@
+// dcf json-schema: exports a DCF 0.3 schema to JSON Schema (draft 2020-12).
+use "dcf"
+use "heap/encoding/json"
+use "heap/mem"
+use "heap/strings"
+
+fn dcf_value_to_json(arena: *mem.Arena, v: *const dcf.Value) *json.Value {
+  case v.kind {
+    dcf.Kind.String => { return json.push_string(arena, v.text) }
+    dcf.Kind.Bool => { return json.push_bool(arena, v.boolean) }
+    dcf.Kind.Integer, dcf.Kind.Float => { return json.push_number(arena, v.text) }
+    dcf.Kind.Duration, dcf.Kind.Size => { return json.push_number(arena, strings.format(arena, "{}", v.magnitude)) }
+    dcf.Kind.List => {
+      arr := json.push_array(arena)
+      item := v.first
+      for item != nil {
+        json.add(arr, dcf_value_to_json(arena, item))
+        item = item.next
+      }
+      return arr
+    }
+    dcf.Kind.Table => {
+      obj := json.push_object(arena)
+      m := v.first
+      for m != nil {
+        json.add_member(obj, m.key, dcf_value_to_json(arena, m))
+        m = m.next
+      }
+      return obj
+    }
+    _ => { return json.push_null(arena) }
+  }
+}
+
+fn int_min_text(t: dcf.Type) []const u8 {
+  case t {
+    dcf.Type.I8 => { return "-128" }
+    dcf.Type.I16 => { return "-32768" }
+    dcf.Type.I32 => { return "-2147483648" }
+    dcf.Type.I64 => { return "-9223372036854775808" }
+    dcf.Type.U8, dcf.Type.U16, dcf.Type.U32, dcf.Type.U64, dcf.Type.Duration, dcf.Type.Size => { return "0" }
+    _ => { return "" }
+  }
+}
+
+fn int_max_text(t: dcf.Type) []const u8 {
+  case t {
+    dcf.Type.I8 => { return "127" }
+    dcf.Type.I16 => { return "32767" }
+    dcf.Type.I32 => { return "2147483647" }
+    dcf.Type.I64 => { return "9223372036854775807" }
+    dcf.Type.U8 => { return "255" }
+    dcf.Type.U16 => { return "65535" }
+    dcf.Type.U32 => { return "4294967295" }
+    dcf.Type.U64, dcf.Type.Duration, dcf.Type.Size => { return "18446744073709551615" }
+    _ => { return "" }
+  }
+}
+
+fn rule_to_json_schema(arena: *mem.Arena, rule: *const dcf.Rule, aliases: *const dcf.Alias, use_ref: bool) *json.Value {
+  obj := json.push_object(arena)
+  if rule.doc.len > 0 { json.add_member(obj, "description", json.push_string(arena, rule.doc)) }
+  if use_ref && rule.alias_name.len > 0 {
+    alias := find_schema_alias(aliases, rule.alias_name)
+    has_extra_min := alias != nil && rule.min != nil && rule.min != alias.rule.min
+    has_extra_max := alias != nil && rule.max != nil && rule.max != alias.rule.max
+    if !has_extra_min && !has_extra_max {
+      json.add_member(obj, "$ref", json.push_string(arena, strings.format(arena, "#/$defs/{}", rule.alias_name)))
+      if rule.default != nil { json.add_member(obj, "default", dcf_value_to_json(arena, rule.default)) }
+      return obj
+    }
+  }
+  case rule.accepts {
+    dcf.Type.String => {
+      json.add_member(obj, "type", json.push_string(arena, "string"))
+      if rule.min != nil { json.add_member(obj, "minLength", json.push_number(arena, rule.min.text)) }
+      if rule.max != nil { json.add_member(obj, "maxLength", json.push_number(arena, rule.max.text)) }
+    }
+    dcf.Type.Bool => {
+      json.add_member(obj, "type", json.push_string(arena, "boolean"))
+    }
+    dcf.Type.F32, dcf.Type.F64 => {
+      json.add_member(obj, "type", json.push_string(arena, "number"))
+      if rule.min != nil { json.add_member(obj, "minimum", json.push_number(arena, rule.min.text)) }
+      if rule.max != nil { json.add_member(obj, "maximum", json.push_number(arena, rule.max.text)) }
+    }
+    dcf.Type.List => {
+      json.add_member(obj, "type", json.push_string(arena, "array"))
+      if rule.item != nil { json.add_member(obj, "items", rule_to_json_schema(arena, rule.item, aliases, true)) }
+      if rule.min != nil { json.add_member(obj, "minItems", json.push_number(arena, rule.min.text)) }
+      if rule.max != nil { json.add_member(obj, "maxItems", json.push_number(arena, rule.max.text)) }
+    }
+    dcf.Type.Map => {
+      json.add_member(obj, "type", json.push_string(arena, "object"))
+      if rule.value != nil {
+        json.add_member(obj, "additionalProperties", rule_to_json_schema(arena, rule.value, aliases, true))
+      }
+      if rule.min != nil { json.add_member(obj, "minProperties", json.push_number(arena, rule.min.text)) }
+      if rule.max != nil { json.add_member(obj, "maxProperties", json.push_number(arena, rule.max.text)) }
+    }
+    dcf.Type.Table => {
+      json.add_member(obj, "type", json.push_string(arena, "object"))
+      props := json.push_object(arena)
+      req := json.push_array(arena)
+      req_count: usize = 0
+      field := rule.fields
+      for field != nil {
+        json.add_member(props, field.name, rule_to_json_schema(arena, field, aliases, true))
+        if field.required {
+          json.add(req, json.push_string(arena, field.name))
+          req_count += 1
+        }
+        field = field.next
+      }
+      json.add_member(obj, "properties", props)
+      if req_count > 0 { json.add_member(obj, "required", req) }
+      json.add_member(obj, "additionalProperties", json.push_bool(arena, false))
+    }
+    _ => {
+      json.add_member(obj, "type", json.push_string(arena, "integer"))
+      if rule.accepts == dcf.Type.Duration {
+        json.add_member(obj, "x-dcf-unit", json.push_string(arena, "nanoseconds"))
+      } else if rule.accepts == dcf.Type.Size {
+        json.add_member(obj, "x-dcf-unit", json.push_string(arena, "bytes"))
+      }
+      if rule.min != nil {
+        json.add_member(obj, "minimum", dcf_value_to_json(arena, rule.min))
+      } else {
+        lo := int_min_text(rule.accepts)
+        if lo.len > 0 { json.add_member(obj, "minimum", json.push_number(arena, lo)) }
+      }
+      if rule.max != nil {
+        json.add_member(obj, "maximum", dcf_value_to_json(arena, rule.max))
+      } else {
+        hi := int_max_text(rule.accepts)
+        if hi.len > 0 { json.add_member(obj, "maximum", json.push_number(arena, hi)) }
+      }
+    }
+  }
+  if rule.one_of != nil {
+    choices := json.push_array(arena)
+    choice := rule.one_of.first
+    for choice != nil {
+      json.add(choices, dcf_value_to_json(arena, choice))
+      choice = choice.next
+    }
+    json.add_member(obj, "enum", choices)
+  }
+  if rule.default != nil { json.add_member(obj, "default", dcf_value_to_json(arena, rule.default)) }
+  return obj
+}
+
+pub fn schema_to_json_schema(arena: *mem.Arena, rules: *const dcf.Schema) []const u8 {
+  out := json.push_object(arena)
+  json.add_member(out, "$schema", json.push_string(arena, "https://json-schema.org/draft/2020-12/schema"))
+  if rules.aliases != nil {
+    defs := json.push_object(arena)
+    alias := rules.aliases
+    for alias != nil {
+      json.add_member(defs, alias.name, rule_to_json_schema(arena, alias.rule, rules.aliases, false))
+      alias = alias.next
+    }
+    json.add_member(out, "$defs", defs)
+  }
+  json.add_member(out, "type", json.push_string(arena, "object"))
+  props := json.push_object(arena)
+  req := json.push_array(arena)
+  req_count: usize = 0
+  field := rules.root.fields
+  for field != nil {
+    json.add_member(props, field.name, rule_to_json_schema(arena, field, rules.aliases, true))
+    if field.required {
+      json.add(req, json.push_string(arena, field.name))
+      req_count += 1
+    }
+    field = field.next
+  }
+  json.add_member(out, "properties", props)
+  if req_count > 0 { json.add_member(out, "required", req) }
+  json.add_member(out, "additionalProperties", json.push_bool(arena, false))
+  return json.encode_pretty(arena, out, 2)
+}

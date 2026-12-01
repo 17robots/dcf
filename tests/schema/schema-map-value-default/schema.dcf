@@ -1,1 +1,1 @@
-env: map [string = x]
+env: map { string = x }

@@ -8,7 +8,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     env:
-      DYN_VERSION: 0.1.0-preview.52
+      DYN_VERSION: 0.1.0-preview.55
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +33,7 @@ jobs:
         run: |
           python3 tests/run.py build/dcf
           python3 tests/run.py build/dcf-c
+          python3 tests/tools.py build/dcf build/dcf-c
 
       - name: C SDK under sanitizers
         run: |

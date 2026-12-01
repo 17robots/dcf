@@ -1,0 +1,14 @@
+{
+  "name": "tree-sitter-dcf",
+  "version": "0.3.0",
+  "description": "Tree-sitter grammar for DCF 0.3 configuration and schema files",
+  "license": "MIT",
+  "main": "bindings/node",
+  "tree-sitter": [
+    {
+      "scope": "source.dcf",
+      "file-types": ["dcf"],
+      "highlights": "queries/highlights.scm"
+    }
+  ]
+}

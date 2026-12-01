@@ -8,8 +8,8 @@ dot_number: string = ".5"
 empty: string = ""
 list: [string] = [a, "b c", "true"]
 table: {
-  x: u8
-  y: {
-    z: string
+  x?: u8
+  y?: {
+    z?: string
   }
 } = { x = 1, y { z = w } }

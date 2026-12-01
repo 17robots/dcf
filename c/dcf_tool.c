@@ -1,4 +1,4 @@
-/* dcf-c: the C SDK's command-line tool, with the same commands as dcf.
+/* dcf-c: the C SDK's command-line tool, matching dcf's core commands.
    The conformance suite runs it: tests/run.py build/dcf-c */
 #define DCF_IMPLEMENTATION
 #include "dcf.h"
@@ -62,6 +62,8 @@ static void typed(const char *type, const char *text, size_t n) {
 }
 
 static void write_json(const dcf_value *v, int is_typed) {
+  char buf[32];
+  int n;
   switch (v->kind) {
     case DCF_MISSING: fputs("null", stdout); break;
     case DCF_STRING:
@@ -76,6 +78,14 @@ static void write_json(const dcf_value *v, int is_typed) {
     case DCF_BOOL:
       if (is_typed) typed("bool", v->boolean ? "true" : "false", v->boolean ? 4 : 5);
       else fputs(v->boolean ? "true" : "false", stdout);
+      break;
+    case DCF_DURATION:
+      n = snprintf(buf, sizeof(buf), "%llu", (unsigned long long)v->magnitude);
+      if (is_typed) typed("duration", buf, (size_t)n); else fputs(buf, stdout);
+      break;
+    case DCF_SIZE:
+      n = snprintf(buf, sizeof(buf), "%llu", (unsigned long long)v->magnitude);
+      if (is_typed) typed("size", buf, (size_t)n); else fputs(buf, stdout);
       break;
     case DCF_LIST:
       putchar('[');
@@ -100,13 +110,348 @@ static void write_json(const dcf_value *v, int is_typed) {
 
 /* ------------------------------------------------------------ migrate-schema
 
-   A DCF 0.1 schema (rule tables) as DCF 0.2 type lines, the same text the Dyn
-   tool's migrate-schema prints. */
+   Converts a DCF 0.1 schema (rule tables) or DCF 0.2 schema (type lines with
+   required / map [...]) into DCF 0.3, byte-for-byte identical to dcf. */
 
 typedef struct {
   char *data;
   size_t length, capacity;
 } buffer;
+
+static void buf_put_n(buffer *b, const char *text, size_t n) {
+  if (b->length + n + 1 > b->capacity) {
+    size_t capacity = (b->length + n + 1) * 2;
+    if (capacity < 64) capacity = 64;
+    char *grown = realloc(b->data, capacity);
+    if (!grown) {
+      fputs("dcf-c: out of memory\n", stderr);
+      exit(1);
+    }
+    b->data = grown;
+    b->capacity = capacity;
+  }
+  if (n > 0) memcpy(b->data + b->length, text, n);
+  b->length += n;
+  b->data[b->length] = 0;
+}
+
+static void buf_put(buffer *b, const char *text) { buf_put_n(b, text, strlen(text)); }
+
+static int looks_like_v02(const char *source, size_t length) {
+  size_t at = 0;
+  if (length >= 3 && memcmp(source, "\xef\xbb\xbf", 3) == 0) at = 3;
+  while (at < length) {
+    unsigned char c = (unsigned char)source[at];
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { at++; continue; }
+    if (c == '/' && at + 1 < length && source[at + 1] == '/') {
+      while (at < length && source[at] != '\n') at++;
+      continue;
+    }
+    break;
+  }
+  if (at >= length) return 0;
+  if (source[at] == '"') {
+    at++;
+    while (at < length && source[at] != '"' && source[at] != '\n') {
+      if (source[at] == '\\' && at + 1 < length) at++;
+      at++;
+    }
+    if (at < length && source[at] == '"') at++;
+  } else if (isalpha((unsigned char)source[at]) || source[at] == '_') {
+    while (at < length && (isalnum((unsigned char)source[at]) || source[at] == '_')) at++;
+  } else {
+    return 0;
+  }
+  while (at < length && (source[at] == ' ' || source[at] == '\t')) at++;
+  return at < length && source[at] == ':';
+}
+
+/* ------------------------------------------------------------ 0.2 -> 0.3 */
+
+typedef struct {
+  const char *source;
+  size_t length, at, line_start;
+  unsigned line;
+  dcf_problem *problem;
+  jmp_buf fail;
+} v02_state;
+
+static unsigned char v02_peek(const v02_state *s) { return s->at < s->length ? (unsigned char)s->source[s->at] : 0; }
+static unsigned char v02_peek_at(const v02_state *s, size_t ahead) {
+  return s->at + ahead < s->length ? (unsigned char)s->source[s->at + ahead] : 0;
+}
+
+static void v02_fail(v02_state *s, const char *msg) {
+  s->problem->line = s->line;
+  s->problem->column = (unsigned)(s->at - s->line_start + 1);
+  s->problem->path[0] = 0;
+  snprintf(s->problem->message, sizeof(s->problem->message), "%s", msg);
+  longjmp(s->fail, 1);
+}
+
+static void v02_skip_ws_copy(v02_state *s, buffer *out, int newlines) {
+  while (s->at < s->length) {
+    unsigned char c = v02_peek(s);
+    if (c == ' ' || c == '\t') {
+      buf_put_n(out, s->source + s->at, 1);
+      s->at++;
+      continue;
+    }
+    if (c == '/' && v02_peek_at(s, 1) == '/') {
+      size_t start = s->at;
+      while (s->at < s->length && v02_peek(s) != '\n' && v02_peek(s) != '\r') s->at++;
+      buf_put_n(out, s->source + start, s->at - start);
+      continue;
+    }
+    if (newlines && (c == '\n' || c == '\r')) {
+      if (c == '\r' && v02_peek_at(s, 1) == '\n') {
+        buf_put(out, "\r\n");
+        s->at += 2;
+      } else {
+        buf_put_n(out, s->source + s->at, 1);
+        s->at++;
+      }
+      s->line++;
+      s->line_start = s->at;
+      continue;
+    }
+    break;
+  }
+}
+
+static void v02_copy_string(v02_state *s, buffer *out) {
+  size_t start = s->at;
+  if (v02_peek(s) == '"' && v02_peek_at(s, 1) == '"' && v02_peek_at(s, 2) == '"') {
+    s->at += 3;
+    while (s->at < s->length && v02_peek(s) != '\n') s->at++;
+    if (s->at < s->length) { s->at++; s->line++; s->line_start = s->at; }
+    while (s->at < s->length) {
+      size_t line_begin = s->at;
+      while (s->at < s->length && (v02_peek(s) == ' ' || v02_peek(s) == '\t')) s->at++;
+      if (s->at + 3 <= s->length && memcmp(s->source + s->at, "\"\"\"", 3) == 0) {
+        s->at += 3;
+        buf_put_n(out, s->source + start, s->at - start);
+        return;
+      }
+      s->at = line_begin;
+      while (s->at < s->length && v02_peek(s) != '\n') s->at++;
+      if (s->at < s->length) { s->at++; s->line++; s->line_start = s->at; }
+    }
+    v02_fail(s, "unterminated \"\"\" block");
+  }
+  if (v02_peek(s) == '"') {
+    s->at++;
+    while (s->at < s->length && v02_peek(s) != '"' && v02_peek(s) != '\n') {
+      if (v02_peek(s) == '\\' && s->at + 1 < s->length) s->at++;
+      s->at++;
+    }
+    if (v02_peek(s) != '"') v02_fail(s, "unterminated string");
+    s->at++;
+    buf_put_n(out, s->source + start, s->at - start);
+    return;
+  }
+  if (v02_peek(s) == '`') {
+    s->at++;
+    while (s->at < s->length && v02_peek(s) != '`' && v02_peek(s) != '\n') s->at++;
+    if (v02_peek(s) != '`') v02_fail(s, "unterminated raw string");
+    s->at++;
+    buf_put_n(out, s->source + start, s->at - start);
+  }
+}
+
+static void v02_copy_value(v02_state *s, buffer *out) {
+  unsigned char c = v02_peek(s);
+  if (c == '"' || c == '`') { v02_copy_string(s, out); return; }
+  if (c == '[' || c == '{') {
+    unsigned char close = c == '{' ? '}' : ']';
+    buf_put_n(out, s->source + s->at, 1);
+    s->at++;
+    size_t depth = 1;
+    while (s->at < s->length && depth > 0) {
+      v02_skip_ws_copy(s, out, 1);
+      unsigned char ch = v02_peek(s);
+      if (ch == '"' || ch == '`') v02_copy_string(s, out);
+      else if (ch == c) { depth++; buf_put_n(out, s->source + s->at, 1); s->at++; }
+      else if (ch == close) { depth--; buf_put_n(out, s->source + s->at, 1); s->at++; }
+      else if (ch != 0) { buf_put_n(out, s->source + s->at, 1); s->at++; }
+    }
+    if (depth > 0) v02_fail(s, "unterminated container");
+    return;
+  }
+  size_t start = s->at;
+  while (s->at < s->length) {
+    unsigned char ch = v02_peek(s);
+    if (ch == ' ' || ch == '\t' || ch == ',' || ch == ']' || ch == '}' || ch == '\n' || ch == '\r' || ch == '|') break;
+    s->at++;
+  }
+  if (s->at == start) v02_fail(s, "unexpected token");
+  buf_put_n(out, s->source + start, s->at - start);
+}
+
+static void v02_members(v02_state *s, buffer *out, unsigned char closing);
+
+static void v02_copy_type(v02_state *s, buffer *out) {
+  unsigned char c = v02_peek(s);
+  if (c == '{') {
+    buf_put(out, "{");
+    s->at++;
+    v02_members(s, out, '}');
+    return;
+  }
+  if (c == '[') {
+    buf_put(out, "[");
+    s->at++;
+    v02_skip_ws_copy(s, out, 1);
+    v02_copy_type(s, out);
+    while (s->at < s->length) {
+      v02_skip_ws_copy(s, out, 1);
+      if (v02_peek(s) == ']') {
+        buf_put(out, "]");
+        s->at++;
+        return;
+      }
+      v02_copy_value(s, out);
+    }
+    v02_fail(s, "expected \"]\"");
+  }
+  if (s->at + 3 <= s->length && memcmp(s->source + s->at, "map", 3) == 0) {
+    size_t after = s->at + 3;
+    if (after < s->length && (s->source[after] == '[' || s->source[after] == ' ' || s->source[after] == '\t')) {
+      size_t scan = after;
+      while (scan < s->length && (s->source[scan] == ' ' || s->source[scan] == '\t')) scan++;
+      if (scan < s->length && (s->source[scan] == '[' || s->source[scan] == '{')) {
+        unsigned char close = s->source[scan] == '{' ? '}' : ']';
+        buf_put(out, "map {");
+        s->at = scan + 1;
+        unsigned char nxt = v02_peek(s);
+        if (nxt != ' ' && nxt != '\t' && nxt != '\n' && nxt != '\r') buf_put(out, " ");
+        v02_skip_ws_copy(s, out, 1);
+        v02_copy_type(s, out);
+        while (s->at < s->length) {
+          v02_skip_ws_copy(s, out, 1);
+          if (v02_peek(s) == close) {
+            if (out->length > 0 && out->data[out->length - 1] != ' ' && out->data[out->length - 1] != '\t' &&
+                out->data[out->length - 1] != '\n')
+              buf_put(out, " ");
+            buf_put(out, "}");
+            s->at++;
+            return;
+          }
+          v02_copy_value(s, out);
+        }
+        v02_fail(s, "expected closing delimiter for map");
+      }
+    }
+  }
+  v02_copy_value(s, out);
+  for (;;) {
+    size_t saved = s->at, saved_ls = s->line_start;
+    unsigned saved_line = s->line;
+    buffer tmp = {0};
+    v02_skip_ws_copy(s, &tmp, 0);
+    if (v02_peek(s) != '|') {
+      free(tmp.data);
+      s->at = saved;
+      s->line = saved_line;
+      s->line_start = saved_ls;
+      return;
+    }
+    if (tmp.length) buf_put_n(out, tmp.data, tmp.length);
+    free(tmp.data);
+    buf_put(out, "|");
+    s->at++;
+    v02_skip_ws_copy(s, out, 1);
+    v02_copy_value(s, out);
+  }
+}
+
+static void v02_members(v02_state *s, buffer *out, unsigned char closing) {
+  for (;;) {
+    v02_skip_ws_copy(s, out, 1);
+    if (s->at >= s->length) {
+      if (closing == 0) return;
+      v02_fail(s, "expected \"}\"");
+    }
+    if (closing != 0 && v02_peek(s) == closing) {
+      buf_put(out, "}");
+      s->at++;
+      return;
+    }
+    buffer key_buf = {0}, body_buf = {0};
+    if (v02_peek(s) == '"') {
+      v02_copy_string(s, &key_buf);
+    } else if (isalpha(v02_peek(s)) || v02_peek(s) == '_') {
+      size_t kstart = s->at;
+      while (s->at < s->length && (isalnum(v02_peek(s)) || v02_peek(s) == '_')) s->at++;
+      buf_put_n(&key_buf, s->source + kstart, s->at - kstart);
+    } else {
+      free(key_buf.data);
+      v02_fail(s, "expected a key");
+    }
+    int has_q = 0;
+    if (v02_peek(s) == '?') { has_q = 1; s->at++; }
+    v02_skip_ws_copy(s, &body_buf, 0);
+    if (v02_peek(s) != ':') {
+      free(key_buf.data);
+      free(body_buf.data);
+      v02_fail(s, "expected \":\" after the key");
+    }
+    buf_put(&body_buf, ":");
+    s->at++;
+    v02_skip_ws_copy(s, &body_buf, 0);
+    v02_copy_type(s, &body_buf);
+    int has_default = 0, has_required = 0;
+    for (;;) {
+      size_t saved = s->at, saved_ls = s->line_start;
+      unsigned saved_line = s->line;
+      buffer ws_buf = {0};
+      v02_skip_ws_copy(s, &ws_buf, 0);
+      unsigned char ch = v02_peek(s);
+      if (ch == '=') {
+        has_default = 1;
+        if (ws_buf.length) buf_put_n(&body_buf, ws_buf.data, ws_buf.length);
+        free(ws_buf.data);
+        buf_put(&body_buf, "=");
+        s->at++;
+        v02_skip_ws_copy(s, &body_buf, 0);
+        v02_copy_value(s, &body_buf);
+        continue;
+      }
+      if (isalpha(ch) || ch == '_') {
+        size_t wstart = s->at;
+        while (s->at < s->length && (isalnum(v02_peek(s)) || v02_peek(s) == '_')) s->at++;
+        size_t wn = s->at - wstart;
+        if (wn == 8 && memcmp(s->source + wstart, "required", 8) == 0) {
+          has_required = 1;
+          free(ws_buf.data);
+          continue;
+        }
+        if (wn == 3 && (memcmp(s->source + wstart, "min", 3) == 0 || memcmp(s->source + wstart, "max", 3) == 0)) {
+          if (ws_buf.length) buf_put_n(&body_buf, ws_buf.data, ws_buf.length);
+          free(ws_buf.data);
+          buf_put_n(&body_buf, s->source + wstart, wn);
+          v02_skip_ws_copy(s, &body_buf, 0);
+          v02_copy_value(s, &body_buf);
+          continue;
+        }
+      }
+      free(ws_buf.data);
+      s->at = saved;
+      s->line = saved_line;
+      s->line_start = saved_ls;
+      break;
+    }
+    if (key_buf.length) buf_put_n(out, key_buf.data, key_buf.length);
+    if (has_q || (!has_required && !has_default)) buf_put(out, "?");
+    if (body_buf.length) buf_put_n(out, body_buf.data, body_buf.length);
+    free(key_buf.data);
+    free(body_buf.data);
+    v02_skip_ws_copy(s, out, 0);
+    if (v02_peek(s) == ',') { buf_put(out, ","); s->at++; }
+  }
+}
+
+/* ------------------------------------------------------------ 0.1 -> 0.3 */
 
 typedef struct {
   const char *source;
@@ -118,27 +463,9 @@ typedef struct {
   jmp_buf fail;
 } migration;
 
-static void put_n(migration *m, const char *text, size_t n) {
-  if (m->output.length + n + 1 > m->output.capacity) {
-    size_t capacity = (m->output.length + n + 1) * 2;
-    char *grown = realloc(m->output.data, capacity);
-    if (!grown) {
-      fputs("dcf-c: out of memory\n", stderr);
-      exit(1);
-    }
-    m->output.data = grown;
-    m->output.capacity = capacity;
-  }
-  memcpy(m->output.data + m->output.length, text, n);
-  m->output.length += n;
-  m->output.data[m->output.length] = 0;
-}
-
-static void put(migration *m, const char *text) { put_n(m, text, strlen(text)); }
-
-static void put_indent(migration *m, size_t indent) {
-  for (size_t i = 0; i < indent; i++) put(m, " ");
-}
+static void put_n(migration *m, const char *text, size_t n) { buf_put_n(&m->output, text, n); }
+static void put(migration *m, const char *text) { buf_put(&m->output, text); }
+static void put_indent(migration *m, size_t indent) { for (size_t i = 0; i < indent; i++) put(m, " "); }
 
 static void complain(migration *m, unsigned line, unsigned column, const char *path, const char *format, ...) {
   m->problem->line = line;
@@ -151,7 +478,6 @@ static void complain(migration *m, unsigned line, unsigned column, const char *p
   longjmp(m->fail, 1);
 }
 
-/* Line number (from 1) without its line ending and leading whitespace. */
 static const char *line_text(const migration *m, size_t number, size_t *n) {
   size_t start = m->starts[number - 1];
   size_t end = number < m->lines ? m->starts[number] - 1 : m->length;
@@ -224,7 +550,7 @@ static void put_quoted(migration *m, const char *text, size_t n) {
       snprintf(escape, sizeof(escape), "\\u{%x%x}", c >> 4, c & 15);
       put(m, escape);
     } else {
-      put_n(m, (const char *)&text[i], 1);
+      put_n(m, &text[i], 1);
     }
   }
   put(m, "\"");
@@ -252,10 +578,7 @@ static void put_value(migration *m, const dcf_value *v) {
       put(m, "]");
       break;
     case DCF_TABLE:
-      if (v->count == 0) {
-        put(m, "{}");
-        break;
-      }
+      if (v->count == 0) { put(m, "{}"); break; }
       put(m, "{ ");
       for (const dcf_value *member = v->first; member; member = member->next) {
         put_key(m, member->key, member->key_length);
@@ -271,7 +594,7 @@ static void put_value(migration *m, const dcf_value *v) {
 
 static const char *const rule_keys[] = {"type", "doc", "required", "default", "min", "max", "one_of", "fields", "item", "value"};
 static const char *const scalars[] = {"string", "bool", "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize",
-                                      "usize", "float", "f64", "f32"};
+                                      "usize", "float", "f64", "f32", "duration", "size"};
 
 static int known(const char *const *names, size_t count, const char *name) {
   for (size_t i = 0; i < count; i++)
@@ -282,16 +605,14 @@ static int known(const char *const *names, size_t count, const char *name) {
 static int is_float_type(const char *name) {
   return strcmp(name, "float") == 0 || strcmp(name, "f64") == 0 || strcmp(name, "f32") == 0;
 }
-
 static int is_number(const dcf_value *v) { return v->kind == DCF_INTEGER || v->kind == DCF_FLOAT; }
-
 static int missing(const dcf_value *v) { return v->kind == DCF_MISSING; }
 
 static void emit_rule(migration *m, const dcf_value *rule, size_t indent, const char *parent, int first, int top);
 
 static void emit_choice(migration *m, const dcf_value *one_of, const char *name, const char *path) {
   if (one_of->kind != DCF_LIST) complain(m, one_of->line, one_of->column, path, "one_of is a list");
-  if (strcmp(name, "string") != 0 && !known(scalars + 2, 14, name))
+  if (strcmp(name, "string") != 0 && !known(scalars + 2, 16, name))
     complain(m, one_of->key_line, one_of->key_column, path, "one_of does not apply to %s", name);
   if (one_of->count == 0) complain(m, one_of->line, one_of->column, path, "one_of is empty");
   for (const dcf_value *choice = one_of->first; choice; choice = choice->next) {
@@ -315,14 +636,14 @@ static void emit_type(migration *m, const dcf_value *rule, size_t indent, const 
   for (const dcf_value *s = rule->first; s; s = s->next) {
     if (!known(rule_keys, 10, s->key)) complain(m, s->key_line, s->key_column, path, "unknown rule key \"%s\"", s->key);
     if (inner && (strcmp(s->key, "default") == 0 || strcmp(s->key, "required") == 0))
-      complain(m, s->key_line, s->key_column, path, "DCF 0.2 cannot write %s on a list item or map value", s->key);
+      complain(m, s->key_line, s->key_column, path, "DCF 0.3 cannot write %s on a list item or map value", s->key);
   }
   const dcf_value *type = dcf_get(rule, "type");
   if (missing(type)) complain(m, rule->line, rule->column, path, "the rule has no type");
   if (type->kind != DCF_STRING) complain(m, type->line, type->column, path, "type is a string, such as \"u16\"");
   const char *name = type->text;
   int is_table = strcmp(name, "table") == 0, is_list = strcmp(name, "list") == 0, is_map = strcmp(name, "map") == 0;
-  if (!known(scalars, 16, name) && !is_table && !is_list && !is_map)
+  if (!known(scalars, 18, name) && !is_table && !is_list && !is_map)
     complain(m, type->line, type->column, path, "unknown type \"%s\"", name);
   const dcf_value *fields = dcf_get(rule, "fields"), *item = dcf_get(rule, "item"), *value = dcf_get(rule, "value");
   const dcf_value *one_of = dcf_get(rule, "one_of");
@@ -348,16 +669,16 @@ static void emit_type(migration *m, const dcf_value *rule, size_t indent, const 
     }
   } else if (is_list) {
     if (missing(item))
-      complain(m, type->line, type->column, path, "DCF 0.2 lists need an item type: add item { type = \"...\" }");
+      complain(m, type->line, type->column, path, "DCF 0.3 lists need an item type: add item { type = \"...\" }");
     put(m, "[");
     emit_type(m, item, indent, path, 1);
     put(m, "]");
   } else if (is_map) {
     if (missing(value))
-      complain(m, type->line, type->column, path, "DCF 0.2 maps need a value type: add value { type = \"...\" }");
-    put(m, "map [");
+      complain(m, type->line, type->column, path, "DCF 0.3 maps need a value type: add value { type = \"...\" }");
+    put(m, "map { ");
     emit_type(m, value, indent, path, 1);
-    put(m, "]");
+    put(m, " }");
   } else {
     put(m, name);
   }
@@ -366,11 +687,6 @@ static void emit_type(migration *m, const dcf_value *rule, size_t indent, const 
     if (!missing(def)) {
       put(m, " = ");
       put_value(m, def);
-    }
-    const dcf_value *required = dcf_get(rule, "required");
-    if (!missing(required)) {
-      if (required->kind != DCF_BOOL) complain(m, required->line, required->column, path, "required is true or false");
-      if (required->boolean) put(m, " required");
     }
   }
   static const char *const limits[] = {"min", "max"};
@@ -401,17 +717,24 @@ static void emit_rule(migration *m, const dcf_value *rule, size_t indent, const 
       size_t n = stop ? (size_t)(stop - piece) : (size_t)(end - piece);
       put_indent(m, indent);
       put(m, "///");
-      if (n > 0) {
-        put(m, " ");
-        put_n(m, piece, n);
-      }
+      if (n > 0) { put(m, " "); put_n(m, piece, n); }
       put(m, "\n");
       if (!stop) break;
       piece = stop + 1;
     }
   }
+  const dcf_value *required = dcf_get(rule, "required");
+  int is_req = 0;
+  if (!missing(required)) {
+    if (required->kind != DCF_BOOL) complain(m, required->line, required->column, path, "required is true or false");
+    is_req = required->boolean;
+  }
+  int has_def = !missing(dcf_get(rule, "default"));
+  if (is_req && has_def)
+    complain(m, required->key_line, required->key_column, path, "a member cannot be required and have a default");
   put_indent(m, indent);
   put_key(m, rule->key, rule->key_length);
+  if (!is_req && !has_def) put(m, "?");
   put(m, ": ");
   emit_type(m, rule, indent, path, 0);
   put(m, "\n");
@@ -419,58 +742,77 @@ static void emit_rule(migration *m, const dcf_value *rule, size_t indent, const 
 
 static int migrate(const char *path, const char *text, size_t length) {
   dcf_problem problem;
-  dcf_document *document = NULL;
-  if (dcf_parse(text, length, &document, &problem) != DCF_OK) return report(path, &problem);
-  migration *m = calloc(1, sizeof(migration));
-  if (!m) return 1;
-  m->source = text;
-  m->length = length;
-  m->problem = &problem;
-  m->lines = 1;
-  for (size_t i = 0; i < length; i++)
-    if (text[i] == '\n') m->lines++;
-  m->starts = malloc(m->lines * sizeof(size_t));
-  if (!m->starts) return 1;
-  m->starts[0] = 0;
-  for (size_t i = 0, line = 1; i < length; i++)
-    if (text[i] == '\n') m->starts[line++] = i + 1;
-  put(m, "");
-  if (setjmp(m->fail)) {
+  buffer result = {0};
+  if (looks_like_v02(text, length)) {
+    v02_state s = {0};
+    s.source = text;
+    s.length = length;
+    s.line = 1;
+    s.problem = &problem;
+    if (length >= 3 && memcmp(text, "\xef\xbb\xbf", 3) == 0) { s.at = 3; s.line_start = 3; }
+    buf_put(&result, "");
+    if (setjmp(s.fail)) {
+      free(result.data);
+      return report(path, &problem);
+    }
+    v02_members(&s, &result, 0);
+  } else {
+    dcf_document *document = NULL;
+    if (dcf_parse(text, length, &document, &problem) != DCF_OK) return report(path, &problem);
+    migration *m = calloc(1, sizeof(migration));
+    if (!m) { dcf_free(document); return 1; }
+    m->source = text;
+    m->length = length;
+    m->problem = &problem;
+    m->lines = 1;
+    for (size_t i = 0; i < length; i++) if (text[i] == '\n') m->lines++;
+    m->starts = malloc(m->lines * sizeof(size_t));
+    if (!m->starts) { free(m); dcf_free(document); return 1; }
+    m->starts[0] = 0;
+    for (size_t i = 0, line = 1; i < length; i++) if (text[i] == '\n') m->starts[line++] = i + 1;
+    put(m, "");
+    if (setjmp(m->fail)) {
+      dcf_free(document);
+      free(m->output.data);
+      free(m->starts);
+      free(m);
+      return report(path, &problem);
+    }
+    int first = 1;
+    for (const dcf_value *member = dcf_root(document)->first; member; member = member->next) {
+      emit_rule(m, member, 0, "", first, 1);
+      first = 0;
+    }
+    if (first) {
+      size_t last = m->lines, n = 0;
+      while (last >= 1 && (line_text(m, last, &n), n == 0)) last--;
+      emit_comments(m, (unsigned)last + 1, 0, 1, 1);
+    }
     dcf_free(document);
-    return report(path, &problem);
+    result = m->output;
+    free(m->starts);
+    free(m);
   }
-  int first = 1;
-  for (const dcf_value *member = dcf_root(document)->first; member; member = member->next) {
-    emit_rule(m, member, 0, "", first, 1);
-    first = 0;
-  }
-  if (first) {
-    /* No rules: keep the comments, up to the last line that has any. */
-    size_t last = m->lines, n = 0;
-    while (last >= 1 && (line_text(m, last, &n), n == 0)) last--;
-    emit_comments(m, (unsigned)last + 1, 0, 1, 1);
-  }
-  dcf_free(document);
   dcf_schema *schema = NULL;
   dcf_problem check;
-  if (dcf_schema_parse(m->output.data, m->output.length, &schema, &check) != DCF_OK) {
+  if (dcf_schema_parse(result.data, result.length, &schema, &check) != DCF_OK) {
     problem.line = 1;
     problem.column = 1;
     problem.path[0] = 0;
     snprintf(problem.message, sizeof(problem.message), "the converted schema does not read back, at its line %u:%u: %.180s",
              check.line, check.column, check.message);
+    free(result.data);
     return report(path, &problem);
   }
   dcf_schema_free(schema);
-  fwrite(m->output.data, 1, m->output.length, stdout);
-  free(m->output.data);
-  free(m->starts);
-  free(m);
+  fwrite(result.data, 1, result.length, stdout);
+  free(result.data);
   return 0;
 }
 
 static int usage(void) {
-  fputs("usage: dcf-c check FILE [--schema SCHEMA] | dcf-c schema SCHEMA | dcf-c json FILE [--typed] | "
+  fputs("usage: dcf-c check FILE [OVERLAY...] [--schema SCHEMA] | dcf-c schema SCHEMA | "
+        "dcf-c json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] | "
         "dcf-c migrate-schema SCHEMA | dcf-c version\n",
         stderr);
   return 2;
@@ -484,52 +826,104 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (argc < 3) return usage();
-  const char *path = argv[2];
-  size_t length = 0;
-  char *text = read_file(path, &length);
-  if (!text) {
-    fprintf(stderr, "dcf-c: %s: cannot read\n", path);
-    return 1;
-  }
   dcf_problem problem;
   if (strcmp(command, "migrate-schema") == 0) {
     if (argc != 3) return usage();
-    int status = migrate(path, text, length);
+    size_t length = 0;
+    char *text = read_file(argv[2], &length);
+    if (!text) { fprintf(stderr, "dcf-c: %s: cannot read\n", argv[2]); return 1; }
+    int status = migrate(argv[2], text, length);
     free(text);
     return status;
   }
   if (strcmp(command, "schema") == 0) {
     if (argc != 3) return usage();
+    size_t length = 0;
+    char *text = read_file(argv[2], &length);
+    if (!text) { fprintf(stderr, "dcf-c: %s: cannot read\n", argv[2]); return 1; }
     dcf_schema *schema = NULL;
-    if (dcf_schema_parse(text, length, &schema, &problem) != DCF_OK) return report(path, &problem);
+    int status = dcf_schema_parse(text, length, &schema, &problem) == DCF_OK ? 0 : report(argv[2], &problem);
     dcf_schema_free(schema);
     free(text);
-    return 0;
+    return status;
   }
-  int is_typed = strcmp(command, "json") == 0 && argc == 4 && strcmp(argv[3], "--typed") == 0;
-  int with_schema = strcmp(command, "check") == 0 && argc == 5 && strcmp(argv[3], "--schema") == 0;
-  if (strcmp(command, "json") == 0 ? !(argc == 3 || is_typed) : strcmp(command, "check") == 0 ? !(argc == 3 || with_schema) : 1)
-    return usage();
+  int is_json = strcmp(command, "json") == 0;
+  int is_check = strcmp(command, "check") == 0;
+  if (!is_json && !is_check) return usage();
+  int is_typed = 0, do_resolve = 0;
+  const char *schema_path = NULL;
+  const char *files[64];
+  size_t file_count = 0;
+  for (int i = 2; i < argc; i++) {
+    if (strcmp(argv[i], "--schema") == 0) {
+      if (i + 1 >= argc || schema_path) return usage();
+      schema_path = argv[++i];
+    } else if (is_json && strcmp(argv[i], "--typed") == 0) {
+      is_typed = 1;
+    } else if (is_json && strcmp(argv[i], "--resolve") == 0) {
+      do_resolve = 1;
+    } else if (argv[i][0] == '-' && argv[i][1] != 0) {
+      return usage();
+    } else {
+      if (file_count >= 64) return usage();
+      files[file_count++] = argv[i];
+    }
+  }
+  if (file_count == 0 || (do_resolve && !schema_path)) return usage();
   dcf_document *document = NULL;
-  if (dcf_parse(text, length, &document, &problem) != DCF_OK) return report(path, &problem);
-  if (with_schema) {
+  for (size_t i = 0; i < file_count; i++) {
+    size_t length = 0;
+    char *text = read_file(files[i], &length);
+    if (!text) {
+      dcf_free(document);
+      fprintf(stderr, "dcf-c: %s: cannot read\n", files[i]);
+      return 1;
+    }
+    dcf_document *layer = NULL;
+    if (dcf_parse(text, length, &layer, &problem) != DCF_OK) {
+      free(text);
+      dcf_free(document);
+      return report(files[i], &problem);
+    }
+    free(text);
+    if (!document) {
+      document = layer;
+    } else {
+      if (dcf_merge(document, dcf_root(layer)) != DCF_OK) {
+        dcf_free(layer);
+        dcf_free(document);
+        fputs("dcf-c: out of memory\n", stderr);
+        return 1;
+      }
+      dcf_free(layer);
+    }
+  }
+  if (schema_path) {
     size_t schema_length = 0;
-    char *schema_text = read_file(argv[4], &schema_length);
+    char *schema_text = read_file(schema_path, &schema_length);
     if (!schema_text) {
-      fprintf(stderr, "dcf-c: %s: cannot read\n", argv[4]);
+      dcf_free(document);
+      fprintf(stderr, "dcf-c: %s: cannot read\n", schema_path);
       return 1;
     }
     dcf_schema *schema = NULL;
-    if (dcf_schema_parse(schema_text, schema_length, &schema, &problem) != DCF_OK) return report(argv[4], &problem);
-    if (dcf_check(dcf_root(document), schema, &problem) != DCF_OK) return report(path, &problem);
+    if (dcf_schema_parse(schema_text, schema_length, &schema, &problem) != DCF_OK) {
+      free(schema_text);
+      dcf_free(document);
+      return report(schema_path, &problem);
+    }
+    dcf_status st = do_resolve ? dcf_resolve(document, schema, &problem) : dcf_check(dcf_root(document), schema, &problem);
     dcf_schema_free(schema);
     free(schema_text);
+    if (st != DCF_OK) {
+      dcf_free(document);
+      return report(files[file_count - 1], &problem);
+    }
   }
-  if (strcmp(command, "json") == 0) {
+  if (is_json) {
     write_json(dcf_root(document), is_typed);
     putchar('\n');
   }
   dcf_free(document);
-  free(text);
   return 0;
 }

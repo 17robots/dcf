@@ -14,4 +14,4 @@ routes: [{
   path: string required
 }] min 1
 /// Extra environment for request handlers.
-env: map string
+env: map [string max 256]

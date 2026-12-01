@@ -45,8 +45,8 @@ routes: [{
 | --- | --- |
 | `type = "u16"` | `u16` |
 | `type = "table", fields { ... }` | `{ ... }` |
-| `type = "list", item { ... }` | `[TYPE]` |
-| `type = "map", value { ... }` | `map TYPE` |
+| `type = "list", item { ... }` | `[TYPE]` (with item `min`/`max` inside `[ ... ]`) |
+| `type = "map", value { ... }` | `map [TYPE]` (with value `min`/`max` inside `[ ... ]`) |
 | `one_of = ["a", "b"]` | `a \| b` |
 | `default = 8080` | `= 8080` |
 | `required = true` | `required` |
@@ -70,8 +70,9 @@ Checking, defaults, limits and error positions work as in 0.1.
   - Numbers are written in decimal without `_` (`0x10` becomes `16`).
   - Comments inside a rule table and after the last rule are dropped.
   - A list without `item` or a map without `value` has no 0.2 spelling: give
-    it an item or value type first. `default`, `required`, `min` and `max` on
-    an `item` or `value` rule have none either, and its `doc` is dropped.
+    it an item or value type first. `default` and `required` on an `item` or
+    `value` rule have none either, and its `doc` is dropped (`min` and `max`
+    on `item` or `value` convert into `[TYPE min ... max ...]`).
 - Code that reads values does not change: bare words are ordinary strings, and
   dotted keys make ordinary tables. `dcf_value` (C) and `dcf.Value` (Dyn) have
   a new `dotted` field, and `dcf.Rule.doc` (Dyn) holds a member's `///` text.

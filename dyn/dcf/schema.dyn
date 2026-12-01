@@ -323,7 +323,62 @@ fn type_member(state: *Parser, checker: *Checker, siblings: *Rule, doc: *const D
   return rule
 }
 
-// TYPE: a scalar name, { members }, [TYPE], map TYPE, or a choice v1 | v2.
+// Inside [...]: a type and optional min/max limits, for a list item or map
+// value.
+fn parse_bracketed(state: *Parser, checker: *Checker, is_map: bool) *Rule!Err {
+  what: []const u8 = "a list item"
+  after: []const u8 = "the list's item type"
+  if is_map {
+    what = "a map value"
+    after = "the map's value type"
+  }
+  if peek(state) != '[' {
+    try failure(state, "expected \"[\" after \"map\"")
+  }
+  state.at += 1
+  try enter(state)
+  try schema_blank(state)
+  inner := try parse_type(state, checker)
+  for {
+    try schema_blank(state)
+    if peek(state) == ']' { break }
+    if peek(state) == '=' {
+      try complain(checker, state.line, column_of(state, state.at), strings.format(checker.arena, "{} cannot have a default", what))
+    }
+    if !bare_key_start(peek(state)) { break }
+    word_line := state.line
+    word_column := column_of(state, state.at)
+    start := state.at
+    for bare_key_byte(peek(state)) {
+      state.at += 1
+    }
+    name := state.source[start..state.at]
+    if bytes.equal(name, "required") {
+      try complain(checker, word_line, word_column, strings.format(checker.arena, "{} cannot be required", what))
+    } else if bytes.equal(name, "min") || bytes.equal(name, "max") {
+      if (bytes.equal(name, "min") && inner.min != nil) || (bytes.equal(name, "max") && inner.max != nil) {
+        try failure_at(state, word_line, word_column, strings.format(state.arena, "{} appears twice", name))
+      }
+      try schema_space(state)
+      if peek(state) != '-' && !digit_byte(peek(state)) { try failure(state, strings.format(state.arena, "{} takes a number", name)) }
+      limit := try number(state)
+      if inner.accepts == Type.Bool || inner.accepts == Type.Table {
+        try complain(checker, word_line, word_column, strings.format(checker.arena, "{} does not apply to {}", name, type_name(inner.accepts)))
+      }
+      if bytes.equal(name, "min") { inner.min = limit } else { inner.max = limit }
+    } else {
+      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min or max", name))
+    }
+  }
+  if peek(state) != ']' { try failure(state, strings.format(state.arena, "expected \"]\" after {}", after)) }
+  state.at += 1
+  state.depth -= 1
+  try validate(checker, inner, 0, 0)
+  return inner
+}
+
+// TYPE: a scalar name, { members }, [TYPE limits], map [TYPE limits], or a
+// choice v1 | v2.
 fn parse_type(state: *Parser, checker: *Checker) *Rule!Err {
   rule := mem.push<Rule>(state.arena)
   rule.line = state.line
@@ -338,16 +393,14 @@ fn parse_type(state: *Parser, checker: *Checker) *Rule!Err {
     return rule
   }
   if byte == '[' {
-    state.at += 1
-    try enter(state)
-    try schema_blank(state)
     rule.accepts = Type.List
-    rule.item = try parse_type(state, checker)
-    try validate(checker, rule.item, 0, 0)
-    try schema_blank(state)
-    if peek(state) != ']' { try failure(state, "expected \"]\" after the list's item type") }
-    state.at += 1
-    state.depth -= 1
+    rule.item = try parse_bracketed(state, checker, false)
+    return rule
+  }
+  if bytes.starts_with(state.source[state.at..], "map[") {
+    state.at += 3
+    rule.accepts = Type.Map
+    rule.value = try parse_bracketed(state, checker, true)
     return rule
   }
   if word_start(state) {
@@ -356,11 +409,8 @@ fn parse_type(state: *Parser, checker: *Checker) *Rule!Err {
     try schema_space(state)
     if peek(state) != '|' {
       if bytes.equal(name, "map") {
-        try enter(state)
         rule.accepts = Type.Map
-        rule.value = try parse_type(state, checker)
-        try validate(checker, rule.value, 0, 0)
-        state.depth -= 1
+        rule.value = try parse_bracketed(state, checker, true)
         return rule
       }
       found := false

@@ -34,7 +34,7 @@ corpus = data_corpus + schema_corpus + old_corpus
 pieces = [b"=", b"{", b"}", b"[", b"]", b",", b"\n", b"\r\n", b"\r", b"\"", b"`", b'"""', b"//", b"\\", b"\\u{",
           b"0x", b"-", b"_", b".", b"e", b"1", b"0", b"true", b"key", b" ", b"\t", b"\x00", b"\xff", b"\xe2\x98\x83",
           b"/", b":", b"@", b"+", b"|", b"///", b"a.b", b".5", b"1.2.3", b"http://", b"word", b"required", b"min ",
-          b"max ", b"map ", b"string", b"u8", b"[u16]", b": ", b" | ", b"= "]
+          b"max ", b"map ", b"map [", b"string", b"u8", b"[u16]", b"[u16 min 1]", b": ", b" | ", b"= "]
 
 GOOD_WORDS = ["chirp", "GET", "POST", "a", "b.c", "/var/lib", "./x", "../y", ".hidden", ".", "/", "_u", "x86_64-none",
               "user@host", "c++", "localhost:8080", "v1.2.3", "truex", "null", "inf", "yes", "map", "string", "u8",
@@ -130,14 +130,30 @@ INTEGERS = ["int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize"
 FLOATS = ["float", "f64", "f32"]
 
 
+def gen_inner_modifiers(inner):
+    modifiers = []
+    if inner[0] == "scalar" and inner[1] in INTEGERS + FLOATS or inner[0] in ("list", "map") or \
+            inner[0] == "scalar" and inner[1] == "string" or bad():
+        if rng.random() < 0.35:
+            modifiers.append("min " + ("0" if not bad() else rng.choice(["5", "x", "-1"])))
+        if rng.random() < 0.35:
+            modifiers.append("max " + ("100" if not bad() else rng.choice(["0", "2.5"])))
+    if bad():
+        modifiers.append(rng.choice(["required", "= 1", "bogus"]))
+    rng.shuffle(modifiers)
+    return modifiers
+
+
 def gen_type(depth):
     pick = rng.random()
     if depth < 3 and pick < 0.12:
         return ("table", gen_members(depth + 1, rng.randint(0, 3)))
     if depth < 3 and pick < 0.22:
-        return ("list", gen_type(depth + 1))
+        item = gen_type(depth + 1)
+        return ("list", item, gen_inner_modifiers(item))
     if depth < 3 and pick < 0.3:
-        return ("map", gen_type(depth + 1))
+        value = gen_type(depth + 1)
+        return ("map", value, gen_inner_modifiers(value))
     if pick < 0.45:
         kind = rng.choice(["word", "word", "int", "float", "bool"])
         count = rng.randint(1, 4)
@@ -189,9 +205,13 @@ def render_type(t, indent):
     if t[0] == "choice":
         return rng.choice([" | ", "|", " |\n" + indent + "  "]).join(t[2])
     if t[0] == "list":
-        return "[" + render_type(t[1], indent) + "]"
+        mods = (" " + " ".join(t[2])) if t[2] else ""
+        return "[" + render_type(t[1], indent) + mods + "]"
     if t[0] == "map":
-        return "map " + render_type(t[1], indent)
+        mods = (" " + " ".join(t[2])) if t[2] else ""
+        if bad():
+            return "map " + render_type(t[1], indent)
+        return "map" + rng.choice([" ", " ", ""]) + "[" + render_type(t[1], indent) + mods + "]"
     if not t[1]:
         return "{}"
     inner = indent + "  "

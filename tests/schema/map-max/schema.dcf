@@ -1,1 +1,1 @@
-headers: map string max 1
+headers: map [string] max 1

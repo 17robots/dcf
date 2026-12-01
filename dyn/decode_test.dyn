@@ -157,3 +157,53 @@ fn test_dotted_keys() {
   }
   testing.expect(false, "a block and a dotted key fail")
 }
+
+fn expect_schema_err(arena: *mem.Arena, source: []const u8, expected: dcf.Err, label: []const u8) {
+  problem: dcf.Problem
+  _ = dcf.schema(arena, source, &problem) catch err {
+    testing.expect(err == expected, label)
+    return
+  }
+  testing.expect(false, label)
+}
+
+fn test_bracket_constraints() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  rules := dcf.schema(arena, "tags: [string min 1 max 4] min 1\nenv: map [string max 4]\nports: [u16 min 1] = [80]\n", &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  ok_doc := dcf.parse(arena, "tags = [ok, four]\nenv { a = ok }\n", &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  dcf.check(arena, ok_doc, rules, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  bad_doc := dcf.parse(arena, "tags = [ok, toolong]\n", &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  failed := false
+  dcf.check(arena, bad_doc, rules, &problem) catch err {
+    failed = err == dcf.Err.Data
+  }
+  testing.expect(failed, "item exceeds max")
+  testing.expect(bytes.equal(problem.path, "tags[1]"), "item error path")
+  bad_map := dcf.parse(arena, "tags = [ok]\nenv { k = toolong }\n", &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  failed = false
+  dcf.check(arena, bad_map, rules, &problem) catch err {
+    failed = err == dcf.Err.Data
+  }
+  testing.expect(failed, "map value exceeds max")
+  testing.expect(bytes.equal(problem.path, "env.k"), "map value error path")
+  expect_schema_err(arena, "tags: [string required]\n", dcf.Err.Schema, "required inside brackets fails")
+  expect_schema_err(arena, "env: map [string = x]\n", dcf.Err.Schema, "default inside brackets fails")
+  expect_schema_err(arena, "env: map string\n", dcf.Err.Syntax, "unbracketed map fails")
+}

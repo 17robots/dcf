@@ -8,12 +8,15 @@
 
 static const char schema_text[] =
   "port: u16 = 8080\n"
+  "ports: [u16 min 1] = [80]\n"
+  "env: map [string max 16]\n"
   "database: {\n"
   "  path: string required\n"
   "  cache_size: usize = 65536\n"
   "}\n"
   "routes: [{ method: GET | POST = GET, path: string }]\n";
-static const char data_text[] = "database.path = x.db\nroutes = [ { path = / }, { method = POST, path = /a } ]\n";
+static const char data_text[] =
+  "database.path = x.db\nenv { MODE = fast }\nroutes = [ { path = / }, { method = POST, path = /a } ]\n";
 
 int main(void) {
   dcf_problem problem;
@@ -25,6 +28,8 @@ int main(void) {
   dcf_schema_free(schema);
   const dcf_value *root = dcf_root(document);
   assert(dcf_uint64(dcf_get(root, "port")) == 8080);
+  assert(dcf_uint64(dcf_at(dcf_get(root, "ports"), 0)) == 80);
+  assert(strcmp(dcf_string(dcf_get(dcf_get(root, "env"), "MODE"), NULL), "fast") == 0);
   assert(dcf_uint64(dcf_get(dcf_get(root, "database"), "cache_size")) == 65536);
   assert(strcmp(dcf_string(dcf_get(dcf_at(dcf_get(root, "routes"), 0), "method"), NULL), "GET") == 0);
   assert(strcmp(dcf_string(dcf_get(dcf_at(dcf_get(root, "routes"), 1), "method"), NULL), "POST") == 0);

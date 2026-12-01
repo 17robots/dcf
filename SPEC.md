@@ -242,7 +242,7 @@ routes: [{
   method: GET | POST | DELETE
   path: string required
 }] min 1
-env: map string
+env: map [string max 256]
 ```
 
 Each member of the schema is the rule for the key with the same name in the
@@ -277,16 +277,28 @@ key: TYPE [= DEFAULT] [required] [min V] [max V]
 | `float`, `f64` | a float, or an integer, taken as binary64 |
 | `f32` | as `f64`, and finite after rounding to binary32 |
 | `{ members }` | a table whose keys are exactly these members' (some may be absent); `{}` has none |
-| `[TYPE]` | a list whose every item is a TYPE |
-| `map TYPE` | a table with any keys, whose every member's value is a TYPE |
+| `[TYPE]` | a list whose every item is a TYPE (with optional `min`/`max` inside `[ ... ]`) |
+| `map [TYPE]` | a table with any keys, whose every member's value is a TYPE (with optional `min`/`max` inside `[ ... ]`) |
 | `v1 \| v2 \| ...` | a choice: one of these values |
 
 `{ members }` holds members as the schema's top level does, on separate lines
 or separated by commas: `point: { x: f64, y: f64 }`.
 
-`[TYPE]` and `map TYPE` take any type, so `[[u8]]`, `[{ ... }]` and
-`map [string]` work. The item or value type has no default or modifiers;
-`min` and `max` after the list or map count its items or members.
+`[TYPE]` and `map [TYPE]` take any type, so `[[u8]]`, `[{ ... }]` and
+`map [[string]]` work. Inside `[ ... ]`, the item or value type may carry
+`min V` and `max V` limits (each at most once, in either order) to bound each
+item or value:
+
+```dcf
+tags: [string max 64] min 1
+env: map [string max 256]
+ports: [u16 min 1] = [80]
+```
+
+`= DEFAULT`, `required`, `min` and `max` outside the brackets apply to the list
+or map itself (`min` and `max` count its items or members). `required` and
+`= DEFAULT` inside `[ ... ]` are errors, since items in a list or map are never
+absent.
 
 ### Choices
 
@@ -347,6 +359,7 @@ These make a schema invalid:
 - `min` greater than `max`.
 - A modifier that does not apply to the type, an unknown modifier, a modifier
   given twice, or `min` or `max` without a number.
+- `required` or `= DEFAULT` inside `[ ... ]` (on a list item or map value).
 - An unknown type name, such as `text`, or `list` and `table`, which 0.2 spells
   `[TYPE]` and `{ ... }`.
 - A 0.1 rule table, `name { type = "string" }`; the message points to
@@ -386,8 +399,10 @@ word      = (letter | "_" | "/" | "." not before a digit) (letter | digit | [_\-
 schema    = sep? (rule (sep rule)*)? sep?
 rule      = doc* segment ws ":" ws type (ws "=" ws value)? (ws modifier)*
 doc       = "///" text nl
-modifier  = "required" | "min" ws number | "max" ws number
-type      = name | "{" schema "}" | "[" type "]" | "map" ws type | choice
+modifier  = "required" | limit
+limit     = "min" ws number | "max" ws number
+type      = name | "{" schema "}" | "[" inner "]" | "map" ws "[" inner "]" | choice
+inner     = type (ws limit)*
 name      = "string" | "bool" | "int" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16"
           | "u32" | "u64" | "isize" | "usize" | "float" | "f64" | "f32"
 choice    = scalar (ws "|" ws nl* scalar)*   -- a lone bare word is a name

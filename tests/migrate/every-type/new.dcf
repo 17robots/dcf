@@ -20,9 +20,9 @@ f32: f32
 
 // A comment above, after a blank line.
 list: [[u8]] max 3
-map: map {
+map: map [{
   a: string
-}
+}]
 empty: {}
 empty_fields: {}
 "quoted-key": string = "two words"

@@ -1,1 +1,1 @@
-headers: map string
+headers: map [string]

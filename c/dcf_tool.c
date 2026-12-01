@@ -314,8 +314,7 @@ static void emit_type(migration *m, const dcf_value *rule, size_t indent, const 
   if (rule->kind != DCF_TABLE) complain(m, rule->line, rule->column, path, "a rule is a table: name { type = \"...\" }");
   for (const dcf_value *s = rule->first; s; s = s->next) {
     if (!known(rule_keys, 10, s->key)) complain(m, s->key_line, s->key_column, path, "unknown rule key \"%s\"", s->key);
-    if (inner && (strcmp(s->key, "default") == 0 || strcmp(s->key, "required") == 0 || strcmp(s->key, "min") == 0 ||
-                  strcmp(s->key, "max") == 0))
+    if (inner && (strcmp(s->key, "default") == 0 || strcmp(s->key, "required") == 0))
       complain(m, s->key_line, s->key_column, path, "DCF 0.2 cannot write %s on a list item or map value", s->key);
   }
   const dcf_value *type = dcf_get(rule, "type");
@@ -356,21 +355,23 @@ static void emit_type(migration *m, const dcf_value *rule, size_t indent, const 
   } else if (is_map) {
     if (missing(value))
       complain(m, type->line, type->column, path, "DCF 0.2 maps need a value type: add value { type = \"...\" }");
-    put(m, "map ");
+    put(m, "map [");
     emit_type(m, value, indent, path, 1);
+    put(m, "]");
   } else {
     put(m, name);
   }
-  if (inner) return;
-  const dcf_value *def = dcf_get(rule, "default");
-  if (!missing(def)) {
-    put(m, " = ");
-    put_value(m, def);
-  }
-  const dcf_value *required = dcf_get(rule, "required");
-  if (!missing(required)) {
-    if (required->kind != DCF_BOOL) complain(m, required->line, required->column, path, "required is true or false");
-    if (required->boolean) put(m, " required");
+  if (!inner) {
+    const dcf_value *def = dcf_get(rule, "default");
+    if (!missing(def)) {
+      put(m, " = ");
+      put_value(m, def);
+    }
+    const dcf_value *required = dcf_get(rule, "required");
+    if (!missing(required)) {
+      if (required->kind != DCF_BOOL) complain(m, required->line, required->column, path, "required is true or false");
+      if (required->boolean) put(m, " required");
+    }
   }
   static const char *const limits[] = {"min", "max"};
   for (size_t i = 0; i < 2; i++) {

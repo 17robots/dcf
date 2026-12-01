@@ -1,0 +1,10 @@
+tags: [
+  string
+  min 1
+  max 8
+] min 1
+env: map [
+  u16
+  min 1
+  max 100
+]

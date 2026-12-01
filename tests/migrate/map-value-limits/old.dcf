@@ -1,0 +1,2 @@
+env { type = "map", min = 1, value { type = "string", max = 256 } }
+groups { type = "map", value { type = "list", min = 1, item { type = "string", min = 1, max = 64 } } }

@@ -190,7 +190,7 @@ fn is_number(value: *const dcf.Value) bool {
 }
 
 // The type, then (unless the rule is a list item or map value) the default
-// and the modifiers.
+// and required, then any min/max limits.
 fn emit_type(migration: *Migration, rule: *const dcf.Value, indent: usize, path: []const u8, inner: bool) !dcf.Err {
   if rule.kind != dcf.Kind.Table {
     try complain(migration, rule.line, rule.column, path, "a rule is a table: name { type = \"...\" }")
@@ -200,8 +200,7 @@ fn emit_type(migration: *Migration, rule: *const dcf.Value, indent: usize, path:
     if !known(RuleKeys[..], setting.key) {
       try complain(migration, setting.key_line, setting.key_column, path, strings.format(migration.arena, "unknown rule key \"{}\"", setting.key))
     }
-    if inner && (bytes.equal(setting.key, "default") || bytes.equal(setting.key, "required") || bytes.equal(setting.key, "min") ||
-        bytes.equal(setting.key, "max")) {
+    if inner && (bytes.equal(setting.key, "default") || bytes.equal(setting.key, "required")) {
       try complain(migration, setting.key_line, setting.key_column, path,
         strings.format(migration.arena, "DCF 0.2 cannot write {} on a list item or map value", setting.key))
     }
@@ -258,21 +257,23 @@ fn emit_type(migration: *Migration, rule: *const dcf.Value, indent: usize, path:
     if dcf.is_missing(value) {
       try complain(migration, accepts.line, accepts.column, path, "DCF 0.2 maps need a value type: add value { type = \"...\" }")
     }
-    put(migration, "map ")
+    put(migration, "map [")
     try emit_type(migration, value, indent, path, true)
+    put(migration, "]")
   } else {
     put(migration, name)
   }
-  if inner { return }
-  default := dcf.get(rule, "default")
-  if !dcf.is_missing(default) {
-    put(migration, " = ")
-    put(migration, value_text(migration.arena, default))
-  }
-  required := dcf.get(rule, "required")
-  if !dcf.is_missing(required) {
-    if required.kind != dcf.Kind.Bool { try complain(migration, required.line, required.column, path, "required is true or false") }
-    if required.boolean { put(migration, " required") }
+  if !inner {
+    default := dcf.get(rule, "default")
+    if !dcf.is_missing(default) {
+      put(migration, " = ")
+      put(migration, value_text(migration.arena, default))
+    }
+    required := dcf.get(rule, "required")
+    if !dcf.is_missing(required) {
+      if required.kind != dcf.Kind.Bool { try complain(migration, required.line, required.column, path, "required is true or false") }
+      if required.boolean { put(migration, " required") }
+    }
   }
   for limit_name in Limits[..] {
     limit := dcf.get(rule, limit_name)

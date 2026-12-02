@@ -601,7 +601,7 @@ fn number(state: *Parser) *Value!Err {
   // The number's characters without underscores; never longer than the text.
   end := state.at
   for end < state.source.len && (bare_key_byte(state.source[end]) || state.source[end] == '.' || state.source[end] == '-' ||
-    state.source[end] == '+') {
+      state.source[end] == '+') {
     end += 1
   }
   clean := mem.push_bytes(state.arena, end - start + 1)

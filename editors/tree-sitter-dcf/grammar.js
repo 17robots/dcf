@@ -1,5 +1,5 @@
 /// <reference types="tree-sitter-cli/dsl" />
-// Tree-sitter grammar for DCF 0.3 data files (.dcf) and schemas (.schema.dcf).
+// Tree-sitter grammar for DCF 0.4 data files (.dcf) and schemas (.schema.dcf).
 
 module.exports = grammar({
   name: "dcf",
@@ -27,6 +27,7 @@ module.exports = grammar({
 
     schema_type: ($) =>
       choice(
+        $.schema_union,
         $.schema_table,
         $.schema_list,
         $.schema_map,
@@ -36,8 +37,9 @@ module.exports = grammar({
       ),
 
     schema_table: ($) => seq("{", repeat(seq($.schema_rule, optional(","))), "}"),
+    schema_union: ($) => prec.left(seq(choice($.schema_table, $.type_ref), repeat1(seq("|", choice($.schema_table, $.type_ref))))),
     schema_list: ($) => seq("[", $.schema_type, repeat($.limit), "]"),
-    schema_map: ($) => seq("map", "{", $.schema_type, repeat($.limit), "}"),
+    schema_map: ($) => seq("map", optional(seq("(", $.schema_type, repeat($.limit), ")")), "{", $.schema_type, repeat($.limit), "}"),
 
     choice_type: ($) => prec.left(seq($.scalar, repeat1(seq("|", $.scalar)))),
 
@@ -50,7 +52,11 @@ module.exports = grammar({
 
     type_ref: ($) => $.identifier,
 
-    limit: ($) => seq(choice("min", "max"), choice($.duration, $.size, $.float, $.integer)),
+    limit: ($) =>
+      choice(
+        seq(choice("min", "max"), choice($.duration, $.size, $.float, $.integer)),
+        seq("format", $.identifier)
+      ),
 
     member: ($) =>
       seq(

@@ -10,13 +10,14 @@ use "heap/strings"
 use "std/fs"
 
 struct LspDoc {
+  text_arena: *mem.Arena,
   uri: []const u8,
   text: []const u8,
   next: *LspDoc,
 }
 
 struct LspServer {
-  store_arena: *mem.Arena,
+  meta_arena: *mem.Arena,
   docs: *LspDoc,
   shutdown: bool,
 }
@@ -33,12 +34,18 @@ fn lsp_find_doc(server: *LspServer, uri: []const u8) *LspDoc {
 fn lsp_set_doc(server: *LspServer, uri: []const u8, text: []const u8) {
   existing := lsp_find_doc(server, uri)
   if existing != nil {
-    existing.text = strings.clone(server.store_arena, text)
+    old := existing.text_arena
+    next_arena := mem.arena_alloc(0)
+    existing.text = strings.clone(next_arena, text)
+    existing.text_arena = next_arena
+    if old != nil { mem.arena_release(old) }
     return
   }
-  doc := mem.push<LspDoc>(server.store_arena)
-  doc.uri = strings.clone(server.store_arena, uri)
-  doc.text = strings.clone(server.store_arena, text)
+  text_arena := mem.arena_alloc(0)
+  doc := mem.push<LspDoc>(server.meta_arena)
+  doc.text_arena = text_arena
+  doc.uri = strings.clone(server.meta_arena, uri)
+  doc.text = strings.clone(text_arena, text)
   doc.next = server.docs
   server.docs = doc
 }
@@ -49,11 +56,23 @@ fn lsp_remove_doc(server: *LspServer, uri: []const u8) {
   for cur != nil {
     if bytes.equal(cur.uri, uri) {
       if prev == nil { server.docs = cur.next } else { prev.next = cur.next }
+      if cur.text_arena != nil { mem.arena_release(cur.text_arena) }
+      cur.text_arena = nil
       return
     }
     prev = cur
     cur = cur.next
   }
+}
+
+fn lsp_free_all_docs(server: *LspServer) {
+  cur := server.docs
+  for cur != nil {
+    next := cur.next
+    if cur.text_arena != nil { mem.arena_release(cur.text_arena) }
+    cur = next
+  }
+  server.docs = nil
 }
 
 fn lsp_write_message(arena: *mem.Arena, value: *const json.Value) {
@@ -136,7 +155,12 @@ fn uri_to_path(arena: *mem.Arena, uri: []const u8) []const u8 {
     builder.append(arena, &out, raw[i..i + 1])
     i += 1
   }
-  return builder.bytes(&out)
+  decoded := builder.bytes(&out)
+  // Windows file URIs look like file:///C:/path -> /C:/path; strip leading '/'.
+  if decoded.len >= 3 && decoded[0] == '/' && bytes.ascii_is_alpha(decoded[1]) && decoded[2] == ':' {
+    return decoded[1..]
+  }
+  return decoded
 }
 
 fn lsp_hex(c: u8) u32 {
@@ -150,7 +174,7 @@ fn path_dirname(path: []const u8) []const u8 {
   idx := path.len
   for idx > 0 {
     idx -= 1
-    if path[idx] == '/' { return path[..idx] }
+    if path[idx] == '/' || path[idx] == '\\' { return path[..idx] }
   }
   return "."
 }
@@ -252,8 +276,9 @@ fn lsp_collect_diags(arena: *mem.Arena, server: *LspServer, uri: []const u8, tex
   }
   rules := lsp_load_schema_for(arena, server, uri, text)
   if rules != nil {
-    dcf.check(arena, doc, rules, &prob) catch {
-      json.add(diags, lsp_make_diag(arena, &prob))
+    problems := dcf.check_all(arena, doc, rules)
+    for i in 0..problems.len {
+      json.add(diags, lsp_make_diag(arena, &problems[i]))
     }
   }
 }
@@ -326,7 +351,36 @@ fn lsp_enclosing_rule(text: []const u8, line0: usize, rules: *const dcf.Schema) 
       for at < text.len && text[at] != '\n' { at += 1 }
       continue
     }
+    if c == '`' {
+      at += 1
+      for at < text.len && text[at] != '`' {
+        if text[at] == '\n' { cur_line += 1 }
+        at += 1
+      }
+      if at < text.len && text[at] == '`' { at += 1 }
+      continue
+    }
     if c == '"' {
+      if at + 2 < text.len && text[at + 1] == '"' && text[at + 2] == '"' {
+        at += 3
+        for at < text.len {
+          if text[at] == '\n' {
+            cur_line += 1
+            at += 1
+            continue
+          }
+          if text[at] == '\\' && at + 1 < text.len {
+            at += 2
+            continue
+          }
+          if text[at] == '"' && at + 2 < text.len && text[at + 1] == '"' && text[at + 2] == '"' {
+            at += 3
+            break
+          }
+          at += 1
+        }
+        continue
+      }
       at += 1
       for at < text.len && text[at] != '"' && text[at] != '\n' {
         if text[at] == '\\' && at + 1 < text.len { at += 1 }
@@ -701,9 +755,10 @@ fn lsp_send_result(arena: *mem.Arena, id: *const json.Value, result: *json.Value
 }
 
 pub fn run_lsp() i32 {
-  store := mem.arena_alloc(0)
-  defer mem.arena_release(store)
-  server := LspServer{ store_arena: store }
+  meta := mem.arena_alloc(0)
+  defer mem.arena_release(meta)
+  server := LspServer{ meta_arena: meta }
+  defer lsp_free_all_docs(&server)
   reader := io.stdin()
   for {
     req_arena := mem.arena_alloc(0)

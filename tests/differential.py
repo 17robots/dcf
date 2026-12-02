@@ -194,6 +194,9 @@ def gen_type(depth):
             rng.choice(["text", "list", "table", "true"]))
 
 
+FORMATS = ["url", "email", "ip", "ipv4", "ipv6", "host", "hostport", "semver", "date", "rfc3339", "uuid"]
+
+
 def gen_members(depth, count):
     used = set()
     members = []
@@ -223,6 +226,8 @@ def gen_members(depth, count):
                 modifiers.append("min " + ("0" if not bad() else rng.choice(["5", "x", "-1", "5s"])))
             if rng.random() < 0.4:
                 modifiers.append("max " + ("100" if not bad() else rng.choice(["0", "2.5", "4KiB"])))
+        if (t[0] == "scalar" and t[1] == "string" and rng.random() < 0.25) or (bad() and rng.random() < 0.1):
+            modifiers.append("format " + (rng.choice(FORMATS) if not bad() else rng.choice(["bogus", "123"])))
         rng.shuffle(modifiers)
         doc = rng.choice(["Doc.", "Two☃", ""]) if rng.random() < 0.2 else None
         members.append((key, t, optional, default, modifiers, doc))
@@ -241,10 +246,16 @@ def render_type(t, indent):
         mods = (" " + " ".join(t[2])) if t[2] else ""
         if bad():
             return rng.choice(["map " + render_type(t[1], indent), "map [" + render_type(t[1], indent) + mods + "]"])
-        return "map" + rng.choice([" ", " ", ""]) + "{ " + render_type(t[1], indent) + mods + " }"
+        key_part = ""
+        if rng.random() < 0.3:
+            key_part = " (string " + rng.choice(["min 1 max 32", "format host", "format ipv4"]) + ")"
+        return "map" + key_part + rng.choice([" ", " ", ""]) + "{ " + render_type(t[1], indent) + mods + " }"
     if not t[1]:
         return "{}"
     inner = indent + "  "
+    if rng.random() < 0.12:
+        tag2 = "s3" if not bad() else "local"
+        return '{ kind: "local", path: string } | { kind: "' + tag2 + '", bucket: string }'
     return "{\n" + render_members(t[1], inner) + indent + "}"
 
 

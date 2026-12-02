@@ -1,0 +1,4 @@
+storage {
+  kind = gcs
+  bucket = b
+}

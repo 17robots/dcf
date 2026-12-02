@@ -365,13 +365,38 @@ path: `C:\temp` | "two words" | plain
 - Every value must pass the member's other rules (`min`, `max`, integer range),
   and data must equal one of them.
 
-### Limits
+### Tagged table unions
+
+A union of two or more table schemas (or `type` aliases for tables) separated
+by `|` accepts a table matching exactly one variant:
+
+```dcf
+type Local = { kind: "local", path: string min 1 }
+type S3 = { kind: "s3", bucket: string min 1, region: string = us-east-1 }
+storage: Local | S3
+```
+
+- Every variant must be a table schema.
+- All variants must share a required choice field (such as `kind: "local"` vs
+  `kind: "s3"`) whose allowed values have the same scalar kind and are pairwise
+  disjoint across variants. That field is the discriminator.
+- A union table is checked against the single variant matching its
+  discriminator value, and `resolve` fills defaults from that variant.
+
+### Limits and string formats
 
 `min` and `max` bound a number's value (with numbers), a duration's value
 (with duration literals), or a size's value (with size literals). For a string
 they bound its length in Unicode scalar values, for a list its item count, and
-for a map its member count. On `bool`, a bool choice, and `{ ... }` they are
-errors.
+for a map its member count. On `bool`, a bool choice, `{ ... }`, and table
+unions they are errors.
+
+`format NAME` applies to `string` rules and checks a built-in linear-time
+format: `url`, `email`, `ip`, `ipv4`, `ipv6`, `host`, `hostport`, `semver`,
+`date`, `rfc3339`, or `uuid`.
+
+Maps may also constrain their keys with an optional string rule in parentheses
+before the value braces: `map (string format host max 64) { u16 min 1 }`.
 
 ### Docs
 
@@ -437,11 +462,14 @@ word      = (letter | "_" | "/" | "." not before a digit) (letter | digit | [_\-
 schema    = sep? (item (sep item)*)? sep?
 item      = alias | rule
 alias     = doc* "type" ws ident ws "=" ws inner
-rule      = doc* segment "?"? ws ":" ws type (ws "=" ws value)? (ws limit)*
+rule      = doc* segment "?"? ws ":" ws type (ws "=" ws value)? (ws mod)*
 doc       = "///" text nl
-limit     = "min" ws bound | "max" ws bound
-type      = name | ident | "{" table_schema "}" | "[" inner "]" | "map" ws "{" inner "}" | choice
-inner     = type (ws limit)*
+mod       = "min" ws bound | "max" ws bound | "format" ws ident
+type      = name | ident | "{" table_schema "}" | union | "[" inner "]"
+          | "map" (ws "(" inner ")")? ws "{" inner "}" | choice
+union     = table_ref (ws "|" ws nl* table_ref)+
+table_ref = "{" table_schema "}" | ident     -- ident must alias a table
+inner     = type (ws mod)*
 name      = "string" | "bool" | "int" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16"
           | "u32" | "u64" | "isize" | "usize" | "float" | "f64" | "f32" | "duration" | "size"
 choice    = scalar (ws "|" ws nl* scalar)*   -- a lone bare word is a type name
@@ -449,12 +477,15 @@ choice    = scalar (ws "|" ws nl* scalar)*   -- a lone bare word is a type name
 
 ## 6. Reporting errors
 
-A reader reports the line and column of the first error (both start at 1;
-columns count Unicode scalar values) and a message. Messages are not part of
-the format, but they should name what was expected and show how to fix common
-mistakes, such as quoting an unquoted URL or IP address.
+A reader reports the line and column of each error (both start at 1; columns
+count Unicode scalar values) and a message. Fail-fast APIs (`dcf.check` /
+`dcf_check`) stop on the first error; collecting APIs (`dcf.check_all` /
+`dcf_check_all`, `dcf check`, `dcf lsp`) report every schema violation in one
+pass. Messages are not part of the format, but they should name what was
+expected and show how to fix common mistakes, such as quoting an unquoted URL
+or IP address.
 
 ## 7. Versions
 
-This is DCF 0.3. Until 1.0, versions may change the format; each change is
+This is DCF 0.4. Until 1.0, versions may change the format; each change is
 recorded in [CHANGES.md](CHANGES.md) with how to update files.

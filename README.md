@@ -46,19 +46,21 @@ Strings with spaces, escapes or other punctuation are quoted
 table can also be written as a block, `database { path = data/chirp.sqlite3 }`
 (or `database = { ... }`, which `dcf fmt` normalizes to `database { ... }`).
 
-The format and schema rules are in [SPEC.md](SPEC.md). Version 0.3 adds
-required-by-default schemas with `?` optional keys, `map { TYPE }`, top-level
-`type` aliases, `duration`/`size` literals, overlay merging, `dcf fmt`,
-`dcf json-schema`, `dcf lsp`, and editor grammars; [CHANGES.md](CHANGES.md)
-says how to migrate 0.1/0.2 schemas with `dcf migrate-schema`.
+The format and schema rules are in [SPEC.md](SPEC.md). Version 0.4 adds
+`dcf init` schema-driven config generation (for per-environment files like
+`dev.dcf`, `usertest.dcf`, and `prod.dcf`), tagged table unions, built-in
+string `format` validators, constrained map keys (`map (string ...) { ... }`),
+multi-error schema checking (`dcf_check_all` / `dcf.check_all`), `--safe-numbers`
+JSON export, lossless comment-preserving `dcf fmt`, and `dcf.decode` support
+for `dcf.Duration`, `dcf.Size`, optional pointers, and `[]dcf.MapEntry<T>`.
 
 ## What is here
 
 | Path | What |
 | --- | --- |
-| [SPEC.md](SPEC.md) | DCF 0.3: the format and schemas |
+| [SPEC.md](SPEC.md) | DCF 0.4: the format and schemas |
 | [dyn/dcf](dyn/dcf) | Dyn SDK: parse, merge, schemas, checking, resolving, filling Dyn structs |
-| [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool (`check`, `schema`, `json`, `fmt`, `json-schema`, `lsp`, `migrate-schema`) |
+| [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool (`check`, `schema`, `init`, `json`, `fmt`, `json-schema`, `lsp`, `migrate-schema`) |
 | [c/dcf.h](c/dcf.h) | C SDK: one header, C99 |
 | [editors](editors) | TextMate & Tree-sitter grammars and LSP editor setup |
 | [examples](examples) | a configuration file and its schema |
@@ -70,7 +72,8 @@ says how to migrate 0.1/0.2 schemas with `dcf migrate-schema`.
 ```sh
 dcf check FILE [OVERLAY...] [--schema SCHEMA]
 dcf schema SCHEMA
-dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed]
+dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH]
+dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] [--safe-numbers]
 dcf fmt FILE [--check] [--write] [--schema]
 dcf json-schema SCHEMA
 dcf lsp
@@ -78,8 +81,24 @@ dcf migrate-schema SCHEMA
 dcf version
 ```
 
-Build it with `just build`; the binary is `build/dcf`. It needs Dyn
-0.1.0-preview.52 or later and a C99 compiler for `dcf-c`.
+### Generating environment configs from a schema
+
+Keep only `app.schema.dcf` in the repository and generate starter configs per
+environment:
+
+```sh
+dcf init app.schema.dcf -o dev.dcf                   # defaults + commented optional blocks + //@schema header
+dcf init app.schema.dcf -o usertest.dcf --no-optional # omit optional (?) keys completely
+dcf init app.schema.dcf -o prod.dcf --minimal        # required keys only (omit optionals and defaulted keys)
+dcf init app.schema.dcf -o full.dcf --include-optional
+```
+
+Every generated file includes `//@schema` for automatic `dcf lsp` completion
+and hover docs, uses schema-valid placeholders (respecting `min`, `max`,
+choices, `format`, and tagged table unions), and passes `dcf check` immediately.
+
+Build it with `just build`; the binary is `build/dcf`. It needs a current Dyn
+compiler and a C99 compiler for `dcf-c`.
 
 ## Dyn SDK
 

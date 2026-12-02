@@ -1,8 +1,9 @@
-// dcf: checks, merges, formats, converts, and serves LSP for DCF 0.3 files.
+// dcf: checks, merges, generates, formats, converts, and serves LSP for DCF 0.4 files.
 //
 //   dcf check FILE [OVERLAY...] [--schema SCHEMA]
 //   dcf schema SCHEMA
-//   dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed]
+//   dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH]
+//   dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] [--safe-numbers]
 //   dcf fmt FILE [--check] [--write] [--schema]
 //   dcf json-schema SCHEMA
 //   dcf lsp
@@ -15,11 +16,11 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: []const u8 = "0.3.0"
+const Version: []const u8 = "0.4.0"
 const MaxFile: usize = 64 * mem.MiB
 
 fn usage() i32 {
-  io.eprintln("usage: dcf check FILE [OVERLAY...] [--schema SCHEMA] | dcf schema SCHEMA | dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] | dcf fmt FILE [--check] [--write] [--schema] | dcf json-schema SCHEMA | dcf lsp | dcf migrate-schema SCHEMA | dcf version")
+  io.eprintln("usage: dcf check FILE [OVERLAY...] [--schema SCHEMA] | dcf schema SCHEMA | dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH] | dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] [--safe-numbers] | dcf fmt FILE [--check] [--write] [--schema] | dcf json-schema SCHEMA | dcf lsp | dcf migrate-schema SCHEMA | dcf version")
   return 2
 }
 
@@ -35,6 +36,7 @@ fn report(arena: *mem.Arena, path: []const u8, problem: *const dcf.Problem) i32 
 fn check_or_json(arena: *mem.Arena, arguments: [][]const u8, is_json: bool) i32 {
   typed := false
   do_resolve := false
+  safe_numbers := false
   schema_path: []const u8 = ""
   files: [64][]const u8
   file_count: usize = 0
@@ -54,6 +56,11 @@ fn check_or_json(arena: *mem.Arena, arguments: [][]const u8, is_json: bool) i32 
     }
     if is_json && bytes.equal(arg, "--resolve") {
       do_resolve = true
+      i += 1
+      continue
+    }
+    if is_json && bytes.equal(arg, "--safe-numbers") {
+      safe_numbers = true
       i += 1
       continue
     }
@@ -89,10 +96,16 @@ fn check_or_json(arena: *mem.Arena, arguments: [][]const u8, is_json: bool) i32 
     if do_resolve {
       root = dcf.resolve(arena, root, rules, &problem) catch { return report(arena, last_path, &problem) }
     } else {
-      dcf.check(arena, root, rules, &problem) catch { return report(arena, last_path, &problem) }
+      problems := dcf.check_all(arena, root, rules)
+      if problems.len > 0 {
+        for p_idx in 0..problems.len {
+          _ = report(arena, last_path, &problems[p_idx])
+        }
+        return 1
+      }
     }
   }
-  if is_json { io.println("{}", dcf.to_json(arena, root, typed)) }
+  if is_json { io.println("{}", dcf.to_json_options(arena, root, typed, safe_numbers)) }
   return 0
 }
 
@@ -104,6 +117,100 @@ fn check_schema(arena: *mem.Arena, arguments: [][]const u8) i32 {
   }
   problem: dcf.Problem
   _ = dcf.schema(arena, source, &problem) catch { return report(arena, arguments[0], &problem) }
+  return 0
+}
+
+fn cmd_init(arena: *mem.Arena, arguments: [][]const u8) i32 {
+  schema_path: []const u8 = ""
+  output_path: []const u8 = ""
+  custom_header: []const u8 = ""
+  no_header := false
+  force := false
+  opts := InitOptions{
+    optional_mode: OptionalMode.Commented,
+    minimal: false,
+    comments: true,
+  }
+  i: usize = 0
+  for i < arguments.len {
+    arg := arguments[i]
+    if bytes.equal(arg, "-o") || bytes.equal(arg, "--output") {
+      if i + 1 >= arguments.len || output_path.len > 0 { return usage() }
+      output_path = arguments[i + 1]
+      i += 2
+      continue
+    }
+    if bytes.equal(arg, "--schema-path") {
+      if i + 1 >= arguments.len || custom_header.len > 0 { return usage() }
+      custom_header = arguments[i + 1]
+      i += 2
+      continue
+    }
+    if bytes.equal(arg, "--force") || bytes.equal(arg, "-f") {
+      force = true
+      i += 1
+      continue
+    }
+    if bytes.equal(arg, "--no-optional") || bytes.equal(arg, "--exclude-optional") {
+      opts.optional_mode = OptionalMode.Exclude
+      i += 1
+      continue
+    }
+    if bytes.equal(arg, "--include-optional") {
+      opts.optional_mode = OptionalMode.Include
+      i += 1
+      continue
+    }
+    if bytes.equal(arg, "--minimal") {
+      opts.minimal = true
+      i += 1
+      continue
+    }
+    if bytes.equal(arg, "--no-comments") {
+      opts.comments = false
+      i += 1
+      continue
+    }
+    if bytes.equal(arg, "--no-schema-header") {
+      no_header = true
+      i += 1
+      continue
+    }
+    if arg.len > 1 && arg[0] == '-' { return usage() }
+    if schema_path.len == 0 {
+      schema_path = arg
+      i += 1
+      continue
+    }
+    return usage()
+  }
+  if schema_path.len == 0 { return usage() }
+  source := read(arena, schema_path) catch err {
+    io.eprintln("dcf: {}: {}", schema_path, err)
+    return 1
+  }
+  problem: dcf.Problem
+  rules := dcf.schema(arena, source, &problem) catch { return report(arena, schema_path, &problem) }
+  if !no_header {
+    if custom_header.len > 0 {
+      opts.schema_header = custom_header
+    } else {
+      opts.schema_header = schema_path
+    }
+  }
+  generated := generate_from_schema(arena, rules, opts)
+  if output_path.len > 0 {
+    if !force && fs.is_file(fs.metadata(output_path) catch fs.Metadata{}) {
+      io.eprintln("dcf: {} already exists (use --force to overwrite)", output_path)
+      return 1
+    }
+    fs.write_all(output_path, generated) catch err {
+      io.eprintln("dcf: {}: {}", output_path, err)
+      return 1
+    }
+    return 0
+  }
+  io.print("{}", generated)
   return 0
 }
 
@@ -188,6 +295,7 @@ fn main() i32 {
   rest := program.args[2..]
   if bytes.equal(command, "check") { return check_or_json(arena, rest, false) }
   if bytes.equal(command, "schema") { return check_schema(arena, rest) }
+  if bytes.equal(command, "init") { return cmd_init(arena, rest) }
   if bytes.equal(command, "json") { return check_or_json(arena, rest, true) }
   if bytes.equal(command, "fmt") { return cmd_fmt(arena, rest) }
   if bytes.equal(command, "json-schema") { return cmd_json_schema(arena, rest) }

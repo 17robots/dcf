@@ -57,6 +57,20 @@ fn int_max_text(t: dcf.Type) []const u8 {
   }
 }
 
+fn json_schema_format(fmt: dcf.Format) []const u8 {
+  case fmt {
+    dcf.Format.Url => { return "uri" }
+    dcf.Format.Email => { return "email" }
+    dcf.Format.Ipv4 => { return "ipv4" }
+    dcf.Format.Ipv6 => { return "ipv6" }
+    dcf.Format.Host => { return "hostname" }
+    dcf.Format.Date => { return "date" }
+    dcf.Format.Rfc3339 => { return "date-time" }
+    dcf.Format.Uuid => { return "uuid" }
+    _ => { return "" }
+  }
+}
+
 fn rule_to_json_schema(arena: *mem.Arena, rule: *const dcf.Rule, aliases: *const dcf.Alias, use_ref: bool) *json.Value {
   obj := json.push_object(arena)
   if rule.doc.len > 0 { json.add_member(obj, "description", json.push_string(arena, rule.doc)) }
@@ -64,7 +78,8 @@ fn rule_to_json_schema(arena: *mem.Arena, rule: *const dcf.Rule, aliases: *const
     alias := find_schema_alias(aliases, rule.alias_name)
     has_extra_min := alias != nil && rule.min != nil && rule.min != alias.rule.min
     has_extra_max := alias != nil && rule.max != nil && rule.max != alias.rule.max
-    if !has_extra_min && !has_extra_max {
+    has_extra_fmt := alias != nil && rule.format != dcf.Format.None && rule.format != alias.rule.format
+    if !has_extra_min && !has_extra_max && !has_extra_fmt {
       json.add_member(obj, "$ref", json.push_string(arena, strings.format(arena, "#/$defs/{}", rule.alias_name)))
       if rule.default != nil { json.add_member(obj, "default", dcf_value_to_json(arena, rule.default)) }
       return obj
@@ -75,6 +90,14 @@ fn rule_to_json_schema(arena: *mem.Arena, rule: *const dcf.Rule, aliases: *const
       json.add_member(obj, "type", json.push_string(arena, "string"))
       if rule.min != nil { json.add_member(obj, "minLength", json.push_number(arena, rule.min.text)) }
       if rule.max != nil { json.add_member(obj, "maxLength", json.push_number(arena, rule.max.text)) }
+      if rule.format != dcf.Format.None {
+        jsf := json_schema_format(rule.format)
+        if jsf.len > 0 {
+          json.add_member(obj, "format", json.push_string(arena, jsf))
+        } else {
+          json.add_member(obj, "x-dcf-format", json.push_string(arena, dcf.format_name(rule.format)))
+        }
+      }
     }
     dcf.Type.Bool => {
       json.add_member(obj, "type", json.push_string(arena, "boolean"))
@@ -92,11 +115,23 @@ fn rule_to_json_schema(arena: *mem.Arena, rule: *const dcf.Rule, aliases: *const
     }
     dcf.Type.Map => {
       json.add_member(obj, "type", json.push_string(arena, "object"))
+      if rule.key_rule != nil {
+        json.add_member(obj, "propertyNames", rule_to_json_schema(arena, rule.key_rule, aliases, true))
+      }
       if rule.value != nil {
         json.add_member(obj, "additionalProperties", rule_to_json_schema(arena, rule.value, aliases, true))
       }
       if rule.min != nil { json.add_member(obj, "minProperties", json.push_number(arena, rule.min.text)) }
       if rule.max != nil { json.add_member(obj, "maxProperties", json.push_number(arena, rule.max.text)) }
+    }
+    dcf.Type.Union => {
+      variants := json.push_array(arena)
+      v := rule.variants
+      for v != nil {
+        json.add(variants, rule_to_json_schema(arena, v, aliases, true))
+        v = v.next
+      }
+      json.add_member(obj, "oneOf", variants)
     }
     dcf.Type.Table => {
       json.add_member(obj, "type", json.push_string(arena, "object"))

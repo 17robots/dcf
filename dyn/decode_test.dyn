@@ -246,3 +246,76 @@ fn test_merge_and_resolve() {
   }
   testing.expect(dcf.uint64(dcf.get(resolved, "retries")) == 3, "resolve filled default")
 }
+
+struct TlsConfig { cert: []const u8, key: []const u8 }
+struct Storage { kind: []const u8, path: []const u8, bucket: []const u8, region: []const u8 }
+struct AppV04 {
+  timeout: dcf.Duration,
+  limit: dcf.Size,
+  tls: *TlsConfig,
+  env: []dcf.MapEntry<[]const u8>,
+  storage: Storage,
+  big: i64,
+}
+
+fn test_v04_decode_features() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  schema_src := `timeout: duration = 2s
+limit: size = 4KiB
+tls?: { cert: string, key: string }
+env?: map (string min 1 max 32) { string }
+storage: { kind: "local", path: string } | { kind: "s3", bucket: string, region: string = us-east-1 }
+big: i64 = 0
+`
+  rules := dcf.schema(arena, schema_src, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  // 1. Optional pointer stays nil when absent, map decodes, union fills variant default.
+  doc1 := `env { LANG = en_US.UTF-8, MODE = fast }
+storage { kind = s3, bucket = data }
+big = -42
+`
+  app1 := AppV04{}
+  dcf.read(arena, doc1, rules, &app1, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  testing.expect(app1.timeout.ns == 2000000000, "Duration decoded")
+  testing.expect(app1.limit.bytes == 4096, "Size decoded")
+  testing.expect(app1.tls == nil, "absent optional pointer stays nil")
+  testing.expect(app1.env.len == 2, "map entries decoded")
+  testing.expect(bytes.equal(app1.env[0].key, "LANG") && bytes.equal(app1.env[0].value, "en_US.UTF-8"), "map entry 0")
+  testing.expect(bytes.equal(app1.env[1].key, "MODE") && bytes.equal(app1.env[1].value, "fast"), "map entry 1")
+  testing.expect(bytes.equal(app1.storage.kind, "s3") && bytes.equal(app1.storage.bucket, "data"), "union decoded")
+  testing.expect(bytes.equal(app1.storage.region, "us-east-1"), "union variant default applied")
+  testing.expect(app1.big == -42, "i128 decoded")
+
+  // 2. Present optional pointer is allocated and populated.
+  doc2 := `tls { cert = cert.pem, key = key.pem }
+storage { kind = local, path = /var/data }
+`
+  app2 := AppV04{}
+  dcf.read(arena, doc2, rules, &app2, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  testing.expect(app2.tls != nil, "present optional pointer allocated")
+  testing.expect(bytes.equal(app2.tls.cert, "cert.pem") && bytes.equal(app2.tls.key, "key.pem"), "optional pointer contents")
+
+  // 3. Strict distinct Duration rejects plain integer without schema.
+  bad_dur := AppV04{}
+  rejected := false
+  dcf.read(arena, "timeout = 500\n", nil, &bad_dur, &problem) catch { rejected = true }
+  testing.expect(rejected, "dcf.Duration rejects plain integer")
+
+  // 4. check_all collects multiple errors at once.
+  bad_doc := dcf.parse(arena, "timeout = 123\nlimit = 456\nextra = true\n", &problem) catch {
+    testing.expect(false, "bad_doc parses")
+    return
+  }
+  problems := dcf.check_all(arena, bad_doc, rules)
+  testing.expect(problems.len == 4, "check_all collected all 4 errors (timeout, limit, extra, missing storage)")
+}

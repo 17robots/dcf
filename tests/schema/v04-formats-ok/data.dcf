@@ -1,0 +1,13 @@
+site = "https://example.com/api?v=1"
+contact = "ops@example.com"
+addr = "10.0.0.1"
+v4 = "192.168.1.254"
+v6 = "2001:db8::1"
+host = api.example.com
+listen = "127.0.0.1:8080"
+listen6 = "[::1]:443"
+ver = "1.2.3-rc.1+build.42"
+day = "2026-12-01"
+leap = "2024-02-29"
+ts = "2026-12-01T18:30:00.250Z"
+id = "550e8400-e29b-41d4-a716-446655440000"

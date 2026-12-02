@@ -5,15 +5,17 @@ use "heap/bytes/builder"
 use "heap/mem"
 use "heap/strings"
 
-pub enum Type { String, Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, Duration, Size, List, Table, Map }
+pub enum Type { String, Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, Duration, Size, List, Table, Map, Union }
 
 // The rule for one key. A table's rules chain through fields and next; item
-// is the rule for every list item, value for every map member's value. A
-// limit or default that is absent is nil. one_of is a choice's values, as a
-// list; doc is the text of the /// lines above the member.
+// is the rule for every list item, value for every map member's value,
+// key_rule for optional map key constraints, and variants/tag_key for tagged
+// table unions. A limit or default that is absent is nil. one_of is a
+// choice's values, as a list; doc is the text of the /// lines above the member.
 pub struct Rule {
   name: []const u8,
   accepts: Type,
+  format: Format,
   doc: []const u8,
   required: bool,
   optional: bool,
@@ -25,6 +27,9 @@ pub struct Rule {
   next: *Rule,
   item: *Rule,
   value: *Rule,
+  key_rule: *Rule,
+  variants: *Rule,
+  tag_key: []const u8,
   alias_name: []const u8,
   alias_line: usize,
   alias_column: usize,
@@ -32,7 +37,7 @@ pub struct Rule {
   column: usize,
 }
 
-// A top-level non-recursive type alias: type Name = TYPE [min V] [max V].
+// A top-level non-recursive type alias: type Name = TYPE [min V] [max V] [format F].
 pub struct Alias {
   name: []const u8,
   doc: []const u8,
@@ -50,12 +55,21 @@ pub struct Schema {
 
 struct Segment { key: []const u8, index: usize, is_index: bool }
 
+struct ProblemNode {
+  problem: Problem,
+  next: *ProblemNode,
+}
+
 struct Checker {
   arena: *mem.Arena,
   problem: *Problem,
   path: [MaxDepth]Segment,
   depth: usize,
   err: Err,
+  collect: bool,
+  problems_head: *ProblemNode,
+  problems_tail: *ProblemNode,
+  problem_count: usize,
 }
 
 // Reads a DCF 0.3 schema from source. A syntax error fails with Err.Syntax, a
@@ -80,6 +94,27 @@ pub fn schema(arena: *mem.Arena, source: []const u8, problem: *Problem) *const S
 pub fn check(arena: *mem.Arena, value: *const Value, rules: *const Schema, problem: *Problem) !Err {
   checker := Checker{ arena: arena, problem: problem, err: Err.Data }
   try check_value(&checker, value, &rules.root)
+}
+
+// Checks value against rules and collects every schema error without stopping
+// at the first one. Returns an empty slice when value is valid.
+pub fn check_all(arena: *mem.Arena, value: *const Value, rules: *const Schema) []Problem {
+  dummy: Problem
+  checker := Checker{ arena: arena, problem: &dummy, err: Err.Data, collect: true }
+  check_value(&checker, value, &rules.root) catch {}
+  if checker.problem_count == 0 {
+    empty: []Problem
+    return empty
+  }
+  out := mem.push_array<Problem>(arena, checker.problem_count)
+  node := checker.problems_head
+  i: usize = 0
+  for node != nil {
+    out[i] = node.problem
+    i += 1
+    node = node.next
+  }
+  return out
 }
 
 // Checks value against rules and returns a copy with schema defaults filled in.
@@ -109,6 +144,9 @@ fn fill_value(arena: *mem.Arena, value: *Value, rule: *const Rule) {
       if member != nil { fill_value(arena, member, field) }
       field = field.next
     }
+  } else if rule.accepts == Type.Union && value.kind == Kind.Table {
+    matched := match_union_variant(value, rule)
+    if matched != nil { fill_value(arena, value, matched) }
   } else if rule.accepts == Type.List && value.kind == Kind.List && rule.item != nil {
     item := value.first
     for item != nil {
@@ -143,6 +181,7 @@ pub fn type_name(accepts: Type) []const u8 {
     Type.List => { return "list" }
     Type.Table => { return "table" }
     Type.Map => { return "map" }
+    Type.Union => { return "table" }
   }
 }
 
@@ -203,10 +242,31 @@ fn path_text(checker: *Checker) []const u8 {
 }
 
 fn complain(checker: *Checker, line: usize, column: usize, message: []const u8) !Err {
-  checker.problem.line = line
-  checker.problem.column = column
-  checker.problem.path = path_text(checker)
-  checker.problem.message = message
+  out_line := line
+  out_col := column
+  if out_line == 0 {
+    out_line = 1
+    out_col = 1
+  }
+  prob := Problem{
+    line: out_line,
+    column: out_col,
+    path: path_text(checker),
+    message: message,
+  }
+  if checker.collect {
+    node := mem.push<ProblemNode>(checker.arena)
+    node.problem = prob
+    if checker.problems_tail == nil {
+      checker.problems_head = node
+    } else {
+      checker.problems_tail.next = node
+    }
+    checker.problems_tail = node
+    checker.problem_count += 1
+    return
+  }
+  checker.problem.* = prob
   fail checker.err
 }
 
@@ -306,7 +366,7 @@ fn parse_limit(state: *Parser, checker: *Checker, rule: *Rule, name: []const u8,
     try failure(state, strings.format(state.arena, "{} takes a number", name))
   }
   limit := try number(state)
-  if rule.accepts == Type.Bool || rule.accepts == Type.Table {
+  if rule.accepts == Type.Bool || rule.accepts == Type.Table || rule.accepts == Type.Union {
     try complain(checker, word_line, word_column, strings.format(checker.arena, "{} does not apply to {}", name, type_name(rule.accepts)))
   }
   if rule.accepts == Type.Duration {
@@ -323,6 +383,29 @@ fn parse_limit(state: *Parser, checker: *Checker, rule: *Rule, name: []const u8,
     }
   }
   if is_min { rule.min = limit } else { rule.max = limit }
+}
+
+fn parse_format(state: *Parser, checker: *Checker, rule: *Rule, word_line: usize, word_column: usize) !Err {
+  if rule.format != Format.None {
+    try failure_at(state, word_line, word_column, "format appears twice")
+  }
+  try schema_space(state)
+  arg_line := state.line
+  arg_column := column_of(state, state.at)
+  if !bare_key_start(peek(state)) { try failure(state, "format takes a format name") }
+  start := state.at
+  for bare_key_byte(peek(state)) {
+    state.at += 1
+  }
+  name := state.source[start..state.at]
+  if rule.accepts != Type.String {
+    try complain(checker, word_line, word_column, "format only applies to string")
+  }
+  fmt := format_named(name)
+  if fmt == Format.None {
+    try complain(checker, arg_line, arg_column, strings.format(checker.arena, "unknown format \"{}\"", name))
+  }
+  rule.format = fmt
 }
 
 // Whether a top-level "type Name = ..." alias starts at state.at.
@@ -380,10 +463,12 @@ fn parse_type_alias(state: *Parser, checker: *Checker, aliases_head: **Alias, al
     mod_name := state.source[wstart..state.at]
     if bytes.equal(mod_name, "min") || bytes.equal(mod_name, "max") {
       try parse_limit(state, checker, rule, mod_name, word_line, word_column)
+    } else if bytes.equal(mod_name, "format") {
+      try parse_format(state, checker, rule, word_line, word_column)
     } else if bytes.equal(mod_name, "required") {
       try complain(checker, word_line, word_column, "a type alias cannot be required")
     } else {
-      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min or max", mod_name))
+      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", mod_name))
     }
   }
   try validate(checker, rule)
@@ -494,11 +579,13 @@ fn type_member(state: *Parser, checker: *Checker, siblings: *Rule, aliases: *Ali
     name := state.source[start..state.at]
     if bytes.equal(name, "min") || bytes.equal(name, "max") {
       try parse_limit(state, checker, rule, name, word_line, word_column)
+    } else if bytes.equal(name, "format") {
+      try parse_format(state, checker, rule, word_line, word_column)
     } else if bytes.equal(name, "required") {
       try failure_at(state, word_line, word_column,
         "keys are required by default in DCF 0.3; use key?: TYPE for optional (dcf migrate-schema converts 0.1/0.2 schemas)")
     } else {
-      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min or max", name))
+      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", name))
     }
   }
   if optional && rule.default != nil {
@@ -510,7 +597,52 @@ fn type_member(state: *Parser, checker: *Checker, siblings: *Rule, aliases: *Ali
   return rule
 }
 
-// Inside [...] (list) or map { ... } (map): a type and optional min/max limits.
+// Inside map ( KEY_TYPE [min/max/format] ) { ... }
+fn parse_map_key(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
+  state.at += 1 // '('
+  try enter(state)
+  try schema_blank(state)
+  key_rule := try parse_type(state, checker, aliases)
+  if key_rule.accepts != Type.String {
+    try complain(checker, key_rule.line, key_rule.column, "a map key type must be string")
+  }
+  for {
+    try schema_blank(state)
+    if peek(state) == ')' { break }
+    if peek(state) == '=' {
+      try complain(checker, state.line, column_of(state, state.at), "a map key cannot have a default")
+    }
+    if peek(state) == '?' {
+      try complain(checker, state.line, column_of(state, state.at), "a map key cannot be optional")
+    }
+    if !bare_key_start(peek(state)) { break }
+    word_line := state.line
+    word_column := column_of(state, state.at)
+    start := state.at
+    for bare_key_byte(peek(state)) {
+      state.at += 1
+    }
+    name := state.source[start..state.at]
+    if bytes.equal(name, "required") {
+      try complain(checker, word_line, word_column, "a map key cannot be required")
+    } else if bytes.equal(name, "min") || bytes.equal(name, "max") {
+      try parse_limit(state, checker, key_rule, name, word_line, word_column)
+    } else if bytes.equal(name, "format") {
+      try parse_format(state, checker, key_rule, word_line, word_column)
+    } else {
+      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", name))
+    }
+  }
+  if peek(state) != ')' {
+    try failure(state, "expected \")\" after the map's key type")
+  }
+  state.at += 1
+  state.depth -= 1
+  try validate(checker, key_rule)
+  return key_rule
+}
+
+// Inside [...] (list) or map { ... } (map): a type and optional min/max/format limits.
 fn parse_container(state: *Parser, checker: *Checker, aliases: *Alias, is_map: bool) *Rule!Err {
   what: []const u8 = "a list item"
   after: []const u8 = "the list's item type"
@@ -551,15 +683,17 @@ fn parse_container(state: *Parser, checker: *Checker, aliases: *Alias, is_map: b
       try complain(checker, word_line, word_column, strings.format(checker.arena, "{} cannot be required", what))
     } else if bytes.equal(name, "min") || bytes.equal(name, "max") {
       try parse_limit(state, checker, inner, name, word_line, word_column)
+    } else if bytes.equal(name, "format") {
+      try parse_format(state, checker, inner, word_line, word_column)
     } else {
-      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min or max", name))
+      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", name))
     }
   }
   if peek(state) != close {
     if is_map {
-      try failure(state, strings.format(state.arena, "expected \"}\" after {}", after))
+      try failure(state, "expected \"}\" after the map's value type")
     }
-    try failure(state, strings.format(state.arena, "expected \"]\" after {}", after))
+    try failure(state, "expected \"]\" after the list's item type")
   }
   state.at += 1
   state.depth -= 1
@@ -567,8 +701,100 @@ fn parse_container(state: *Parser, checker: *Checker, aliases: *Alias, is_map: b
   return inner
 }
 
-// TYPE: a scalar or alias name, { members }, [TYPE limits], map { TYPE limits },
-// or a choice v1 | v2.
+fn parse_single_table_variant(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
+  v := mem.push<Rule>(state.arena)
+  v.line = state.line
+  v.column = column_of(state, state.at)
+  if peek(state) == '{' {
+    state.at += 1
+    try enter(state)
+    v.accepts = Type.Table
+    head := aliases
+    tail: *Alias = nil
+    v.fields = try type_members(state, checker, '}', &head, &tail)
+    state.depth -= 1
+    return v
+  }
+  if word_start(state) {
+    name := try word(state, '|')
+    alias := find_alias(aliases, name)
+    if alias != nil && alias.rule.accepts == Type.Table {
+      v.accepts = Type.Table
+      v.fields = alias.rule.fields
+      v.alias_name = alias.name
+      v.alias_line = alias.line
+      v.alias_column = alias.column
+      return v
+    }
+  }
+  try complain(checker, v.line, v.column, "each variant of a table union must be a table schema")
+  return v
+}
+
+fn finalize_union(checker: *Checker, u: *Rule) !Err {
+  first := u.variants
+  cand := first.fields
+  for cand != nil {
+    if cand.required && cand.one_of != nil && cand.one_of.first != nil {
+      tag_kind := cand.one_of.first.kind
+      ok := true
+      v := first.next
+      for v != nil && ok {
+        vf := find_rule(v, cand.name)
+        if vf == nil || !vf.required || vf.one_of == nil || vf.one_of.first == nil || vf.one_of.first.kind != tag_kind {
+          ok = false
+          break
+        }
+        prev := first
+        for prev != v && ok {
+          pf := find_rule(prev, cand.name)
+          a := pf.one_of.first
+          for a != nil && ok {
+            b := vf.one_of.first
+            for b != nil && ok {
+              if same(a, b) { ok = false }
+              b = b.next
+            }
+            a = a.next
+          }
+          prev = prev.next
+        }
+        v = v.next
+      }
+      if ok {
+        u.tag_key = cand.name
+        return
+      }
+    }
+    cand = cand.next
+  }
+  try complain(checker, u.line, u.column,
+    "a table union needs a shared required choice field with distinct values across variants")
+}
+
+fn finish_table_union(state: *Parser, checker: *Checker, aliases: *Alias, first_variant: *Rule) *Rule!Err {
+  u := mem.push<Rule>(state.arena)
+  u.accepts = Type.Union
+  u.line = first_variant.line
+  u.column = first_variant.column
+  first_variant.next = nil
+  u.variants = first_variant
+  tail := first_variant
+  for peek(state) == '|' {
+    state.at += 1
+    try schema_blank(state)
+    v := try parse_single_table_variant(state, checker, aliases)
+    v.next = nil
+    tail.next = v
+    tail = v
+    try schema_space(state)
+  }
+  try finalize_union(checker, u)
+  return u
+}
+
+// TYPE: a scalar or alias name, { members }, { ... } | { ... }, [TYPE limits],
+// map [(KEY)] { TYPE limits }, or a choice v1 | v2.
 fn parse_type(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
   rule := mem.push<Rule>(state.arena)
   rule.line = state.line
@@ -582,6 +808,8 @@ fn parse_type(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
     tail: *Alias = nil
     rule.fields = try type_members(state, checker, '}', &head, &tail)
     state.depth -= 1
+    try schema_space(state)
+    if peek(state) == '|' { return try finish_table_union(state, checker, aliases, rule) }
     return rule
   }
   if byte == '[' {
@@ -589,9 +817,13 @@ fn parse_type(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
     rule.item = try parse_container(state, checker, aliases, false)
     return rule
   }
-  if bytes.starts_with(state.source[state.at..], "map{") {
+  if bytes.starts_with(state.source[state.at..], "map{") || bytes.starts_with(state.source[state.at..], "map(") {
     state.at += 3
     rule.accepts = Type.Map
+    if peek(state) == '(' {
+      rule.key_rule = try parse_map_key(state, checker, aliases)
+      try schema_space(state)
+    }
     rule.value = try parse_container(state, checker, aliases, true)
     return rule
   }
@@ -606,6 +838,10 @@ fn parse_type(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
     if peek(state) != '|' {
       if bytes.equal(name, "map") {
         rule.accepts = Type.Map
+        if peek(state) == '(' {
+          rule.key_rule = try parse_map_key(state, checker, aliases)
+          try schema_space(state)
+        }
         rule.value = try parse_container(state, checker, aliases, true)
         return rule
       }
@@ -615,18 +851,31 @@ fn parse_type(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
       alias := find_alias(aliases, name)
       if alias != nil {
         rule.accepts = alias.rule.accepts
+        rule.format = alias.rule.format
         rule.min = alias.rule.min
         rule.max = alias.rule.max
         rule.one_of = alias.rule.one_of
         rule.fields = alias.rule.fields
         rule.item = alias.rule.item
         rule.value = alias.rule.value
+        rule.key_rule = alias.rule.key_rule
+        rule.variants = alias.rule.variants
+        rule.tag_key = alias.rule.tag_key
         rule.alias_name = alias.name
         rule.alias_line = alias.line
         rule.alias_column = alias.column
         return rule
       }
       try complain(checker, rule.line, rule.column, strings.format(checker.arena, "unknown type \"{}\"", name))
+    }
+    table_alias := find_alias(aliases, name)
+    if table_alias != nil && table_alias.rule.accepts == Type.Table {
+      rule.accepts = Type.Table
+      rule.fields = table_alias.rule.fields
+      rule.alias_name = table_alias.name
+      rule.alias_line = table_alias.line
+      rule.alias_column = table_alias.column
+      return try finish_table_union(state, checker, aliases, rule)
     }
     state.at = start
   } else if byte != '"' && byte != '`' && byte != '-' && !digit_byte(byte) && byte != '.' {
@@ -782,26 +1031,108 @@ fn count_value(count: usize) Value {
   return Value{ kind: Kind.Integer, magnitude: count }
 }
 
+fn match_union_variant(table: *const Value, rule: *const Rule) *const Rule {
+  tag := get(table, rule.tag_key)
+  if tag.kind == Kind.Missing { return nil }
+  v := rule.variants
+  for v != nil {
+    tf := find_rule(v, rule.tag_key)
+    if tf != nil && tf.one_of != nil {
+      choice := tf.one_of.first
+      for choice != nil {
+        if same(tag, choice) { return v }
+        choice = choice.next
+      }
+    }
+    v = v.next
+  }
+  return nil
+}
+
+fn check_union(checker: *Checker, table: *const Value, rule: *const Rule) !Err {
+  tag := get(table, rule.tag_key)
+  if tag.kind == Kind.Missing {
+    line := table.line
+    column := table.column
+    if line == 0 {
+      line = 1
+      column = 1
+    }
+    try complain(checker, line, column, strings.format(checker.arena, "missing required key \"{}\"", rule.tag_key))
+    return
+  }
+  matched := match_union_variant(table, rule)
+  if matched != nil {
+    try check_table(checker, table, matched)
+    return
+  }
+  allowed: builder.Builder
+  first_item := true
+  v := rule.variants
+  for v != nil {
+    tf := find_rule(v, rule.tag_key)
+    if tf != nil && tf.one_of != nil {
+      choice := tf.one_of.first
+      for choice != nil {
+        if !first_item { builder.append(checker.arena, &allowed, ", ") }
+        first_item = false
+        if choice.kind == Kind.String {
+          builder.append(checker.arena, &allowed, strings.format(checker.arena, "\"{}\"", choice.text))
+        } else if choice.kind == Kind.Bool {
+          words: []const u8 = "false"
+          if choice.boolean { words = "true" }
+          builder.append(checker.arena, &allowed, words)
+        } else {
+          builder.append(checker.arena, &allowed, choice.text)
+        }
+        choice = choice.next
+      }
+    }
+    v = v.next
+  }
+  push_segment(checker, rule.tag_key, 0, false)
+  try complain(checker, tag.line, tag.column, strings.format(checker.arena, "expected one of {}", builder.bytes(&allowed)))
+  pop_segment(checker)
+}
+
 fn check_value(checker: *Checker, value: *const Value, rule: *const Rule) !Err {
   case rule.accepts {
     Type.String => {
-      if value.kind != Kind.String { try mismatch(checker, value, rule) }
+      if value.kind != Kind.String {
+        try mismatch(checker, value, rule)
+        return
+      }
       amount := count_value(utf8.codepoint_count(value.text))
       try check_limits(checker, value, rule, &amount, "the length")
+      if rule.format != Format.None && !check_format(rule.format, value.text) {
+        try complain(checker, value.line, value.column, strings.format(checker.arena, "invalid {} format", format_name(rule.format)))
+      }
     }
     Type.Bool => {
-      if value.kind != Kind.Bool { try mismatch(checker, value, rule) }
+      if value.kind != Kind.Bool {
+        try mismatch(checker, value, rule)
+        return
+      }
     }
     Type.Duration => {
-      if value.kind != Kind.Duration { try mismatch(checker, value, rule) }
+      if value.kind != Kind.Duration {
+        try mismatch(checker, value, rule)
+        return
+      }
       try check_limits(checker, value, rule, value, "the value")
     }
     Type.Size => {
-      if value.kind != Kind.Size { try mismatch(checker, value, rule) }
+      if value.kind != Kind.Size {
+        try mismatch(checker, value, rule)
+        return
+      }
       try check_limits(checker, value, rule, value, "the value")
     }
     Type.F32, Type.F64 => {
-      if value.kind != Kind.Integer && value.kind != Kind.Float { try mismatch(checker, value, rule) }
+      if value.kind != Kind.Integer && value.kind != Kind.Float {
+        try mismatch(checker, value, rule)
+        return
+      }
       if rule.accepts == Type.F32 {
         narrow := #cast(f32, float64(value))
         if narrow - narrow != 0.0 {
@@ -811,7 +1142,10 @@ fn check_value(checker: *Checker, value: *const Value, rule: *const Rule) !Err {
       try check_limits(checker, value, rule, value, "the value")
     }
     Type.List => {
-      if value.kind != Kind.List { try mismatch(checker, value, rule) }
+      if value.kind != Kind.List {
+        try mismatch(checker, value, rule)
+        return
+      }
       amount := count_value(value.count)
       try check_limits(checker, value, rule, &amount, "the item count")
       if rule.item != nil {
@@ -827,25 +1161,43 @@ fn check_value(checker: *Checker, value: *const Value, rule: *const Rule) !Err {
       }
     }
     Type.Table => {
-      if value.kind != Kind.Table { try mismatch(checker, value, rule) }
+      if value.kind != Kind.Table {
+        try mismatch(checker, value, rule)
+        return
+      }
       try check_table(checker, value, rule)
     }
+    Type.Union => {
+      if value.kind != Kind.Table {
+        try mismatch(checker, value, rule)
+        return
+      }
+      try check_union(checker, value, rule)
+    }
     Type.Map => {
-      if value.kind != Kind.Table { try mismatch(checker, value, rule) }
+      if value.kind != Kind.Table {
+        try mismatch(checker, value, rule)
+        return
+      }
       amount := count_value(value.count)
       try check_limits(checker, value, rule, &amount, "the member count")
-      if rule.value != nil {
-        member := value.first
-        for member != nil {
-          push_segment(checker, member.key, 0, false)
-          try check_value(checker, member, rule.value)
-          pop_segment(checker)
-          member = member.next
+      member := value.first
+      for member != nil {
+        push_segment(checker, member.key, 0, false)
+        if rule.key_rule != nil {
+          kv := Value{ kind: Kind.String, text: member.key, line: member.key_line, column: member.key_column }
+          try check_value(checker, &kv, rule.key_rule)
         }
+        if rule.value != nil { try check_value(checker, member, rule.value) }
+        pop_segment(checker)
+        member = member.next
       }
     }
     _ => {
-      if value.kind != Kind.Integer { try mismatch(checker, value, rule) }
+      if value.kind != Kind.Integer {
+        try mismatch(checker, value, rule)
+        return
+      }
       if !integer_fits(value, rule.accepts) {
         try complain(checker, value.line, value.column,
           strings.format(checker.arena, "{} is out of range for {}", value.text, type_name(rule.accepts)))
@@ -894,6 +1246,9 @@ fn check_table(checker: *Checker, table: *const Value, rule: *const Rule) !Err {
     push_segment(checker, member.key, 0, false)
     if field == nil {
       try complain(checker, member.key_line, member.key_column, strings.format(checker.arena, "no rule for key \"{}\"", member.key))
+      pop_segment(checker)
+      member = member.next
+      continue
     }
     try check_value(checker, member, field)
     pop_segment(checker)

@@ -1,0 +1,7 @@
+primary {
+  kind = s3
+  bucket = my-bucket
+}
+backup {
+  kind = none
+}

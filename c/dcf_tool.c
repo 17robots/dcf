@@ -61,7 +61,11 @@ static void typed(const char *type, const char *text, size_t n) {
   putchar('}');
 }
 
-static void write_json(const dcf_value *v, int is_typed) {
+static void report_cb(const dcf_problem *problem, void *user) {
+  (void)report((const char *)user, problem);
+}
+
+static void write_json(const dcf_value *v, int is_typed, int safe_numbers) {
   char buf[32];
   int n;
   switch (v->kind) {
@@ -70,7 +74,9 @@ static void write_json(const dcf_value *v, int is_typed) {
       if (is_typed) typed("string", v->text, v->length); else json_string(v->text, v->length);
       break;
     case DCF_INTEGER:
-      if (is_typed) typed("integer", v->text, v->length); else fputs(v->text, stdout);
+      if (is_typed) typed("integer", v->text, v->length);
+      else if (safe_numbers && v->magnitude > 9007199254740991ULL) json_string(v->text, v->length);
+      else fputs(v->text, stdout);
       break;
     case DCF_FLOAT:
       if (is_typed) typed("float", v->text, v->length); else fputs(v->text, stdout);
@@ -81,16 +87,20 @@ static void write_json(const dcf_value *v, int is_typed) {
       break;
     case DCF_DURATION:
       n = snprintf(buf, sizeof(buf), "%llu", (unsigned long long)v->magnitude);
-      if (is_typed) typed("duration", buf, (size_t)n); else fputs(buf, stdout);
+      if (is_typed) typed("duration", buf, (size_t)n);
+      else if (safe_numbers && v->magnitude > 9007199254740991ULL) json_string(buf, (size_t)n);
+      else fputs(buf, stdout);
       break;
     case DCF_SIZE:
       n = snprintf(buf, sizeof(buf), "%llu", (unsigned long long)v->magnitude);
-      if (is_typed) typed("size", buf, (size_t)n); else fputs(buf, stdout);
+      if (is_typed) typed("size", buf, (size_t)n);
+      else if (safe_numbers && v->magnitude > 9007199254740991ULL) json_string(buf, (size_t)n);
+      else fputs(buf, stdout);
       break;
     case DCF_LIST:
       putchar('[');
       for (const dcf_value *c = v->first; c; c = c->next) {
-        write_json(c, is_typed);
+        write_json(c, is_typed, safe_numbers);
         if (c->next) putchar(',');
       }
       putchar(']');
@@ -100,7 +110,7 @@ static void write_json(const dcf_value *v, int is_typed) {
       for (const dcf_value *c = v->first; c; c = c->next) {
         json_string(c->key, c->key_length);
         putchar(':');
-        write_json(c, is_typed);
+        write_json(c, is_typed, safe_numbers);
         if (c->next) putchar(',');
       }
       putchar('}');
@@ -850,7 +860,7 @@ int main(int argc, char **argv) {
   int is_json = strcmp(command, "json") == 0;
   int is_check = strcmp(command, "check") == 0;
   if (!is_json && !is_check) return usage();
-  int is_typed = 0, do_resolve = 0;
+  int is_typed = 0, do_resolve = 0, safe_numbers = 0;
   const char *schema_path = NULL;
   const char *files[64];
   size_t file_count = 0;
@@ -862,6 +872,8 @@ int main(int argc, char **argv) {
       is_typed = 1;
     } else if (is_json && strcmp(argv[i], "--resolve") == 0) {
       do_resolve = 1;
+    } else if (is_json && strcmp(argv[i], "--safe-numbers") == 0) {
+      safe_numbers = 1;
     } else if (argv[i][0] == '-' && argv[i][1] != 0) {
       return usage();
     } else {
@@ -912,16 +924,27 @@ int main(int argc, char **argv) {
       dcf_free(document);
       return report(schema_path, &problem);
     }
-    dcf_status st = do_resolve ? dcf_resolve(document, schema, &problem) : dcf_check(dcf_root(document), schema, &problem);
-    dcf_schema_free(schema);
-    free(schema_text);
-    if (st != DCF_OK) {
-      dcf_free(document);
-      return report(files[file_count - 1], &problem);
+    dcf_status st;
+    if (do_resolve) {
+      st = dcf_resolve(document, schema, &problem);
+      dcf_schema_free(schema);
+      free(schema_text);
+      if (st != DCF_OK) {
+        dcf_free(document);
+        return report(files[file_count - 1], &problem);
+      }
+    } else {
+      st = dcf_check_all(dcf_root(document), schema, report_cb, (void *)files[file_count - 1]);
+      dcf_schema_free(schema);
+      free(schema_text);
+      if (st != DCF_OK) {
+        dcf_free(document);
+        return 1;
+      }
     }
   }
   if (is_json) {
-    write_json(dcf_root(document), is_typed);
+    write_json(dcf_root(document), is_typed, safe_numbers);
     putchar('\n');
   }
   dcf_free(document);

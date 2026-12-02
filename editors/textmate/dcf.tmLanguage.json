@@ -102,7 +102,7 @@
     },
     "schema_keywords": {
       "name": "keyword.other.dcf",
-      "match": "\\b(map|min|max)\\b"
+      "match": "\\b(map|min|max|format)\\b"
     },
     "schema_types": {
       "name": "support.type.primitive.dcf",

@@ -1,0 +1,11 @@
+type Local = {
+  kind: "local"
+  path: string min 1
+}
+type S3 = {
+  kind: "s3"
+  bucket: string min 1
+  region: string = us-east-1
+}
+primary: Local | S3
+backup: { kind: "none" } | { kind: "s3", bucket: string min 1 }

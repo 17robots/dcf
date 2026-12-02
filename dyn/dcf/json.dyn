@@ -8,8 +8,15 @@ use "heap/strings"
 // text, so integers, floats and strings stay distinct; the DCF test suite
 // compares this form.
 pub fn to_json(arena: *mem.Arena, value: *const Value, typed: bool) []const u8 {
+  return to_json_options(arena, value, typed, false)
+}
+
+// Like to_json, and when safe_numbers is true (and typed is false), integers,
+// durations, and sizes whose magnitude exceeds IEEE-754 MAX_SAFE_INTEGER
+// (2^53 - 1) are emitted as JSON strings so JS/jq consumers keep exact precision.
+pub fn to_json_options(arena: *mem.Arena, value: *const Value, typed: bool, safe_numbers: bool) []const u8 {
   output: builder.Builder
-  write_json(arena, &output, value, typed)
+  write_json(arena, &output, value, typed, safe_numbers)
   return builder.bytes(&output)
 }
 
@@ -49,7 +56,9 @@ fn typed_scalar(arena: *mem.Arena, output: *builder.Builder, name: []const u8, c
   builder.append(arena, output, "}")
 }
 
-fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, typed: bool) {
+const MaxSafeInt: u64 = 9007199254740991
+
+fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, typed: bool, safe_numbers: bool) {
   case kind(value) {
     Kind.Missing => {
       builder.append(arena, output, "null")
@@ -64,6 +73,8 @@ fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, 
     Kind.Integer => {
       if typed {
         typed_scalar(arena, output, "integer", value.text)
+      } else if safe_numbers && value.magnitude > MaxSafeInt {
+        json_string(arena, output, value.text)
       } else {
         builder.append(arena, output, value.text)
       }
@@ -88,6 +99,8 @@ fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, 
       digits := strings.format(arena, "{}", value.magnitude)
       if typed {
         typed_scalar(arena, output, "duration", digits)
+      } else if safe_numbers && value.magnitude > MaxSafeInt {
+        json_string(arena, output, digits)
       } else {
         builder.append(arena, output, digits)
       }
@@ -96,6 +109,8 @@ fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, 
       digits := strings.format(arena, "{}", value.magnitude)
       if typed {
         typed_scalar(arena, output, "size", digits)
+      } else if safe_numbers && value.magnitude > MaxSafeInt {
+        json_string(arena, output, digits)
       } else {
         builder.append(arena, output, digits)
       }
@@ -104,7 +119,7 @@ fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, 
       builder.append(arena, output, "[")
       child := value.first
       for child != nil {
-        write_json(arena, output, child, typed)
+        write_json(arena, output, child, typed, safe_numbers)
         if child.next != nil { builder.append(arena, output, ",") }
         child = child.next
       }
@@ -116,7 +131,7 @@ fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, 
       for child != nil {
         json_string(arena, output, child.key)
         builder.append(arena, output, ":")
-        write_json(arena, output, child, typed)
+        write_json(arena, output, child, typed, safe_numbers)
         if child.next != nil { builder.append(arena, output, ",") }
         child = child.next
       }

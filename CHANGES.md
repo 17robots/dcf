@@ -1,5 +1,47 @@
 # Changes
 
+## 0.4.0
+
+Schema-driven config generation (`dcf init`), tagged table unions, built-in
+string formats, constrained map keys, multi-error diagnostics, and SDK/tooling
+hardening.
+
+### Schemas
+- **Tagged table unions:** `{ kind: "local", path: string } | { kind: "s3", bucket: string }`
+  (and unions of `type` table aliases `Local | S3`), discriminated by a shared
+  required choice field with disjoint values across variants. Exported as
+  JSON Schema `oneOf`.
+- **Built-in string formats:** `string format <name>` supporting `url`,
+  `email`, `ip`, `ipv4`, `ipv6`, `host`, `hostport`, `semver`, `date`,
+  `rfc3339`, and `uuid` (linear-time, zero-dependency in both C99 and Dyn;
+  exported to JSON Schema `format`).
+- **Map key constraints:** `map (string min 1 max 64 format host) { TYPE }`
+  validates map keys as strings and exports to JSON Schema `propertyNames`.
+- **Multi-error checking:** `dcf.check_all` / `dcf_check_all` collect every
+  schema violation in one pass instead of stopping at the first error; used by
+  `dcf check`, `dcf-c check`, and `dcf lsp`.
+
+### Tooling & SDKs
+- **`dcf init SCHEMA`:** generates schema-valid starter `.dcf` files (e.g.
+  `dev.dcf`, `usertest.dcf`, `prod.dcf`) directly from a `.schema.dcf` file,
+  with `--no-optional`, `--include-optional`, `--minimal`, `--no-comments`,
+  `--no-schema-header`, `--schema-path`, and `-o FILE` (with overwrite guard
+  and `--force`).
+- **`dcf fmt` hardening:** preserves inline end-of-line comments, comments
+  inside lists, and trailing comments; safely quotes multiline strings
+  containing `"""`; formats DCF 0.4 `format`, `map (KEY) { VAL }`, and tagged
+  unions idempotently.
+- **`dcf.decode` upgrades:** adds `dcf.Duration`, `dcf.Size`, `dcf.MapEntry<T>`
+  for decoding `map { T }`, optional pointer fields (`*T` / `*const T`), and
+  portable `#sizeof(usize)` + aligned slice allocation.
+- **`dcf lsp` hardening:** per-document text arenas (eliminating unbounded
+  memory growth on `didChange`), multi-error diagnostics via `dcf.check_all`,
+  block/raw string skipping in brace scope scanning, and Windows `file:///C:/`
+  URI support.
+- **`dcf json --safe-numbers`:** quotes integers, durations, and sizes larger
+  than IEEE-754 `2^53 - 1` as JSON strings in both `dcf` and `dcf-c`.
+- Fixed an unescaped `}` format panic in unclosed `map {` schema errors.
+
 ## 0.3.0
 
 Cleaner schemas, durations/sizes, overlay merging, and first-class tooling.

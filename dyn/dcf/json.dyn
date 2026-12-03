@@ -1,5 +1,5 @@
 // DCF values as JSON, for tools that do not read DCF.
-use "heap/bytes/builder"
+use builder "heap/strings"
 use "heap/mem"
 use "heap/strings"
 
@@ -16,7 +16,13 @@ pub fn to_json(arena: *mem.Arena, value: *const Value, typed: bool) []const u8 {
 // (2^53 - 1) are emitted as JSON strings so JS/jq consumers keep exact precision.
 pub fn to_json_options(arena: *mem.Arena, value: *const Value, typed: bool, safe_numbers: bool) []const u8 {
   output: builder.Builder
-  write_json(arena, &output, value, typed, safe_numbers)
+  write_json(arena, &output, value, typed, safe_numbers, false, 0)
+  return builder.bytes(&output)
+}
+
+pub fn to_json_pretty(arena: *mem.Arena, value: *const Value, typed: bool, safe_numbers: bool) []const u8 {
+  output: builder.Builder
+  write_json(arena, &output, value, typed, safe_numbers, true, 0)
   return builder.bytes(&output)
 }
 
@@ -58,7 +64,13 @@ fn typed_scalar(arena: *mem.Arena, output: *builder.Builder, name: []const u8, c
 
 const MaxSafeInt: u64 = 9007199254740991
 
-fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, typed: bool, safe_numbers: bool) {
+fn json_indent(arena: *mem.Arena, output: *builder.Builder, depth: usize) {
+  for _ in 0..depth * 2 {
+    builder.append(arena, output, " ")
+  }
+}
+
+fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, typed: bool, safe_numbers: bool, pretty: bool, depth: usize) {
   case kind(value) {
     Kind.Missing => {
       builder.append(arena, output, "null")
@@ -116,25 +128,45 @@ fn write_json(arena: *mem.Arena, output: *builder.Builder, value: *const Value, 
       }
     }
     Kind.List => {
+      if value.first == nil {
+        builder.append(arena, output, "[]")
+        return
+      }
       builder.append(arena, output, "[")
+      if pretty { builder.append(arena, output, "\n") }
       child := value.first
       for child != nil {
-        write_json(arena, output, child, typed, safe_numbers)
+        if pretty { json_indent(arena, output, depth + 1) }
+        write_json(arena, output, child, typed, safe_numbers, pretty, depth + 1)
         if child.next != nil { builder.append(arena, output, ",") }
+        if pretty { builder.append(arena, output, "\n") }
         child = child.next
       }
+      if pretty { json_indent(arena, output, depth) }
       builder.append(arena, output, "]")
     }
     Kind.Table => {
+      if value.first == nil {
+        builder.append(arena, output, "{}")
+        return
+      }
       builder.append(arena, output, "{")
+      if pretty { builder.append(arena, output, "\n") }
       child := value.first
       for child != nil {
+        if pretty { json_indent(arena, output, depth + 1) }
         json_string(arena, output, child.key)
-        builder.append(arena, output, ":")
-        write_json(arena, output, child, typed, safe_numbers)
+        if pretty {
+          builder.append(arena, output, ": ")
+        } else {
+          builder.append(arena, output, ":")
+        }
+        write_json(arena, output, child, typed, safe_numbers, pretty, depth + 1)
         if child.next != nil { builder.append(arena, output, ",") }
+        if pretty { builder.append(arena, output, "\n") }
         child = child.next
       }
+      if pretty { json_indent(arena, output, depth) }
       builder.append(arena, output, "}")
     }
   }

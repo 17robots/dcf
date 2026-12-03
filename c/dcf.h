@@ -1,4 +1,4 @@
-/* dcf.h: DCF 0.3 reader and schema checker for C99, in one file.
+/* dcf.h: DCF 0.4 reader and schema checker for C99, in one file.
    https://github.com/17robots/dcf
    Copyright (c) 2026 Matthew Dray. MIT License; the full text is at the end
    of this file.
@@ -19,8 +19,8 @@
      uint64_t number = dcf_uint64(port);
      dcf_free(document);
 
-   A schema, written as type lines (name: string required), is read with
-   dcf_schema_parse. dcf_check checks a document
+   A schema, written as type lines (name: string), is read with
+   dcf_schema_parse. dcf_check / dcf_check_all check a document
    against it; dcf_resolve checks and then adds each absent key's default to
    the document, so code reads defaults like any other value.
 
@@ -38,7 +38,7 @@
 extern "C" {
 #endif
 
-#define DCF_VERSION "0.4.0"
+#define DCF_VERSION "0.4.1"
 
 typedef enum {
   DCF_MISSING, DCF_STRING, DCF_INTEGER, DCF_FLOAT, DCF_BOOL, DCF_DURATION, DCF_SIZE, DCF_LIST, DCF_TABLE
@@ -1180,22 +1180,26 @@ static int dcf_fmt_ipv6(const char *s, size_t n) {
 static int dcf_fmt_hostname(const char *s, size_t n) {
   if (n == 0 || n > 253) return 0;
   size_t i = 0;
+  int last_all_digits = 0;
   while (i < n) {
     size_t start = i;
     while (i < n && s[i] != '.') i++;
     size_t len = i - start;
     if (len == 0 || len > 63) return 0;
     if (!dcf_is_alnum((unsigned char)s[start]) || !dcf_is_alnum((unsigned char)s[i - 1])) return 0;
+    int all_digits = 1;
     for (size_t k = start; k < i; k++) {
       unsigned char ch = (unsigned char)s[k];
       if (!dcf_is_alnum(ch) && ch != '-') return 0;
+      if (ch < '0' || ch > '9') all_digits = 0;
     }
+    last_all_digits = all_digits;
     if (i < n) {
       i++;
       if (i == n) return 0; /* trailing '.' */
     }
   }
-  return 1;
+  return !last_all_digits;
 }
 
 static int dcf_fmt_port(const char *s, size_t n) {
@@ -1227,6 +1231,40 @@ static int dcf_fmt_hostport(const char *s, size_t n) {
   return (dcf_fmt_ipv4(s, colon) || dcf_fmt_hostname(s, colon)) && dcf_fmt_port(s + colon + 1, n - colon - 1);
 }
 
+static int dcf_fmt_url_authority(const char *auth, size_t n) {
+  if (n == 0) return 0;
+  size_t host_start = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (auth[i] == '@') {
+      if (host_start != 0 || i == 0) return 0;
+      host_start = i + 1;
+    }
+  }
+  const char *host = auth + host_start;
+  size_t hlen = n - host_start;
+  if (hlen == 0) return 0;
+  if (host[0] == '[') {
+    size_t close = 1;
+    while (close < hlen && host[close] != ']') close++;
+    if (close >= hlen || host[close] != ']') return 0;
+    if (!dcf_fmt_ipv6(host + 1, close - 1)) return 0;
+    if (close + 1 == hlen) return 1;
+    return host[close + 1] == ':' && dcf_fmt_port(host + close + 2, hlen - (close + 2));
+  }
+  size_t colon = hlen;
+  for (size_t i = 0; i < hlen; i++) {
+    if (host[i] == ':') {
+      if (colon != hlen) return 0;
+      colon = i;
+    }
+  }
+  if (colon < hlen) {
+    if (colon == 0 || !dcf_fmt_port(host + colon + 1, hlen - colon - 1)) return 0;
+    hlen = colon;
+  }
+  return dcf_fmt_ipv4(host, hlen) || dcf_fmt_hostname(host, hlen);
+}
+
 static int dcf_fmt_url(const char *s, size_t n) {
   if (n < 5) return 0;
   for (size_t i = 0; i < n; i++) {
@@ -1244,7 +1282,15 @@ static int dcf_fmt_url(const char *s, size_t n) {
   size_t auth = sep + 3;
   size_t end = auth;
   while (end < n && s[end] != '/' && s[end] != '?' && s[end] != '#') end++;
-  return end > auth;
+  return dcf_fmt_url_authority(s + auth, end - auth);
+}
+
+static int dcf_fmt_email_local_byte(unsigned char ch) {
+  if (dcf_is_alnum(ch)) return 1;
+  return ch == '.' || ch == '!' || ch == '#' || ch == '$' || ch == '%' || ch == '&' ||
+    ch == '\'' || ch == '*' || ch == '+' || ch == '-' || ch == '/' || ch == '=' ||
+    ch == '?' || ch == '^' || ch == '_' || ch == '`' || ch == '{' || ch == '|' ||
+    ch == '}' || ch == '~';
 }
 
 static int dcf_fmt_email(const char *s, size_t n) {
@@ -1258,18 +1304,29 @@ static int dcf_fmt_email(const char *s, size_t n) {
     }
   }
   if (at == 0 || at > 64 || at + 3 >= n) return 0;
+  if (s[0] == '.' || s[at - 1] == '.') return 0;
+  for (size_t i = 0; i < at; i++) {
+    if (!dcf_fmt_email_local_byte((unsigned char)s[i])) return 0;
+    if (s[i] == '.' && i + 1 < at && s[i + 1] == '.') return 0;
+  }
   int has_dot = 0;
   for (size_t i = at + 1; i < n; i++)
     if (s[i] == '.') has_dot = 1;
   return has_dot && dcf_fmt_hostname(s + at + 1, n - at - 1);
 }
 
-static int dcf_fmt_semver_ident(const char *s, size_t *pos, size_t n) {
+static int dcf_fmt_semver_ident(const char *s, size_t *pos, size_t n, int allow_leading_zero) {
   int count = 0;
   for (;;) {
     size_t start = *pos;
-    while (*pos < n && (dcf_is_alnum((unsigned char)s[*pos]) || s[*pos] == '-')) (*pos)++;
-    if (*pos == start) return 0;
+    int all_digits = 1;
+    while (*pos < n && (dcf_is_alnum((unsigned char)s[*pos]) || s[*pos] == '-')) {
+      if (s[*pos] < '0' || s[*pos] > '9') all_digits = 0;
+      (*pos)++;
+    }
+    size_t len = *pos - start;
+    if (len == 0) return 0;
+    if (!allow_leading_zero && all_digits && len > 1 && s[start] == '0') return 0;
     count++;
     if (*pos < n && s[*pos] == '.') { (*pos)++; continue; }
     return count > 0;
@@ -1290,11 +1347,11 @@ static int dcf_fmt_semver(const char *s, size_t n) {
   }
   if (i < n && s[i] == '-') {
     i++;
-    if (!dcf_fmt_semver_ident(s, &i, n)) return 0;
+    if (!dcf_fmt_semver_ident(s, &i, n, 0)) return 0;
   }
   if (i < n && s[i] == '+') {
     i++;
-    if (!dcf_fmt_semver_ident(s, &i, n)) return 0;
+    if (!dcf_fmt_semver_ident(s, &i, n, 1)) return 0;
   }
   return i == n;
 }
@@ -1703,6 +1760,9 @@ static void dcf_parse_limit(dcf_schema_reader *reader, dcf_rule *r, int is_min, 
     if (limit->kind != DCF_DURATION) dcf_complain(c, limit->line, limit->column, "%s on a duration takes a duration literal", label);
   } else if (r->type == DCF_T_SIZE) {
     if (limit->kind != DCF_SIZE) dcf_complain(c, limit->line, limit->column, "%s on a size takes a size literal", label);
+  } else if (r->type == DCF_T_STRING || r->type == DCF_T_LIST || r->type == DCF_T_MAP) {
+    if (limit->kind != DCF_INTEGER || limit->negative)
+      dcf_complain(c, limit->line, limit->column, "%s on %s takes a non-negative integer", label, dcf_type_names[r->type]);
   } else {
     if (limit->kind != DCF_INTEGER && limit->kind != DCF_FLOAT)
       dcf_complain(c, limit->line, limit->column, "%s on %s takes a number", label, dcf_type_names[r->type]);

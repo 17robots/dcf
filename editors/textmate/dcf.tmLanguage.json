@@ -101,8 +101,19 @@
       ]
     },
     "schema_keywords": {
-      "name": "keyword.other.dcf",
-      "match": "\\b(map|min|max|format)\\b"
+      "patterns": [
+        {
+          "match": "\\b(format)\\s+(url|email|ip|ipv4|ipv6|host|hostport|semver|date|rfc3339|uuid)\\b",
+          "captures": {
+            "1": { "name": "keyword.other.dcf" },
+            "2": { "name": "constant.language.format.dcf" }
+          }
+        },
+        {
+          "name": "keyword.other.dcf",
+          "match": "\\b(map|min|max|format)\\b"
+        }
+      ]
     },
     "schema_types": {
       "name": "support.type.primitive.dcf",

@@ -363,6 +363,64 @@ def test_lsp():
             assert actions[0]["edit"]["changes"][data_uri][0]["newText"] == '"https://example.com"'
 
             # 8. shutdown + exit
+            # 8. new v0.4+ LSP features: single-line, dotted key, union, documentSymbol, data->schema def, format completion, live schema revalidation
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "textDocument/documentSymbol",
+                "params": {"textDocument": {"uri": schema_uri}},
+            })
+            syms = recv_lsp(proc)
+            sym_names = {s["name"] for s in syms["result"]}
+            assert {"Port", "name", "port", "mode"}.issubset(sym_names), f"bad schema symbols: {sym_names}"
+
+            # Data -> schema definition
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {"textDocument": {"uri": data_uri}, "contentChanges": [{"text": "name = ok\nmode = dev\n"}]},
+            })
+            _ = recv_lsp(proc)
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "textDocument/definition",
+                "params": {"textDocument": {"uri": data_uri}, "position": {"line": 0, "character": 1}},
+            })
+            data_defn = recv_lsp(proc)
+            assert data_defn["result"]["uri"] == schema_uri, f"bad data->schema defn: {data_defn}"
+
+            # Hovering value after `=` returns null (not field lookup)
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "textDocument/hover",
+                "params": {"textDocument": {"uri": data_uri}, "position": {"line": 1, "character": 8}},
+            })
+            val_hover = recv_lsp(proc)
+            assert val_hover["result"] is None, f"value hover should be null: {val_hover}"
+
+            # Schema `format ` completion + live revalidation on schema didChange
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": {"uri": schema_uri},
+                    "contentChanges": [{"text": schema_text + "site?: string format \n"}],
+                },
+            })
+            _ = recv_lsp(proc)  # schema diags
+            _ = recv_lsp(proc)  # live revalidation of open data doc
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": schema_uri}, "position": {"line": 5, "character": 21}},
+            })
+            fmt_comp = recv_lsp(proc)
+            fmt_labels = {item["label"] for item in fmt_comp["result"]}
+            assert {"url", "email", "ipv4", "uuid"}.issubset(fmt_labels), f"missing format completions: {fmt_labels}"
+
             send_lsp(proc, {"jsonrpc": "2.0", "id": 6, "method": "shutdown"})
             assert recv_lsp(proc)["id"] == 6
             send_lsp(proc, {"jsonrpc": "2.0", "method": "exit"})
@@ -373,9 +431,170 @@ def test_lsp():
     print("PASS lsp (multi-diagnostics, hover, completion, definition, codeAction, shutdown)")
 
 
+def test_hardening():
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        # 1. fmt must not duplicate // lines inside block strings or drop schema inline comments
+        blk = d / "blk.dcf"
+        blk.write_text('script = """\n// inside block string\nhello\n"""\n// trailing comment\n', encoding="utf-8")
+        r = run(DCF, "fmt", str(blk))
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.count("// inside block string") == 1, f"duplicated block comment:\n{r.stdout}"
+        assert "// trailing comment" in r.stdout, f"missing trailing comment:\n{r.stdout}"
+
+        sch_fmt = d / "inline.schema.dcf"
+        sch_fmt.write_text("type Name = string min 1\ntype ShortName = Name max 8 // short\nname: ShortName // user name\n", encoding="utf-8")
+        r = run(DCF, "fmt", "--schema", str(sch_fmt))
+        assert r.returncode == 0, r.stderr
+        assert "type ShortName = Name max 8 // short" in r.stdout, f"lost alias or inline comment:\n{r.stdout}"
+        assert "name: ShortName // user name" in r.stdout, f"lost field inline comment:\n{r.stdout}"
+
+        # 2. init relative //@schema path, format+min/max, unique map keys with min/max
+        (d / "schemas").mkdir()
+        (d / "env").mkdir()
+        sch = d / "schemas" / "hard.schema.dcf"
+        sch.write_text(
+            "site: string format url min 30\n"
+            "mail: string format email min 25\n"
+            "hosts: map (string format host max 5) { int } min 3\n"
+            "short_keys: map (string max 2) { bool } min 3\n"
+            "uuids: map (string format uuid) { int } min 2\n",
+            encoding="utf-8",
+        )
+        out = d / "env" / "dev.dcf"
+        r = run(DCF, "init", str(sch), "-o", str(out))
+        assert r.returncode == 0, r.stderr
+        text = out.read_text(encoding="utf-8")
+        assert text.startswith("//@schema ../schemas/hard.schema.dcf\n"), f"bad relative header:\n{text}"
+        # Auto-discovered //@schema check passes!
+        r_auto = run(DCF, "check", str(out))
+        assert r_auto.returncode == 0, f"auto-schema check failed:\n{text}\n{r_auto.stderr}"
+        # Also passes dcf-c check!
+        r_c = run(DCF_C, "check", str(out), "--schema", str(sch))
+        assert r_c.returncode == 0, f"dcf-c check failed:\n{text}\n{r_c.stderr}"
+
+        # 3. json --pretty and --help
+        r_pretty = run(DCF, "json", str(out), "--pretty")
+        assert r_pretty.returncode == 0 and "\n  \"" in r_pretty.stdout, r_pretty.stdout
+        r_help = run(DCF, "--help")
+        assert r_help.returncode == 0 and "dcf check" in r_help.stdout
+
+        # 4. C99 + Dyn reject negative/float length bounds and hardened invalid formats
+        bad_lim = d / "bad_lim.schema.dcf"
+        for bad_rule in ["s: string min -1\n", "s: string max 2.5\n", "xs: [int] min -2\n", "m: map { int } max 1.5\n"]:
+            bad_lim.write_text(bad_rule, encoding="utf-8")
+            for bin_path in (DCF, DCF_C):
+                rb = run(bin_path, "schema", str(bad_lim))
+                assert rb.returncode != 0, f"{bin_path} accepted invalid bound: {bad_rule}"
+
+        fmt_sch = d / "fmt_hard.schema.dcf"
+        fmt_sch.write_text(
+            "u?: string format url\n"
+            "e?: string format email\n"
+            "h?: string format host\n"
+            "hp?: string format hostport\n"
+            "v?: string format semver\n",
+            encoding="utf-8",
+        )
+        bad_vals = [
+            'u = "http://!!!"\n',
+            'u = "http://:"\n',
+            'e = "a..b@example.com"\n',
+            'e = "a@999.999"\n',
+            'h = "999.999.999.999"\n',
+            'hp = "999.999.999.999:80"\n',
+            'v = "1.0.0-01"\n',
+        ]
+        bad_data = d / "bad_fmt.dcf"
+        for line in bad_vals:
+            bad_data.write_text(line, encoding="utf-8")
+            for bin_path in (DCF, DCF_C):
+                rb = run(bin_path, "check", str(bad_data), "--schema", str(fmt_sch))
+                assert rb.returncode != 0, f"{bin_path} accepted invalid format value: {line}"
+
+        # 5. dcf fmt preserves trailing comments inside table blocks and empty commented blocks.
+        blk = d / "block_comments.dcf"
+        blk.write_text(
+            "keys {\n"
+            "  normal {\n"
+            "    f2 = terminal\n"
+            "  }\n"
+            "  // vim {\n"
+            "  //   normal { Y = \"keys:y$\" }\n"
+            "  // }\n"
+            "}\n"
+            "empty_noted {\n"
+            "  // keep this note\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        r_blk = run(DCF, "fmt", str(blk))
+        assert r_blk.returncode == 0, r_blk.stderr
+        assert "// vim {" in r_blk.stdout and "// keep this note" in r_blk.stdout, r_blk.stdout
+        # Idempotent on second format!
+        blk.write_text(r_blk.stdout, encoding="utf-8")
+        r_blk2 = run(DCF, "fmt", str(blk))
+        assert r_blk2.returncode == 0 and r_blk2.stdout == r_blk.stdout, r_blk2.stdout
+
+        # 6. dcf lsp codeAction offers "Add required key" quick-fix for missing required keys.
+        qa_sch = d / "qa.schema.dcf"
+        qa_sch.write_text("name: string\ndb: {\n  host: string format host\n  port: u16 = 5432\n}\n", encoding="utf-8")
+        qa_dat = d / "qa.dcf"
+        qa_dat.write_text("//@schema qa.schema.dcf\ndb {}\n", encoding="utf-8")
+        proc = subprocess.Popen([str(DCF), "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
+            _ = recv_lsp(proc)
+            uri = qa_dat.as_uri()
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": uri, "languageId": "dcf", "version": 1,
+                                                        "text": qa_dat.read_text(encoding="utf-8")}}})
+            pub = recv_lsp(proc)
+            diags = pub["params"]["diagnostics"]
+            assert any('missing required key "name"' in x["message"] for x in diags), diags
+            assert any('missing required key "host"' in x["message"] for x in diags), diags
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction",
+                            "params": {"textDocument": {"uri": uri},
+                                       "range": {"start": {"line": 0, "character": 0}, "end": {"line": 2, "character": 0}},
+                                       "context": {"diagnostics": diags}}})
+            ca = recv_lsp(proc)
+            titles = [a["title"] for a in ca["result"]]
+            assert 'Add required key "name"' in titles, titles
+            assert 'Add required key "host"' in titles, titles
+            host_action = next(a for a in ca["result"] if a["title"] == 'Add required key "host"')
+            host_edit = host_action["edit"]["changes"][uri][0]["newText"]
+            assert "host = localhost" in host_edit, host_edit
+
+            # 7. @deprecated doc annotation emits Deprecated tag (2) diagnostic + completion tag (1).
+            dep_sch = d / "dep.schema.dcf"
+            dep_sch.write_text("/// @deprecated Use new_host instead.\nold_host?: string\nnew_host?: string\n", encoding="utf-8")
+            dep_dat = d / "dep.dcf"
+            dep_dat.write_text("//@schema dep.schema.dcf\nold_host = localhost\n", encoding="utf-8")
+            dep_uri = dep_dat.as_uri()
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": dep_uri, "languageId": "dcf", "version": 1,
+                                                        "text": dep_dat.read_text(encoding="utf-8")}}})
+            dep_pub = recv_lsp(proc)
+            dep_diags = dep_pub["params"]["diagnostics"]
+            assert len(dep_diags) == 1 and dep_diags[0].get("tags") == [2] and "Use new_host instead." in dep_diags[0]["message"], dep_diags
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion",
+                            "params": {"textDocument": {"uri": dep_uri}, "position": {"line": 2, "character": 0}}})
+            dep_comp = recv_lsp(proc)
+            old_item = next(x for x in dep_comp["result"] if x["label"] == "old_host")
+            assert old_item.get("tags") == [1] and old_item.get("deprecated") is True, old_item
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None})
+            _ = recv_lsp(proc)
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+        finally:
+            proc.wait(timeout=5)
+    print("PASS hardening (fmt comments, block comments, init bounds/paths, auto-schema, pretty json, lsp codeAction, bounds & formats parity)")
+
+
 test_merge_and_resolve()
 test_fmt()
 test_init()
 test_multi_error_and_safe_numbers()
 test_json_schema()
 test_lsp()
+test_hardening()

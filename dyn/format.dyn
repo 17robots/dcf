@@ -1,7 +1,7 @@
 // dcf fmt: canonical formatter for DCF data files and DCF 0.3 schemas.
 use "dcf"
 use "core/bytes"
-use "heap/bytes/builder"
+use builder "heap/strings"
 use "heap/mem"
 use "heap/strings"
 
@@ -75,10 +75,151 @@ fn fmt_inline_comment(f: *const Formatter, line_number: usize) []const u8 {
   return ""
 }
 
+fn fmt_find_closing_brace(f: *const Formatter, open_line: usize) usize {
+  if open_line == 0 || open_line > f.starts.len { return 0 }
+  i := f.starts[open_line - 1]
+  line := open_line
+  depth: usize = 0
+  saw_open := false
+  in_quote := false
+  in_raw := false
+  in_block := false
+  for i < f.source.len {
+    ch := f.source[i]
+    if in_block {
+      if ch == '"' && i + 2 < f.source.len && f.source[i + 1] == '"' && f.source[i + 2] == '"' {
+        in_block = false
+        i += 3
+        continue
+      }
+      if ch == '\n' { line += 1 }
+      i += 1
+      continue
+    }
+    if in_raw {
+      if ch == '`' { in_raw = false }
+      if ch == '\n' { line += 1 }
+      i += 1
+      continue
+    }
+    if in_quote {
+      if ch == '\\' && i + 1 < f.source.len {
+        if f.source[i + 1] == '\n' { line += 1 }
+        i += 2
+        continue
+      }
+      if ch == '"' { in_quote = false }
+      if ch == '\n' { line += 1 }
+      i += 1
+      continue
+    }
+    if ch == '/' && i + 1 < f.source.len && f.source[i + 1] == '/' {
+      i += 2
+      for i < f.source.len && f.source[i] != '\n' {
+        i += 1
+      }
+      continue
+    }
+    if ch == '"' {
+      if i + 2 < f.source.len && f.source[i + 1] == '"' && f.source[i + 2] == '"' {
+        in_block = true
+        i += 3
+      } else {
+        in_quote = true
+        i += 1
+      }
+      continue
+    }
+    if ch == '`' {
+      in_raw = true
+      i += 1
+      continue
+    }
+    if ch == '{' {
+      depth += 1
+      saw_open = true
+    } else if ch == '}' {
+      if depth > 0 {
+        depth -= 1
+        if saw_open && depth == 0 { return line }
+      }
+    } else if ch == '\n' {
+      line += 1
+      // A dotted-key member without '{' on its own line does not own a block.
+      if !saw_open { return 0 }
+    }
+    i += 1
+  }
+  return 0
+}
+
+fn fmt_block_tail_range(f: *const Formatter, open_line: usize, after_line: usize, skip_docs: bool, out_close: *usize) usize {
+  close_line := fmt_find_closing_brace(f, open_line)
+  out_close.* = close_line
+  if close_line == 0 || close_line <= after_line + 1 { return 0 }
+  first_tail := close_line
+  line := close_line - 1
+  for line > after_line {
+    text := fmt_line_text(f, line)
+    if text.len == 0 || bytes.starts_with(text, "//") {
+      first_tail = line
+      line -= 1
+    } else {
+      break
+    }
+  }
+  has_comment := false
+  for number in first_tail..close_line {
+    text := fmt_line_text(f, number)
+    if bytes.starts_with(text, "//") && !(skip_docs && bytes.starts_with(text, "///")) {
+      has_comment = true
+      break
+    }
+  }
+  if !has_comment { return 0 }
+  return first_tail
+}
+
+fn fmt_emit_block_trailing_comments(f: *Formatter, open_line: usize, after_line: usize, indent: usize, had_items: bool, skip_docs: bool) bool {
+  close_line: usize = 0
+  first_tail := fmt_block_tail_range(f, open_line, after_line, skip_docs, &close_line)
+  if first_tail == 0 { return false }
+  emitted_any := false
+  for number in first_tail..close_line {
+    text := fmt_line_text(f, number)
+    if text.len == 0 { continue }
+    if bytes.starts_with(text, "//") {
+      if skip_docs && bytes.starts_with(text, "///") { continue }
+      if !emitted_any && had_items && number > after_line + 1 && fmt_line_text(f, number - 1).len == 0 {
+        fmt_put(f, "\n")
+      }
+      fmt_indent(f, indent)
+      fmt_put(f, text)
+      fmt_put(f, "\n")
+      emitted_any = true
+    }
+  }
+  return emitted_any
+}
+
 fn fmt_emit_trailing_comments(f: *Formatter, after_line: usize, skip_docs: bool) {
   if after_line >= f.starts.len { return }
+  // Scan backward from EOF so only genuine trailing comments after the final
+  // closing token (never `//` lines inside block strings or nested tables) are emitted.
+  first_tail := f.starts.len + 1
+  line := f.starts.len
+  for line > after_line {
+    text := fmt_line_text(f, line)
+    if text.len == 0 || bytes.starts_with(text, "//") {
+      first_tail = line
+      line -= 1
+    } else {
+      break
+    }
+  }
+  if first_tail > f.starts.len { return }
   emitted_any := false
-  for number in after_line + 1..f.starts.len + 1 {
+  for number in first_tail..f.starts.len + 1 {
     text := fmt_line_text(f, number)
     if text.len == 0 { continue }
     if bytes.starts_with(text, "//") {
@@ -89,9 +230,6 @@ fn fmt_emit_trailing_comments(f: *Formatter, after_line: usize, skip_docs: bool)
       fmt_put(f, text)
       fmt_put(f, "\n")
       emitted_any = true
-    } else {
-      // Stop once we've hit non-comment code belonging to the previous multiline construct.
-      emitted_any = false
     }
   }
 }
@@ -314,16 +452,25 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
     fmt_put(f, key_text(f.arena, m.key))
     if m.kind == dcf.Kind.Table {
       if m.count == 0 {
-        fmt_put(f, " {}")
-        ic := fmt_inline_comment(f, m.key_line)
-        if ic.len > 0 {
-          fmt_put(f, " ")
-          fmt_put(f, ic)
+        close_empty: usize = 0
+        if fmt_block_tail_range(f, m.key_line, m.key_line, false, &close_empty) != 0 {
+          fmt_put(f, " {\n")
+          _ = fmt_emit_block_trailing_comments(f, m.key_line, m.key_line, indent + 2, false, false)
+          fmt_indent(f, indent)
+          fmt_put(f, "}\n")
+        } else {
+          fmt_put(f, " {}")
+          ic := fmt_inline_comment(f, m.key_line)
+          if ic.len > 0 {
+            fmt_put(f, " ")
+            fmt_put(f, ic)
+          }
+          fmt_put(f, "\n")
         }
-        fmt_put(f, "\n")
       } else {
         fmt_put(f, " {\n")
         fmt_table_members(f, m, indent + 2, false)
+        _ = fmt_emit_block_trailing_comments(f, m.key_line, fmt_last_line_of(m), indent + 2, true, false)
         fmt_indent(f, indent)
         fmt_put(f, "}\n")
       }
@@ -425,6 +572,7 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
         first = false
         field = field.next
       }
+      _ = fmt_emit_block_trailing_comments(f, rule.line, fmt_last_line_of_rule(rule), indent + 2, true, true)
       fmt_indent(f, indent)
       fmt_put(f, "}")
     }
@@ -498,6 +646,13 @@ fn fmt_schema_rule(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Ali
     fmt_put(f, value_text(f.arena, rule.default))
   }
   fmt_rule_limits(f, rule, aliases, true)
+  if rule.accepts != dcf.Type.Table && rule.accepts != dcf.Type.Union {
+    ic := fmt_inline_comment(f, rule.line)
+    if ic.len > 0 {
+      fmt_put(f, " ")
+      fmt_put(f, ic)
+    }
+  }
   fmt_put(f, "\n")
 }
 
@@ -512,8 +667,16 @@ pub fn format_schema(arena: *mem.Arena, source: []const u8, problem: *dcf.Proble
     fmt_put(&f, "type ")
     fmt_put(&f, alias.name)
     fmt_put(&f, " = ")
-    fmt_rule_type(&f, alias.rule, rules.aliases, 0, false)
-    fmt_rule_limits(&f, alias.rule, rules.aliases, false)
+    keep_ref := alias.rule.alias_name.len > 0 && !bytes.equal(alias.rule.alias_name, alias.name)
+    fmt_rule_type(&f, alias.rule, rules.aliases, 0, keep_ref)
+    fmt_rule_limits(&f, alias.rule, rules.aliases, keep_ref)
+    if alias.rule.accepts != dcf.Type.Table && alias.rule.accepts != dcf.Type.Union {
+      ic := fmt_inline_comment(&f, alias.line)
+      if ic.len > 0 {
+        fmt_put(&f, " ")
+        fmt_put(&f, ic)
+      }
+    }
     fmt_put(&f, "\n")
     first = false
     alias = alias.next

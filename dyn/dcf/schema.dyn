@@ -1,7 +1,7 @@
 // DCF 0.3 schemas: type aliases, type lines, validation, and default resolution.
 use "core/bytes"
 use "core/unicode/utf8"
-use "heap/bytes/builder"
+use builder "heap/strings"
 use "heap/mem"
 use "heap/strings"
 
@@ -376,6 +376,10 @@ fn parse_limit(state: *Parser, checker: *Checker, rule: *Rule, name: []const u8,
   } else if rule.accepts == Type.Size {
     if limit.kind != Kind.Size {
       try complain(checker, limit.line, limit.column, strings.format(checker.arena, "{} on a size takes a size literal", name))
+    }
+  } else if rule.accepts == Type.String || rule.accepts == Type.List || rule.accepts == Type.Map {
+    if limit.kind != Kind.Integer || limit.negative {
+      try complain(checker, limit.line, limit.column, strings.format(checker.arena, "{} on {} takes a non-negative integer", name, type_name(rule.accepts)))
     }
   } else {
     if limit.kind != Kind.Integer && limit.kind != Kind.Float {

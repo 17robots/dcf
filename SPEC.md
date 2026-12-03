@@ -1,4 +1,4 @@
-# DCF 0.3
+# DCF 0.4
 
 DCF is a configuration format. A file holds keys and values. A schema, written
 with the same values, says which keys a file must have, their types, their
@@ -24,11 +24,12 @@ routes = [
 
 Files use the extension `.dcf`. A schema conventionally uses `.schema.dcf`.
 
-Every DCF 0.1 and 0.2 data file is a valid 0.3 file with the same meaning.
-0.3 schemas are required-by-default (`?` for optional), use `map { TYPE }`,
-and add top-level non-recursive `type` aliases plus `duration` and `size`
-types; `dcf migrate-schema` converts 0.1 and 0.2 schemas to 0.3.
-[CHANGES.md](CHANGES.md) has the details.
+Every DCF 0.1, 0.2, and 0.3 data file is a valid 0.4 file with the same meaning.
+0.4 builds on 0.3 schemas (required-by-default with `?` for optional, `map { TYPE }`,
+top-level `type` aliases, `duration`, and `size`) by adding tagged table unions,
+built-in string `format` validators, constrained map keys (`map (KEY) { TYPE }`),
+and `//@schema PATH` header directives for tooling; `dcf migrate-schema` converts
+0.1 and 0.2 schemas to current syntax. [CHANGES.md](CHANGES.md) has the details.
 
 ## 1. Text
 
@@ -41,6 +42,9 @@ inside them.
 
 A comment starts with `//` and runs to the end of the line. There are no block
 comments. In a schema, a comment that starts with `///` is a doc (section 4).
+In a data file, a leading `//@schema PATH` comment associates the file with a
+schema (resolved relative to the data file's directory) for tools such as
+`dcf check` and `dcf lsp`; parsers treat it as an ordinary comment.
 
 ## 2. Values
 
@@ -279,7 +283,7 @@ data's top-level table.
 A top-level alias names a reusable type and optional `min`/`max` limits:
 
 ```dcf
-type Name = TYPE [min V] [max V]
+type Name = TYPE [min V] [max V] [format NAME]
 ```
 
 - Aliases are top-level only, non-recursive, and must be defined before use.
@@ -291,7 +295,7 @@ type Name = TYPE [min V] [max V]
 ### Members
 
 ```
-key[?]: TYPE [= DEFAULT] [min V] [max V]
+key[?]: TYPE [= DEFAULT] [min V] [max V] [format NAME]
 ```
 
 - **Required by default:** `key: TYPE` is required. `key?: TYPE` is optional
@@ -388,12 +392,26 @@ storage: Local | S3
 `min` and `max` bound a number's value (with numbers), a duration's value
 (with duration literals), or a size's value (with size literals). For a string
 they bound its length in Unicode scalar values, for a list its item count, and
-for a map its member count. On `bool`, a bool choice, `{ ... }`, and table
+for a map its member count; for strings, lists, and maps `min` and `max` must
+be non-negative integers. On `bool`, a bool choice, `{ ... }`, and table
 unions they are errors.
 
 `format NAME` applies to `string` rules and checks a built-in linear-time
-format: `url`, `email`, `ip`, `ipv4`, `ipv6`, `host`, `hostport`, `semver`,
-`date`, `rfc3339`, or `uuid`.
+format:
+
+| Format | Rule |
+| --- | --- |
+| `url` | ASCII printable (no spaces), RFC 3986 scheme + `://` + valid authority (`[userinfo@]host[:port]`) + optional path/query/fragment |
+| `email` | ASCII `local@domain` (local ≤ 64 bytes, RFC 5322 atext without leading/trailing `.` or `..`; domain contains `.` and is a valid `host` name) |
+| `ipv4` | Dotted-quad decimal octets `0..255` without leading zeros |
+| `ipv6` | Standard RFC 4291 hex groups with optional single `::` compression and optional embedded IPv4 |
+| `ip` | Either `ipv4` or `ipv6` |
+| `host` | Either `ipv4`, `ipv6`, or DNS hostname (1–253 bytes, labels 1–63 ASCII alnum/hyphen, final label not all-numeric) |
+| `hostport` | `(ipv4 | hostname):port` or `[ipv6]:port`, with port `1..65535` |
+| `semver` | SemVer 2.0.0 `MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]` (no leading zeros on numeric core or pre-release identifiers) |
+| `date` | Calendar-valid `YYYY-MM-DD` (including leap years) |
+| `rfc3339` | Calendar-valid `YYYY-MM-DD[T|t| ]HH:MM:SS[.frac](Z|z|±HH:MM)` |
+| `uuid` | Canonical 36-character hyphenated hex `8-4-4-4-12` |
 
 Maps may also constrain their keys with an optional string rule in parentheses
 before the value braces: `map (string format host max 64) { u16 min 1 }`.

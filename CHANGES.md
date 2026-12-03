@@ -1,5 +1,30 @@
 # Changes
 
+## 0.4.1
+
+Hardening, editor/LSP ergonomics, stdin formatting, and prebuilt cross-platform
+releases (built with Dyn `0.1.0-preview.64`).
+
+- **Prebuilt releases:** Added `.github/workflows/release.yml` publishing
+  Linux (x86-64, ARM64), macOS (ARM64), and Windows (x86-64) archives plus
+  `SHA256SUMS.txt` for direct download and `mise`.
+- **`dcf fmt`:** Added stdin support (`dcf fmt` / `dcf fmt -`), fixed EOF
+  comment duplication after block strings, preserved comments inside empty and
+  trailing table blocks before `}`, preserved schema inline comments, and
+  retained `type` alias references.
+- **`dcf lsp`:** Added `codeAction` quick-fixes (quoting invalid bare words and
+  inserting missing required schema keys), `@deprecated` doc-comment
+  diagnostics (`Deprecated` tag) and completion tags, single-line `{`/`[` scope
+  tracking, dotted keys and tagged union hover/completion, `definition`,
+  `documentSymbol`, `formatting`, live schema revalidation, and Windows URI
+  handling.
+- **`dcf init`, `dcf check`, `dcf json`:** Relative `//@schema` paths and
+  format+bound-fitting placeholders in `dcf init`, `//@schema` auto-discovery
+  with `--no-schema` in `dcf check`, `dcf json --pretty`, and `--help` support.
+- **C99 & Dyn SDK parity:** Stricter `url`, `host`/`hostport`, `email`,
+  `semver`, and non-negative length-bound validation in both `c/dcf.h` and
+  `dyn/dcf/`, plus `f32` overflow/width guards in `dcf.decode`.
+
 ## 0.4.0
 
 Schema-driven config generation (`dcf init`), tagged table unions, built-in
@@ -28,18 +53,27 @@ hardening.
   `--no-schema-header`, `--schema-path`, and `-o FILE` (with overwrite guard
   and `--force`).
 - **`dcf fmt` hardening:** preserves inline end-of-line comments, comments
-  inside lists, and trailing comments; safely quotes multiline strings
-  containing `"""`; formats DCF 0.4 `format`, `map (KEY) { VAL }`, and tagged
-  unions idempotently.
+  inside lists, comments inside empty/trailing table blocks before `}`, and
+  EOF trailing comments without duplicating block-string lines; safely quotes
+  multiline strings containing `"""`; preserves type-alias references; formats
+  DCF 0.4 `format`, `map (KEY) { VAL }`, and tagged unions idempotently.
 - **`dcf.decode` upgrades:** adds `dcf.Duration`, `dcf.Size`, `dcf.MapEntry<T>`
-  for decoding `map { T }`, optional pointer fields (`*T` / `*const T`), and
-  portable `#sizeof(usize)` + aligned slice allocation.
+  for decoding `map { T }`, optional pointer fields (`*T` / `*const T`),
+  `f32` overflow/width guards, and portable `#sizeof(usize)` + aligned slice
+  allocation.
 - **`dcf lsp` hardening:** per-document text arenas (eliminating unbounded
   memory growth on `didChange`), multi-error diagnostics via `dcf.check_all`,
-  block/raw string skipping in brace scope scanning, and Windows `file:///C:/`
-  URI support.
-- **`dcf json --safe-numbers`:** quotes integers, durations, and sizes larger
-  than IEEE-754 `2^53 - 1` as JSON strings in both `dcf` and `dcf-c`.
+  block/raw string skipping and single-line `{`/`[` scope scanning, dotted
+  keys & tagged union hover/completion, `definition` (including `//@schema`),
+  `documentSymbol`, `formatting`, `codeAction` quick-fixes (quoting invalid
+  bare words and inserting missing required schema keys), live revalidation
+  on schema `didChange`/`didSave`, and Windows `file:///C:/` URI support.
+- **`dcf json --pretty` & `--safe-numbers`:** pretty-printed JSON output plus
+  exact quoting of integers, durations, and sizes larger than IEEE-754
+  `2^53 - 1` in both `dcf` and `dcf-c`.
+- **`dcf check` `//@schema` auto-discovery** (with `--no-schema` opt-out) and
+  stricter C99/Dyn format & bound validation (`url`, `host`/`hostport`,
+  `email`, `semver`, non-negative integer `min`/`max` for `string`/`list`/`map`).
 - Fixed an unescaped `}` format panic in unclosed `map {` schema errors.
 
 ## 0.3.0

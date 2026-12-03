@@ -1,0 +1,74 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      DYN_VERSION: 0.1.0-preview.64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Dyn
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v$DYN_VERSION" -R 17robots/dyn \
+            -p "dyn-$DYN_VERSION-linux-x86_64-glibc2.39.tar.gz" -D "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/dyn"
+          tar -xzf "$RUNNER_TEMP/dyn-$DYN_VERSION-linux-x86_64-glibc2.39.tar.gz" \
+            -C "$RUNNER_TEMP/dyn" --strip-components 1
+          echo "$RUNNER_TEMP/dyn/bin" >> "$GITHUB_PATH"
+
+      - name: Verify suite before packaging
+        run: |
+          mkdir -p build
+          dyn build dyn --release --output build/dcf
+          cc -std=c99 -Wall -Wextra -Wpedantic -Werror -O2 -o build/dcf-c c/dcf_tool.c -lm
+          python3 tests/run.py build/dcf
+          python3 tests/run.py build/dcf-c
+          python3 tests/tools.py build/dcf build/dcf-c
+          dyn test dyn
+
+      - name: Cross-compile release binaries
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
+            VERSION="0.4.1"
+          fi
+          mkdir -p dist
+          for pair in \
+            "x86_64-linux:linux-x86_64:" \
+            "aarch64-linux:linux-aarch64:" \
+            "aarch64-macos:macos-aarch64:" \
+            "x86_64-windows:windows-x86_64:.exe"; do
+            IFS=':' read -r target label ext <<< "$pair"
+            stage="dist/dcf-${VERSION}-${label}"
+            mkdir -p "$stage/bin"
+            dyn build dyn --release --target "$target" --output "$stage/bin/dcf${ext}"
+            cp LICENSE README.md SPEC.md "$stage/"
+            if [ "$ext" = ".exe" ]; then
+              (cd dist && zip -qr "dcf-${VERSION}-${label}.zip" "dcf-${VERSION}-${label}")
+            else
+              tar -C dist -czf "dist/dcf-${VERSION}-${label}.tar.gz" "dcf-${VERSION}-${label}"
+            fi
+            rm -rf "$stage"
+          done
+          (cd dist && sha256sum dcf-* > SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "DCF $GITHUB_REF_NAME" \
+            --generate-notes

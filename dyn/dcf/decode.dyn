@@ -36,12 +36,13 @@ pub fn read<T>(arena: *mem.Arena, source: []const u8, rules: *const Schema, targ
 // run, and a rule the struct cannot hold fails with Err.Schema.
 //
 // Supported field types:
-//   - bool, all integer types (i8..i128, u8..u128, isize, usize), f16/f32/f64
-//   - dcf.Duration (distinct u64), dcf.Size (distinct u64), other distinct scalars
+//   - bool, integer types (i8..i64, u8..u64, isize, usize), f32/f64
+//   - dcf.Duration ({ ns: u64 }), dcf.Size ({ bytes: u64 }), distinct scalars
 //   - []const u8 and []u8 (strings)
 //   - payload-free enums (from variant name as string)
 //   - structs (tables and tagged table unions)
 //   - *T / *const T (optional values: stays nil when absent, allocated when present)
+//   - []dcf.MapEntry<T> (tables / maps)
 //   - slices and arrays of these (lists; arrays require exact length)
 //   - []dcf.MapEntry<T> (tables / map { T } entries in file order)
 pub fn decode<T>(arena: *mem.Arena, value: *const Value, rules: *const Schema, target: *T, problem: *Problem) !Err {
@@ -129,10 +130,16 @@ fn decode_into(decoder: *Checker, value: *const Value, rule: *const Rule, type_i
     TypeKind.Integer => { try decode_integer(decoder, value, info, address) }
     TypeKind.Float => {
       if value.kind != Kind.Integer && value.kind != Kind.Float { try wrong_type(decoder, value, info) }
+      f := float64(value)
       if info.size == 4 {
-        #cast(*f32, address).* = #cast(f32, float64(value))
+        if f > 3.4028234663852886e38 || f < -3.4028234663852886e38 {
+          try complain(decoder, value.line, value.column, strings.format(decoder.arena, "{} is out of range for {}", value.text, info.name))
+        }
+        #cast(*f32, address).* = #cast(f32, f)
+      } else if info.size == 8 {
+        #cast(*f64, address).* = f
       } else {
-        #cast(*f64, address).* = float64(value)
+        try unsupported(decoder, value, info)
       }
     }
     TypeKind.Enum => { try decode_enum(decoder, value, info, address) }
@@ -211,6 +218,9 @@ fn decode_items(decoder: *Checker, value: *const Value, rule: *const Rule, eleme
 
 fn decode_integer(decoder: *Checker, value: *const Value, info: TypeInfo, address: usize) !Err {
   if value.kind != Kind.Integer && value.kind != Kind.Duration && value.kind != Kind.Size { try wrong_type(decoder, value, info) }
+  if info.size != 1 && info.size != 2 && info.size != 4 && info.size != 8 {
+    try unsupported(decoder, value, info)
+  }
   signed := info.signed
   bits := info.size * 8
   fits := false

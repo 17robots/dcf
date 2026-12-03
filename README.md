@@ -67,18 +67,35 @@ for `dcf.Duration`, `dcf.Size`, optional pointers, and `[]dcf.MapEntry<T>`.
 | [tests](tests) | the conformance, tooling, and differential fuzzing suites |
 | [CHANGES.md](CHANGES.md) | what changed in each version, and how to migrate |
 
+## Install
+
+Prebuilt `dcf` binaries (Linux x86_64/aarch64, macOS aarch64, Windows x86_64)
+are published on [GitHub Releases](https://github.com/17robots/dcf/releases),
+or install via [mise](https://mise.jdx.dev):
+
+```sh
+mise use -g github:17robots/dcf@0.4.1
+```
+
+Or build from source with Dyn (`0.1.0-preview.64+`) and a C99 compiler:
+
+```sh
+just build   # builds build/dcf and build/dcf-c
+```
+
 ## The `dcf` tool
 
 ```sh
-dcf check FILE [OVERLAY...] [--schema SCHEMA]
+dcf check FILE [OVERLAY...] [--schema SCHEMA] [--no-schema]
 dcf schema SCHEMA
 dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH]
-dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] [--safe-numbers]
-dcf fmt FILE [--check] [--write] [--schema]
+dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] [--safe-numbers] [--pretty]
+dcf fmt [FILE|-] [--check] [--write] [--schema]
 dcf json-schema SCHEMA
 dcf lsp
 dcf migrate-schema SCHEMA
 dcf version
+dcf help
 ```
 
 ### Generating environment configs from a schema
@@ -107,7 +124,7 @@ data; a schema adds required keys, defaults and limits:
 
 ```dyn
 use "dcf"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "std/fs"
 
@@ -120,23 +137,23 @@ fn main() i32 {
   defer mem.arena_release(arena)
   problem: dcf.Problem
   text := fs.read_all(arena, "app.dcf", mem.MiB) catch err {
-    io.eprintln("app.dcf: {}", err)
+    console.eprintln("app.dcf: {}", err)
     return 1
   }
   rules_text := fs.read_all(arena, "app.schema.dcf", mem.MiB) catch err {
-    io.eprintln("app.schema.dcf: {}", err)
+    console.eprintln("app.schema.dcf: {}", err)
     return 1
   }
   rules := dcf.schema(arena, rules_text, &problem) catch {
-    io.eprintln("app.schema.dcf:{}", dcf.describe(arena, &problem))
+    console.eprintln("app.schema.dcf:{}", dcf.describe(arena, &problem))
     return 1
   }
   settings := Settings{}
   dcf.read(arena, text, rules, &settings, &problem) catch {
-    io.eprintln("app.dcf:{}", dcf.describe(arena, &problem))
+    console.eprintln("app.dcf:{}", dcf.describe(arena, &problem))
     return 1
   }
-  io.println("{} on port {}, {} routes", settings.name, settings.port, settings.routes.len)
+  console.println("{} on port {}, {} routes", settings.name, settings.port, settings.routes.len)
   return 0
 }
 ```
@@ -184,10 +201,11 @@ tools give the same output or fail at the same place.
 
 ## Dyn versions
 
-The Dyn SDK and the tool build with Dyn 0.1.0-preview.52. Preview 50 and
-earlier do not build them: the pre-freeze release (preview 51) removed
-`parse.valid` and `builder.append_grow`, and `dyn fix` migrated the rest. Every field type, including slices of structs such as
-`routes: []Route`, decodes with preview 52.
+The Dyn SDK and the `dcf` tool build with Dyn `0.1.0-preview.64` (using
+`std/console`, `core/io`, `heap/strings`, and fallible `bytes.find`). Every
+field type, including `dcf.Duration`, `dcf.Size`, optional pointers, maps
+(`[]dcf.MapEntry<T>`), and slices of structs such as `routes: []Route`,
+decodes natively.
 
 ## License
 

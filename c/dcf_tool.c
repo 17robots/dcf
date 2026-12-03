@@ -822,7 +822,7 @@ static int migrate(const char *path, const char *text, size_t length) {
 
 static int usage(void) {
   fputs("usage: dcf-c check FILE [OVERLAY...] [--schema SCHEMA] | dcf-c schema SCHEMA | "
-        "dcf-c json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] | "
+        "dcf-c json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] [--safe-numbers] | "
         "dcf-c migrate-schema SCHEMA | dcf-c version\n",
         stderr);
   return 2;

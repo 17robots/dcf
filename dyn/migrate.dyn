@@ -2,7 +2,7 @@
 // schema (optional-by-default type lines, map [...]) to DCF 0.3.
 use "dcf"
 use "core/bytes"
-use "heap/bytes/builder"
+use builder "heap/strings"
 use "heap/mem"
 use "heap/strings"
 

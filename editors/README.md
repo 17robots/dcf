@@ -1,4 +1,4 @@
-# Editor Integration for DCF 0.3
+# Editor Integration for DCF 0.4
 
 DCF ships with a built-in Language Server (`dcf lsp`), a canonical formatter (`dcf fmt`), and syntax grammars in this directory.
 

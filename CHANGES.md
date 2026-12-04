@@ -1,6 +1,6 @@
 # Changes
 
-## 0.6.0-dev
+## 0.6.0
 
 - **Native intra-document references (`$path` & `$"...${path}..."`):**
   - Standalone `$a.b.c` references resolve late-bound (after `use` / `extend`

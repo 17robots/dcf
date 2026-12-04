@@ -1,4 +1,4 @@
-# DCF 0.5
+# DCF 0.6
 
 DCF is a configuration format. A file holds keys and values. A schema, written
 with the same values, says which keys a file must have, their types, their
@@ -621,5 +621,5 @@ or IP address.
 
 ## 7. Versions
 
-This is DCF 0.5. Until 1.0, versions may change the format; each change is
+This is DCF 0.6. Until 1.0, versions may change the format; each change is
 recorded in [CHANGES.md](CHANGES.md) with how to update files.

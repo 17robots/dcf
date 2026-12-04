@@ -60,7 +60,7 @@ previews.
 
 | Path | What |
 | --- | --- |
-| [SPEC.md](SPEC.md) | DCF 0.5: the format and schemas |
+| [SPEC.md](SPEC.md) | DCF 0.6: the format and schemas |
 | [dyn/dcf](dyn/dcf) | Dyn SDK: `dcf.parse<T>`, `dcf.encode<T>`, `dcf.schema_of<T>`, schemas, overlays, checking |
 | [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool (`check`, `resolve`, `schema`, `init`, `gen`, `json`, `fmt`, `json-schema`, `lsp`, `migrate-schema`) |
 | [c/dcf.h](c/dcf.h) | C SDK: one header, C99 (parse, check, resolve, merge, `dcf_write`) |
@@ -76,7 +76,7 @@ are published on [GitHub Releases](https://github.com/17robots/dcf/releases),
 or install via [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g github:17robots/dcf@0.5.2
+mise use -g github:17robots/dcf@0.6.0
 ```
 
 Or build from source with Dyn (`0.1.0-preview.67+`) and a C99 compiler:

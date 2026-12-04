@@ -245,7 +245,7 @@ fn collect_schema_headers_recursive(arena: *mem.Arena, loader: *const dcf.Schema
   local_disabled := false
   lcount := extract_schema_headers(arena, file_path, source, local[..], &local_disabled)
   if local_disabled {
-    if depth == 0 && disabled != nil { disabled.* = true }
+    if disabled != nil { disabled.* = true }
     return
   }
   if lcount > 0 {

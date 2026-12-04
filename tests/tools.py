@@ -1167,6 +1167,25 @@ def test_data_use_and_extend():
             sym_names = {s["name"] for s in syms["result"]}
             assert "port" in sym_names and "backup_db" in sym_names and "name" not in sym_names, sym_names
 
+            # Inheriting `//@schema none` via `extend` suppresses sibling `<stem>.schema.dcf`,
+            # while an explicit `//@schema` on the child overrides it.
+            free_base = d / "free_base.dcf"
+            free_base.write_text("//@schema none\nthing = value\n", encoding="utf-8")
+            (d / "free_child.schema.dcf").write_text("resources: [string] = []\n", encoding="utf-8")
+            free_child = d / "free_child.dcf"
+            free_child.write_text("extend free_base.dcf\nthing = val\n", encoding="utf-8")
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": free_child.as_uri(), "languageId": "dcf", "version": 1,
+                                                        "text": free_child.read_text(encoding="utf-8")}}})
+            pub_fc = recv_lsp(proc)
+            assert pub_fc["params"]["diagnostics"] == [], pub_fc
+            # Explicit //@schema on the child overrides the inherited //@schema none.
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didChange",
+                            "params": {"textDocument": {"uri": free_child.as_uri(), "version": 2},
+                                       "contentChanges": [{"text": "//@schema free_child.schema.dcf\nextend free_base.dcf\nthing = val\n"}]}})
+            pub_fc2 = recv_lsp(proc)
+            assert any("no rule for key" in diag["message"] for diag in pub_fc2["params"]["diagnostics"]), pub_fc2
+
             send_lsp(proc, {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None})
             _ = recv_lsp(proc)
             send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})

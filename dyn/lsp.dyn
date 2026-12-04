@@ -227,8 +227,8 @@ fn lsp_discover_schemas(arena: *mem.Arena, server: *LspServer, uri: []const u8, 
   schema_disabled := false
   loader := lsp_make_schema_loader(server)
   hcount := extract_schema_headers_with_extend(arena, &loader, file_path, text, out, &schema_disabled)
-  if schema_disabled { return 0 }
   if hcount > 0 { return hcount }
+  if schema_disabled { return 0 }
   // 2. Sibling <stem>.schema.dcf
   if bytes.ends_with(file_path, ".dcf") && !bytes.ends_with(file_path, ".schema.dcf") {
     stem := file_path[..file_path.len - 4]

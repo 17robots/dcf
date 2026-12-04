@@ -19,7 +19,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: []const u8 = "0.4.2"
+const Version: []const u8 = "0.4.3"
 const MaxFile: usize = 64 * mem.MiB
 
 fn print_help() i32 {

@@ -11,7 +11,7 @@ name = "myapp"
 version = "0.1.0"
 
 dependencies {
-  dcf { git = "https://github.com/17robots/dcf.git", tag = "v0.4.2" }
+  dcf { git = "https://github.com/17robots/dcf.git", tag = "v0.4.3" }
 }
 ```
 

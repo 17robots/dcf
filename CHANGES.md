@@ -1,5 +1,26 @@
 # Changes
 
+## 0.4.3
+
+- **Explicit freeform opt-out (`//@schema off` / `//@schema none`):** Data files
+  can now place `//@schema off` (or `//@schema none`) at the top to opt out of
+  sibling `schema.dcf` / `<name>.schema.dcf` auto-discovery in `dcf lsp` and
+  header auto-discovery in `dcf check` / `dcf-c check` (explicit `--schema` CLI
+  flags still override it).
+- **Freeform `any` schema type (Dyn + C99):** Schemas now support `any` to allow
+  arbitrary freeform DCF values (scalars, lists, or nested tables with any keys)
+  inside otherwise strictly validated schemas — including `extra?: any`,
+  `metadata: any = {}`, `[any]`, and `map { any }`. Supported across `dcf check`,
+  `dcf-c check`, `dcf fmt`, `dcf init`, `dcf json-schema` (exports `{}`), and
+  `dcf lsp`.
+- **Dyn SDK `*const dcf.Value` decoding:** Typed Dyn structs passed to
+  `dcf.read` / `dcf.decode` can now declare `*const dcf.Value` fields to capture
+  `any` / freeform subtrees directly.
+- **`dcf fmt --schema` idempotence fix:** Fixed duplicate blank lines between
+  `type` aliases and the first schema field on repeated formatting passes.
+- **Documentation site:** Added the pure-Dyn static documentation site at
+  https://17robots.github.io/dcf/ with freeform-first guides.
+
 ## 0.4.2
 
 - **Schema `use <path>` imports (Dyn + C99):** Schemas can now import other

@@ -820,9 +820,162 @@ static int migrate(const char *path, const char *text, size_t length) {
   return 0;
 }
 
+static int is_abs_path_c(const char *p) {
+  if (!p || !p[0]) return 0;
+  if (p[0] == '/' || p[0] == '\\') return 1;
+  return p[1] == ':' && (p[2] == '/' || p[2] == '\\');
+}
+
+static char *normalize_path_c(const char *path) {
+  if (!path || !path[0]) {
+    char *empty = (char *)malloc(1);
+    if (empty) empty[0] = 0;
+    return empty;
+  }
+  char prefix[4];
+  prefix[0] = 0;
+  const char *rest = path;
+  int is_abs = 0;
+  if (path[0] && path[1] == ':' && (path[2] == '/' || path[2] == '\\')) {
+    prefix[0] = path[0]; prefix[1] = ':'; prefix[2] = '/'; prefix[3] = 0;
+    rest = path + 3;
+    is_abs = 1;
+  } else if (path[0] == '/' || path[0] == '\\') {
+    prefix[0] = '/'; prefix[1] = 0;
+    rest = path + 1;
+    is_abs = 1;
+  }
+  const char *parts[128];
+  size_t lens[128];
+  size_t count = 0;
+  size_t i = 0;
+  while (rest[i]) {
+    while (rest[i] == '/' || rest[i] == '\\') i++;
+    if (!rest[i]) break;
+    size_t start = i;
+    while (rest[i] && rest[i] != '/' && rest[i] != '\\') i++;
+    size_t len = i - start;
+    if (len == 1 && rest[start] == '.') continue;
+    if (len == 2 && rest[start] == '.' && rest[start + 1] == '.') {
+      if (count > 0 && !(lens[count - 1] == 2 && memcmp(parts[count - 1], "..", 2) == 0)) {
+        count--;
+        continue;
+      }
+      if (is_abs) continue;
+    }
+    if (count < 128) {
+      parts[count] = rest + start;
+      lens[count] = len;
+      count++;
+    }
+  }
+  size_t total = strlen(prefix);
+  for (size_t k = 0; k < count; k++) total += lens[k] + (k > 0 ? 1 : 0);
+  char *out = (char *)malloc(total + 2);
+  if (!out) return NULL;
+  size_t at = 0;
+  for (size_t k = 0; prefix[k]; k++) out[at++] = prefix[k];
+  for (size_t k = 0; k < count; k++) {
+    if (k > 0) out[at++] = '/';
+    memcpy(out + at, parts[k], lens[k]);
+    at += lens[k];
+  }
+  if (at == 0) out[at++] = '.';
+  out[at] = 0;
+  return out;
+}
+
+static char *resolve_relative_path_c(const char *from_file, const char *target) {
+  if (!target || !target[0]) return NULL;
+  if (is_abs_path_c(target)) return normalize_path_c(target);
+  size_t dir_len = 0;
+  int found_sep = 0;
+  if (from_file) {
+    for (size_t i = 0; from_file[i]; i++) {
+      if (from_file[i] == '/' || from_file[i] == '\\') {
+        dir_len = i == 0 ? 1 : i;
+        found_sep = 1;
+      }
+    }
+  }
+  if (!found_sep) return normalize_path_c(target);
+  size_t tlen = strlen(target);
+  char *joined = (char *)malloc(dir_len + 1 + tlen + 1);
+  if (!joined) return NULL;
+  memcpy(joined, from_file, dir_len);
+  size_t at = dir_len;
+  if (dir_len != 1 || from_file[0] != '/') joined[at++] = '/';
+  memcpy(joined + at, target, tlen + 1);
+  char *norm = normalize_path_c(joined);
+  free(joined);
+  return norm;
+}
+
+static int c_schema_loader(void *user, const char *from_path, const char *import_path,
+                           char **out_resolved, char **out_text, size_t *out_length,
+                           char *err_buf, size_t err_cap) {
+  (void)user;
+  char *resolved = resolve_relative_path_c(from_path, import_path);
+  if (!resolved) {
+    snprintf(err_buf, err_cap, "cannot resolve imported schema \"%s\"", import_path);
+    return 0;
+  }
+  size_t len = 0;
+  char *text = read_file(resolved, &len);
+  if (!text) {
+    snprintf(err_buf, err_cap, "cannot read imported schema \"%s\"", import_path);
+    free(resolved);
+    return 0;
+  }
+  *out_resolved = resolved;
+  *out_text = text;
+  *out_length = len;
+  return 1;
+}
+
+static size_t extract_schema_headers_c(const char *file_path, const char *source, size_t length,
+                                       char **out_paths, size_t max_paths) {
+  size_t at = 0;
+  if (length >= 3 && (unsigned char)source[0] == 0xef && (unsigned char)source[1] == 0xbb && (unsigned char)source[2] == 0xbf)
+    at = 3;
+  size_t count = 0;
+  for (size_t line_idx = 0; line_idx < 64 && at < length; line_idx++) {
+    size_t lstart = at;
+    while (at < length && source[at] != '\n') at++;
+    size_t lend = at;
+    if (at < length && source[at] == '\n') at++;
+    if (lend > lstart && source[lend - 1] == '\r') lend--;
+    size_t s = lstart;
+    while (s < lend && (source[s] == ' ' || source[s] == '\t')) s++;
+    if (s == lend) continue;
+    size_t tlen = lend - s;
+    const char *trimmed = source + s;
+    if (tlen > 9 && memcmp(trimmed, "//@schema", 9) == 0 && (trimmed[9] == ' ' || trimmed[9] == '\t')) {
+      size_t r = 10;
+      while (r < tlen && (trimmed[r] == ' ' || trimmed[r] == '\t')) r++;
+      size_t e = tlen;
+      while (e > r && (trimmed[e - 1] == ' ' || trimmed[e - 1] == '\t')) e--;
+      if (e >= r + 2 && trimmed[r] == '"' && trimmed[e - 1] == '"') { r++; e--; }
+      if (e > r && count < max_paths) {
+        char *rel = (char *)malloc(e - r + 1);
+        if (rel) {
+          memcpy(rel, trimmed + r, e - r);
+          rel[e - r] = 0;
+          char *resolved = resolve_relative_path_c(file_path, rel);
+          free(rel);
+          if (resolved) out_paths[count++] = resolved;
+        }
+      }
+      continue;
+    }
+    if (!(tlen >= 2 && trimmed[0] == '/' && trimmed[1] == '/')) break;
+  }
+  return count;
+}
+
 static int usage(void) {
-  fputs("usage: dcf-c check FILE [OVERLAY...] [--schema SCHEMA] | dcf-c schema SCHEMA | "
-        "dcf-c json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] [--safe-numbers] | "
+  fputs("usage: dcf-c check FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] | dcf-c schema SCHEMA | "
+        "dcf-c json FILE [OVERLAY...] [--schema SCHEMA]... [--resolve] [--typed] [--safe-numbers] | "
         "dcf-c migrate-schema SCHEMA | dcf-c version\n",
         stderr);
   return 2;
@@ -851,8 +1004,11 @@ int main(int argc, char **argv) {
     size_t length = 0;
     char *text = read_file(argv[2], &length);
     if (!text) { fprintf(stderr, "dcf-c: %s: cannot read\n", argv[2]); return 1; }
+    char *base = strcmp(argv[2], "-") == 0 ? NULL : normalize_path_c(argv[2]);
     dcf_schema *schema = NULL;
-    int status = dcf_schema_parse(text, length, &schema, &problem) == DCF_OK ? 0 : report(argv[2], &problem);
+    int status = dcf_schema_parse_with_loader(text, length, base, c_schema_loader, NULL, &schema, &problem) == DCF_OK
+                 ? 0 : report(argv[2], &problem);
+    free(base);
     dcf_schema_free(schema);
     free(text);
     return status;
@@ -860,14 +1016,19 @@ int main(int argc, char **argv) {
   int is_json = strcmp(command, "json") == 0;
   int is_check = strcmp(command, "check") == 0;
   if (!is_json && !is_check) return usage();
-  int is_typed = 0, do_resolve = 0, safe_numbers = 0;
-  const char *schema_path = NULL;
+  int is_typed = 0, do_resolve = 0, safe_numbers = 0, no_schema = 0;
+  const char *schema_paths[32];
+  size_t schema_count = 0;
+  char *owned_schema_paths[32];
+  size_t owned_schema_count = 0;
   const char *files[64];
   size_t file_count = 0;
   for (int i = 2; i < argc; i++) {
     if (strcmp(argv[i], "--schema") == 0) {
-      if (i + 1 >= argc || schema_path) return usage();
-      schema_path = argv[++i];
+      if (i + 1 >= argc || schema_count >= 32) return usage();
+      schema_paths[schema_count++] = argv[++i];
+    } else if (!is_json && strcmp(argv[i], "--no-schema") == 0) {
+      no_schema = 1;
     } else if (is_json && strcmp(argv[i], "--typed") == 0) {
       is_typed = 1;
     } else if (is_json && strcmp(argv[i], "--resolve") == 0) {
@@ -881,12 +1042,15 @@ int main(int argc, char **argv) {
       files[file_count++] = argv[i];
     }
   }
-  if (file_count == 0 || (do_resolve && !schema_path)) return usage();
+  if (file_count == 0) return usage();
   dcf_document *document = NULL;
+  char *first_text = NULL;
+  size_t first_length = 0;
   for (size_t i = 0; i < file_count; i++) {
     size_t length = 0;
     char *text = read_file(files[i], &length);
     if (!text) {
+      free(first_text);
       dcf_free(document);
       fprintf(stderr, "dcf-c: %s: cannot read\n", files[i]);
       return 1;
@@ -894,15 +1058,22 @@ int main(int argc, char **argv) {
     dcf_document *layer = NULL;
     if (dcf_parse(text, length, &layer, &problem) != DCF_OK) {
       free(text);
+      free(first_text);
       dcf_free(document);
       return report(files[i], &problem);
     }
-    free(text);
+    if (i == 0) {
+      first_text = text;
+      first_length = length;
+    } else {
+      free(text);
+    }
     if (!document) {
       document = layer;
     } else {
       if (dcf_merge(document, dcf_root(layer)) != DCF_OK) {
         dcf_free(layer);
+        free(first_text);
         dcf_free(document);
         fputs("dcf-c: out of memory\n", stderr);
         return 1;
@@ -910,39 +1081,79 @@ int main(int argc, char **argv) {
       dcf_free(layer);
     }
   }
-  if (schema_path) {
-    size_t schema_length = 0;
-    char *schema_text = read_file(schema_path, &schema_length);
-    if (!schema_text) {
-      dcf_free(document);
-      fprintf(stderr, "dcf-c: %s: cannot read\n", schema_path);
-      return 1;
-    }
+  if (schema_count == 0 && !no_schema && !is_json && first_text) {
+    owned_schema_count = extract_schema_headers_c(files[0], first_text, first_length, owned_schema_paths, 32);
+    for (size_t si = 0; si < owned_schema_count; si++) schema_paths[schema_count++] = owned_schema_paths[si];
+  }
+  free(first_text);
+  if (do_resolve && schema_count == 0) {
+    for (size_t si = 0; si < owned_schema_count; si++) free(owned_schema_paths[si]);
+    dcf_free(document);
+    return usage();
+  }
+  if (schema_count > 0) {
     dcf_schema *schema = NULL;
-    if (dcf_schema_parse(schema_text, schema_length, &schema, &problem) != DCF_OK) {
+    for (size_t si = 0; si < schema_count; si++) {
+      const char *sp = schema_paths[si];
+      size_t schema_length = 0;
+      char *schema_text = read_file(sp, &schema_length);
+      if (!schema_text) {
+        fprintf(stderr, "dcf-c: %s: cannot read\n", sp);
+        dcf_schema_free(schema);
+        for (size_t k = 0; k < owned_schema_count; k++) free(owned_schema_paths[k]);
+        dcf_free(document);
+        return 1;
+      }
+      char *base = strcmp(sp, "-") == 0 ? NULL : normalize_path_c(sp);
+      dcf_schema *parsed = NULL;
+      if (dcf_schema_parse_with_loader(schema_text, schema_length, base, c_schema_loader, NULL, &parsed, &problem) != DCF_OK) {
+        free(base);
+        free(schema_text);
+        dcf_schema_free(schema);
+        int rc = report(sp, &problem);
+        for (size_t k = 0; k < owned_schema_count; k++) free(owned_schema_paths[k]);
+        dcf_free(document);
+        return rc;
+      }
+      free(base);
       free(schema_text);
-      dcf_free(document);
-      return report(schema_path, &problem);
+      if (!schema) {
+        schema = parsed;
+      } else {
+        dcf_schema *merged = NULL;
+        if (dcf_schema_merge(schema, parsed, &merged, &problem) != DCF_OK) {
+          dcf_schema_free(parsed);
+          dcf_schema_free(schema);
+          int rc = report(sp, &problem);
+          for (size_t k = 0; k < owned_schema_count; k++) free(owned_schema_paths[k]);
+          dcf_free(document);
+          return rc;
+        }
+        dcf_schema_free(parsed);
+        dcf_schema_free(schema);
+        schema = merged;
+      }
     }
     dcf_status st;
     if (do_resolve) {
       st = dcf_resolve(document, schema, &problem);
       dcf_schema_free(schema);
-      free(schema_text);
       if (st != DCF_OK) {
+        for (size_t k = 0; k < owned_schema_count; k++) free(owned_schema_paths[k]);
         dcf_free(document);
         return report(files[file_count - 1], &problem);
       }
     } else {
       st = dcf_check_all(dcf_root(document), schema, report_cb, (void *)files[file_count - 1]);
       dcf_schema_free(schema);
-      free(schema_text);
       if (st != DCF_OK) {
+        for (size_t k = 0; k < owned_schema_count; k++) free(owned_schema_paths[k]);
         dcf_free(document);
         return 1;
       }
     }
   }
+  for (size_t k = 0; k < owned_schema_count; k++) free(owned_schema_paths[k]);
   if (is_json) {
     write_json(dcf_root(document), is_typed, safe_numbers);
     putchar('\n');

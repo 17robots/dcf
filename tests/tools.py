@@ -591,6 +591,198 @@ def test_hardening():
     print("PASS hardening (fmt comments, block comments, init bounds/paths, auto-schema, pretty json, lsp codeAction, bounds & formats parity)")
 
 
+def test_schema_imports_and_multi_schema():
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        (d / "shared").mkdir()
+        (d / "shared" / "types.schema.dcf").write_text(
+            "/// Reusable port type.\ntype Port = u16 min 1\n",
+            encoding="utf-8",
+        )
+        (d / "shared" / "db.schema.dcf").write_text(
+            "use types.schema.dcf\n/// Database host.\nhost: string = localhost\nport: Port = 5432\n",
+            encoding="utf-8",
+        )
+        (d / "base.schema.dcf").write_text(
+            "use shared/types.schema.dcf\n/// Service name.\nname: string\n",
+            encoding="utf-8",
+        )
+        (d / "metrics.schema.dcf").write_text(
+            "use shared/types.schema.dcf\n/// Metrics endpoint port.\nmetrics_port: Port = 9100\n",
+            encoding="utf-8",
+        )
+        (d / "local.schema.dcf").write_text('kind: "local"\npath: string\n', encoding="utf-8")
+        (d / "s3.schema.dcf").write_text('kind: "s3"\nbucket: string\n', encoding="utf-8")
+
+        # 1. Schema with root `use`, nested `{ use ... }`, direct `app: use ...`, union `use ... | use ...`, and `use?: bool` field.
+        main_sch = d / "main.schema.dcf"
+        main_sch.write_text(
+            "use base.schema.dcf\n\n"
+            "type Db = use shared/db.schema.dcf\n\n"
+            "app: use shared/db.schema.dcf\n"
+            "replica?: Db\n"
+            "extra_db?: {\n"
+            "  use shared/db.schema.dcf\n"
+            "  label: string\n"
+            "}\n"
+            "storage: use local.schema.dcf | use s3.schema.dcf\n"
+            "use?: bool\n",
+            encoding="utf-8",
+        )
+        for tool in (DCF, DCF_C):
+            r = run(tool, "schema", str(main_sch))
+            assert r.returncode == 0, f"{tool} schema failed:\n{r.stderr}"
+
+        # 2. Data file using multiple top-level `//@schema` directives (merged!).
+        data_file = d / "service.dcf"
+        data_file.write_text(
+            "//@schema main.schema.dcf\n"
+            "//@schema metrics.schema.dcf\n"
+            "name = chirp\n"
+            "app { port = 8080 }\n"
+            "extra_db { port = 5433, label = analytics }\n"
+            "storage { kind = s3, bucket = logs }\n"
+            "use = true\n",
+            encoding="utf-8",
+        )
+        for tool in (DCF, DCF_C):
+            r = run(tool, "check", str(data_file))
+            assert r.returncode == 0, f"{tool} auto multi-@schema check failed:\n{r.stderr}"
+            rj = run(tool, "json", str(data_file), "--schema", str(main_sch), "--schema", str(d / "metrics.schema.dcf"), "--resolve")
+            assert rj.returncode == 0, f"{tool} multi --schema json --resolve failed:\n{rj.stderr}"
+            obj = json.loads(rj.stdout)
+            assert obj["app"]["host"] == "localhost" and obj["metrics_port"] == 9100 and obj["use"] is True, obj
+
+        # 3. Hard error on conflicting keys in `use` and in multiple `//@schema` / `--schema`.
+        conflict_sch = d / "conflict.schema.dcf"
+        conflict_sch.write_text("use base.schema.dcf\nname: int\n", encoding="utf-8")
+        for tool in (DCF, DCF_C):
+            rc = run(tool, "schema", str(conflict_sch))
+            assert rc.returncode != 0, f"{tool} should reject conflicting imported key"
+
+        dup_metrics = d / "dup_name.schema.dcf"
+        dup_metrics.write_text("name: int\n", encoding="utf-8")
+        conflict_data = d / "conflict.dcf"
+        conflict_data.write_text(
+            "//@schema base.schema.dcf\n//@schema dup_name.schema.dcf\nname = x\n",
+            encoding="utf-8",
+        )
+        for tool in (DCF, DCF_C):
+            rc = run(tool, "check", str(conflict_data))
+            assert rc.returncode != 0, f"{tool} should reject conflicting merged @schema keys"
+            # --no-schema opts out
+            rc_no = run(tool, "check", str(conflict_data), "--no-schema")
+            assert rc_no.returncode == 0, f"{tool} --no-schema failed:\n{rc_no.stderr}"
+
+        # 4. Hard error on circular `use` imports.
+        (d / "cyc_a.schema.dcf").write_text("use cyc_b.schema.dcf\na: int\n", encoding="utf-8")
+        (d / "cyc_b.schema.dcf").write_text("use cyc_a.schema.dcf\nb: int\n", encoding="utf-8")
+        for tool in (DCF, DCF_C):
+            rc = run(tool, "schema", str(d / "cyc_a.schema.dcf"))
+            assert rc.returncode != 0 and "circular" in rc.stderr, f"{tool} cycle error expected:\n{rc.stderr}"
+
+        # 5. Hard error on missing `//@schema` target (no silent skip).
+        missing_data = d / "missing.dcf"
+        missing_data.write_text("//@schema nope.schema.dcf\nx = 1\n", encoding="utf-8")
+        for tool in (DCF, DCF_C):
+            rc = run(tool, "check", str(missing_data))
+            assert rc.returncode != 0, f"{tool} should error on missing //@schema file"
+
+        # 6. `dcf fmt`, `dcf init`, and `dcf json-schema` all work with `use`.
+        rf = run(DCF, "fmt", str(main_sch))
+        assert rf.returncode == 0, rf.stderr
+        assert "use base.schema.dcf\n" in rf.stdout, rf.stdout
+        assert "app: use shared/db.schema.dcf\n" in rf.stdout, rf.stdout
+        assert "  use shared/db.schema.dcf\n" in rf.stdout, rf.stdout
+        assert "storage: use local.schema.dcf | use s3.schema.dcf\n" in rf.stdout, rf.stdout
+        # Idempotent
+        main_sch.write_text(rf.stdout, encoding="utf-8")
+        rf2 = run(DCF, "fmt", "--check", str(main_sch))
+        assert rf2.returncode == 0, f"fmt not idempotent:\n{rf.stdout}"
+
+        ri = run(DCF, "init", str(main_sch))
+        assert ri.returncode == 0 and "name = " in ri.stdout and "app {" in ri.stdout, ri.stdout
+        rjs = run(DCF, "json-schema", str(main_sch))
+        assert rjs.returncode == 0, rjs.stderr
+        js = json.loads(rjs.stdout)
+        assert "name" in js["properties"] and "app" in js["properties"] and "host" in js["properties"]["app"]["properties"], js
+
+        # 7. LSP: multiple `//@schema` diagnostics/hover/definition, schema `use` definition, and live unsaved edits.
+        proc = subprocess.Popen([DCF, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
+            _ = recv_lsp(proc)
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
+
+            data_uri = data_file.as_uri()
+            main_uri = main_sch.as_uri()
+            metrics_uri = (d / "metrics.schema.dcf").as_uri()
+            base_uri = (d / "base.schema.dcf").as_uri()
+            db_uri = (d / "shared" / "db.schema.dcf").as_uri()
+
+            # Open data file with 2 //@schema headers + valid contents -> 0 diagnostics
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": data_uri, "languageId": "dcf", "version": 1,
+                                                        "text": data_file.read_text(encoding="utf-8")}}})
+            pub = recv_lsp(proc)
+            assert pub["params"]["diagnostics"] == [], pub
+
+            # Definition on 2nd `//@schema metrics.schema.dcf` jumps to metrics.schema.dcf
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition",
+                            "params": {"textDocument": {"uri": data_uri}, "position": {"line": 1, "character": 12}}})
+            def_hdr = recv_lsp(proc)
+            assert def_hdr["result"]["uri"] == metrics_uri, def_hdr
+
+            # Definition on `name = chirp` (line 2) jumps to `base.schema.dcf` where `name` was defined via `use`!
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 3, "method": "textDocument/definition",
+                            "params": {"textDocument": {"uri": data_uri}, "position": {"line": 2, "character": 1}}})
+            def_name = recv_lsp(proc)
+            assert def_name["result"]["uri"] == base_uri, def_name
+
+            # Open main.schema.dcf and jump-to-definition on `app: use shared/db.schema.dcf` -> shared/db.schema.dcf
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": main_uri, "languageId": "dcf", "version": 1,
+                                                        "text": main_sch.read_text(encoding="utf-8")}}})
+            pub_sch = recv_lsp(proc)
+            assert pub_sch["params"]["diagnostics"] == [], pub_sch
+
+            app_line_idx = next(i for i, ln in enumerate(main_sch.read_text(encoding="utf-8").splitlines()) if ln.startswith("app:"))
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition",
+                            "params": {"textDocument": {"uri": main_uri}, "position": {"line": app_line_idx, "character": 10}}})
+            def_use = recv_lsp(proc)
+            assert def_use["result"]["uri"] == db_uri, def_use
+
+            # Live unsaved edit in `metrics.schema.dcf` introducing a required key triggers diagnostic in open `service.dcf`!
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": metrics_uri, "languageId": "dcf", "version": 1,
+                                                        "text": "use shared/types.schema.dcf\nmetrics_port: Port = 9100\n"}}})
+            _ = recv_lsp(proc)
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didChange",
+                            "params": {"textDocument": {"uri": metrics_uri, "version": 2},
+                                       "contentChanges": [{"text": "use shared/types.schema.dcf\nmetrics_port: Port = 9100\nmetrics_token: string\n"}]}})
+            # Expect publishDiagnostics for metrics.schema.dcf + republished open docs (service.dcf & main.schema.dcf)
+            seen = {}
+            for _ in range(3):
+                msg = recv_lsp(proc)
+                seen[msg["params"]["uri"]] = msg["params"]["diagnostics"]
+            assert any("metrics_token" in diag["message"] for diag in seen.get(data_uri, [])), seen
+
+            # Broken `//@schema` emits a clear diagnostic on line 0 instead of silently ignoring it
+            bad_uri = missing_data.as_uri()
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": bad_uri, "languageId": "dcf", "version": 1,
+                                                        "text": missing_data.read_text(encoding="utf-8")}}})
+            bad_pub = recv_lsp(proc)
+            assert len(bad_pub["params"]["diagnostics"]) == 1 and "nope.schema.dcf" in bad_pub["params"]["diagnostics"][0]["message"], bad_pub
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": None})
+            _ = recv_lsp(proc)
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+        finally:
+            proc.wait(timeout=5)
+    print("PASS schema use imports + multi-@schema merge (dcf + dcf-c + fmt + init + json-schema + lsp)")
+
+
 test_merge_and_resolve()
 test_fmt()
 test_init()
@@ -598,3 +790,4 @@ test_multi_error_and_safe_numbers()
 test_json_schema()
 test_lsp()
 test_hardening()
+test_schema_imports_and_multi_schema()

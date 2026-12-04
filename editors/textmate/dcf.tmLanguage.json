@@ -103,6 +103,12 @@
     "schema_keywords": {
       "patterns": [
         {
+          "match": "\\b(use)\\s+(?!(?:[:?=]|\\|))(?:\"[^\"\\r\\n]*\"|[A-Za-z_/.][A-Za-z0-9_\\-.:@+/]*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.dcf" }
+          }
+        },
+        {
           "match": "\\b(format)\\s+(url|email|ip|ipv4|ipv6|host|hostport|semver|date|rfc3339|uuid)\\b",
           "captures": {
             "1": { "name": "keyword.other.dcf" },

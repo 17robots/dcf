@@ -7,6 +7,15 @@ use "heap/strings"
 
 pub enum Type { String, Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, Duration, Size, List, Table, Map, Union }
 
+// An imported schema declaration (`use path.schema.dcf`) inside a table or root.
+pub struct UseDecl {
+  path: []const u8,
+  resolved_path: []const u8,
+  line: usize,
+  column: usize,
+  next: *UseDecl,
+}
+
 // The rule for one key. A table's rules chain through fields and next; item
 // is the rule for every list item, value for every map member's value,
 // key_rule for optional map key constraints, and variants/tag_key for tagged
@@ -33,6 +42,11 @@ pub struct Rule {
   alias_name: []const u8,
   alias_line: usize,
   alias_column: usize,
+  use_path: []const u8,
+  use_resolved: []const u8,
+  source_path: []const u8,
+  from_use: bool,
+  uses: *UseDecl,
   line: usize,
   column: usize,
 }
@@ -42,6 +56,8 @@ pub struct Alias {
   name: []const u8,
   doc: []const u8,
   rule: *Rule,
+  source_path: []const u8,
+  from_use: bool,
   line: usize,
   column: usize,
   next: *Alias,
@@ -51,6 +67,26 @@ pub struct Alias {
 pub struct Schema {
   root: Rule,
   aliases: *Alias,
+}
+
+// Result of loading an imported schema file via SchemaLoader.
+pub struct SchemaLoadResult {
+  source: []const u8,
+  resolved_path: []const u8,
+  error_message: []const u8,
+  ok: bool,
+}
+
+// Callback used by schema_with_loader to resolve and read `use <path>` imports.
+pub struct SchemaLoader {
+  load: fn(*mem.Arena, rawptr, []const u8, []const u8) SchemaLoadResult,
+  user: rawptr,
+}
+
+struct ImportContext {
+  loader: *const SchemaLoader,
+  stack: [MaxDepth][]const u8,
+  depth: usize,
 }
 
 struct Segment { key: []const u8, index: usize, is_index: bool }
@@ -72,20 +108,136 @@ struct Checker {
   problem_count: usize,
 }
 
-// Reads a DCF 0.3 schema from source. A syntax error fails with Err.Syntax, a
-// wrong rule with Err.Schema; problem says where.
+// Reads a DCF schema from source (without filesystem imports). A syntax error
+// fails with Err.Syntax, a wrong rule with Err.Schema; problem says where.
 pub fn schema(arena: *mem.Arena, source: []const u8, problem: *Problem) *const Schema!Err {
+  return try schema_with_loader(arena, source, "", nil, problem)
+}
+
+// Reads a DCF schema from source, resolving `use <path>` imports via loader.
+pub fn schema_with_loader(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const SchemaLoader, problem: *Problem) *const Schema!Err {
+  imp := ImportContext{ loader: loader }
+  return try parse_schema_internal(arena, source, base_path, &imp, problem)
+}
+
+fn parse_schema_internal(arena: *mem.Arena, source: []const u8, current_path: []const u8, imp: *ImportContext, problem: *Problem) *const Schema!Err {
+  if current_path.len > 0 {
+    if imp.depth >= MaxDepth {
+      problem.* = Problem{ line: 1, column: 1, message: "schema imports are nested too deeply" }
+      fail Err.Schema
+    }
+    imp.stack[imp.depth] = current_path
+    imp.depth += 1
+  }
   state := Parser{ arena: arena, source: source, line: 1, problem: problem }
-  try begin(&state)
+  begin(&state) catch err {
+    if current_path.len > 0 { imp.depth -= 1 }
+    fail err
+  }
   result := mem.push<Schema>(arena)
   result.root.accepts = Type.Table
   result.root.line = 1
   result.root.column = 1
+  result.root.source_path = current_path
   checker := Checker{ arena: arena, problem: problem, err: Err.Schema }
   aliases_head: *Alias = nil
   aliases_tail: *Alias = nil
-  result.root.fields = try type_members(&state, &checker, 0, &aliases_head, &aliases_tail)
+  uses_head: *UseDecl = nil
+  uses_tail: *UseDecl = nil
+  result.root.fields = type_members(&state, &checker, 0, &aliases_head, &aliases_tail, &uses_head, &uses_tail, imp, current_path) catch err {
+    if current_path.len > 0 { imp.depth -= 1 }
+    fail err
+  }
+  if current_path.len > 0 { imp.depth -= 1 }
+  result.root.uses = uses_head
   result.aliases = aliases_head
+  return result
+}
+
+fn clone_rule_node(arena: *mem.Arena, src: *const Rule) *Rule {
+  dst := mem.push<Rule>(arena)
+  dst.* = src.*
+  dst.next = nil
+  return dst
+}
+
+fn clone_alias_node(arena: *mem.Arena, src: *const Alias) *Alias {
+  dst := mem.push<Alias>(arena)
+  dst.* = src.*
+  dst.next = nil
+  return dst
+}
+
+fn same_alias_origin(a: *const Alias, b: *const Alias) bool {
+  return a.source_path.len > 0 && bytes.equal(a.source_path, b.source_path) && a.line == b.line
+}
+
+// Merges two schemas into a new combined schema, combining their top-level
+// fields and type aliases. Conflicting keys or aliases fail with Err.Schema.
+pub fn merge_schemas(arena: *mem.Arena, base: *const Schema, extra: *const Schema, problem: *Problem) *const Schema!Err {
+  result := mem.push<Schema>(arena)
+  result.root.accepts = Type.Table
+  result.root.line = 1
+  result.root.column = 1
+  result.root.source_path = base.root.source_path
+  aliases_head: *Alias = nil
+  aliases_tail: *Alias = nil
+  a := base.aliases
+  for a != nil {
+    copy := clone_alias_node(arena, a)
+    if aliases_tail == nil { aliases_head = copy } else { aliases_tail.next = copy }
+    aliases_tail = copy
+    a = a.next
+  }
+  a = extra.aliases
+  for a != nil {
+    existing := find_alias(aliases_head, a.name)
+    if existing != nil {
+      if !same_alias_origin(existing, a) {
+        problem.* = Problem{
+          line: a.line,
+          column: a.column,
+          message: strings.format(arena, "type \"{}\" is defined in multiple schemas", a.name),
+        }
+        fail Err.Schema
+      }
+    } else {
+      copy := clone_alias_node(arena, a)
+      if aliases_tail == nil { aliases_head = copy } else { aliases_tail.next = copy }
+      aliases_tail = copy
+    }
+    a = a.next
+  }
+  result.aliases = aliases_head
+  fields_head: *Rule = nil
+  fields_tail: *Rule = nil
+  f := base.root.fields
+  for f != nil {
+    copy := clone_rule_node(arena, f)
+    if fields_tail == nil { fields_head = copy } else { fields_tail.next = copy }
+    fields_tail = copy
+    f = f.next
+  }
+  f = extra.root.fields
+  for f != nil {
+    cur := fields_head
+    for cur != nil {
+      if bytes.equal(cur.name, f.name) {
+        problem.* = Problem{
+          line: f.line,
+          column: f.column,
+          message: strings.format(arena, "key \"{}\" is defined in multiple schemas", f.name),
+        }
+        fail Err.Schema
+      }
+      cur = cur.next
+    }
+    copy := clone_rule_node(arena, f)
+    if fields_tail == nil { fields_head = copy } else { fields_tail.next = copy }
+    fields_tail = copy
+    f = f.next
+  }
+  result.root.fields = fields_head
   return result
 }
 
@@ -423,7 +575,114 @@ fn is_type_alias_start(state: *const Parser) bool {
   return pos < state.source.len && bare_key_start(state.source[pos])
 }
 
-fn parse_type_alias(state: *Parser, checker: *Checker, aliases_head: **Alias, aliases_tail: **Alias, doc: *const Doc) !Err {
+// Whether a `use <path>` import statement starts at state.at (not a member named `use:`).
+fn is_use_start(state: *const Parser) bool {
+  if !bytes.starts_with(state.source[state.at..], "use") { return false }
+  pos := state.at + 3
+  if pos >= state.source.len || (state.source[pos] != ' ' && state.source[pos] != '\t') { return false }
+  for pos < state.source.len && (state.source[pos] == ' ' || state.source[pos] == '\t') {
+    pos += 1
+  }
+  if pos >= state.source.len { return false }
+  ch := state.source[pos]
+  if ch == ':' || ch == '?' || ch == '=' || ch == '{' || ch == '\n' || ch == '\r' || ch == ',' || ch == '}' { return false }
+  if ch == '/' && pos + 1 < state.source.len && state.source[pos + 1] == '/' { return false }
+  return true
+}
+
+fn parse_use_path(state: *Parser) []const u8!Err {
+  if peek(state) == '"' {
+    path := try quoted(state)
+    if path.len == 0 { try failure(state, "expected a schema path after \"use\"") }
+    return path
+  }
+  if word_start(state) {
+    return try word(state, '|')
+  }
+  try failure(state, "expected a schema path after \"use\"")
+  return ""
+}
+
+fn load_imported_schema(state: *Parser, checker: *Checker, use_line: usize, use_column: usize, import_path: []const u8, current_path: []const u8, resolved_out: *[]const u8, imp: *ImportContext) *const Schema!Err {
+  if imp == nil || imp.loader == nil || imp.loader.load == nil {
+    try complain(checker, use_line, use_column, "schema imports (use) require a schema loader")
+  }
+  res := imp.loader.load(state.arena, imp.loader.user, current_path, import_path)
+  if !res.ok {
+    msg := res.error_message
+    if msg.len == 0 {
+      msg = strings.format(state.arena, "cannot read imported schema \"{}\"", import_path)
+    }
+    try complain(checker, use_line, use_column, msg)
+  }
+  resolved := res.resolved_path
+  if resolved.len == 0 { resolved = import_path }
+  for i in 0..imp.depth {
+    if bytes.equal(imp.stack[i], resolved) {
+      try complain(checker, use_line, use_column, strings.format(state.arena, "circular schema import \"{}\"", import_path))
+    }
+  }
+  resolved_out.* = resolved
+  sub_problem: Problem
+  imported := parse_schema_internal(state.arena, res.source, resolved, imp, &sub_problem) catch {
+    msg := strings.format(state.arena, "in imported schema \"{}\": {}", import_path, describe(state.arena, &sub_problem))
+    try complain(checker, use_line, use_column, msg)
+    return nil
+  }
+  return imported
+}
+
+fn parse_use_splice(state: *Parser, checker: *Checker, closing: u8, first: **Rule, last: **Rule, uses_head: **UseDecl, uses_tail: **UseDecl, aliases_head: **Alias, aliases_tail: **Alias, doc: *const Doc, imp: *ImportContext, current_path: []const u8) !Err {
+  if doc.present { try misplaced_doc(state, doc) }
+  use_line := state.line
+  use_column := column_of(state, state.at)
+  state.at += 3 // "use"
+  try schema_space(state)
+  import_path := try parse_use_path(state)
+  resolved: []const u8 = ""
+  imported := try load_imported_schema(state, checker, use_line, use_column, import_path, current_path, &resolved, imp)
+  decl := mem.push<UseDecl>(state.arena)
+  decl.path = import_path
+  decl.resolved_path = resolved
+  decl.line = use_line
+  decl.column = use_column
+  if uses_tail.* == nil { uses_head.* = decl } else { uses_tail.*.next = decl }
+  uses_tail.* = decl
+  if closing == 0 {
+    a := imported.aliases
+    for a != nil {
+      existing := find_alias(aliases_head.*, a.name)
+      if existing != nil {
+        if !same_alias_origin(existing, a) {
+          try failure_at(state, use_line, use_column, strings.format(state.arena, "imported type \"{}\" conflicts with an existing type", a.name))
+        }
+      } else {
+        copy := clone_alias_node(state.arena, a)
+        copy.from_use = true
+        if aliases_tail.* == nil { aliases_head.* = copy } else { aliases_tail.*.next = copy }
+        aliases_tail.* = copy
+      }
+      a = a.next
+    }
+  }
+  f := imported.root.fields
+  for f != nil {
+    sibling := first.*
+    for sibling != nil {
+      if bytes.equal(sibling.name, f.name) {
+        try failure_at(state, use_line, use_column, strings.format(state.arena, "imported key \"{}\" conflicts with an existing key", f.name))
+      }
+      sibling = sibling.next
+    }
+    copy := clone_rule_node(state.arena, f)
+    copy.from_use = true
+    if last.* == nil { first.* = copy } else { last.*.next = copy }
+    last.* = copy
+    f = f.next
+  }
+}
+
+fn parse_type_alias(state: *Parser, checker: *Checker, aliases_head: **Alias, aliases_tail: **Alias, doc: *const Doc, imp: *ImportContext, current_path: []const u8) !Err {
   alias_line := state.line
   alias_column := column_of(state, state.at)
   state.at += 4 // "type"
@@ -438,7 +697,7 @@ fn parse_type_alias(state: *Parser, checker: *Checker, aliases_head: **Alias, al
   name := state.source[start..state.at]
   found := false
   _ = type_named(name, &found)
-  if found || bytes.equal(name, "map") {
+  if found || bytes.equal(name, "map") || bytes.equal(name, "use") {
     try complain(checker, name_line, name_column, strings.format(checker.arena, "cannot redefine built-in type \"{}\"", name))
   }
   if find_alias(aliases_head.*, name) != nil {
@@ -449,10 +708,11 @@ fn parse_type_alias(state: *Parser, checker: *Checker, aliases_head: **Alias, al
   state.at += 1
   try schema_space(state)
   push_segment(checker, name, 0, false)
-  rule := try parse_type(state, checker, aliases_head.*)
+  rule := try parse_type(state, checker, aliases_head.*, imp, current_path)
   rule.name = name
   rule.line = alias_line
   rule.column = alias_column
+  rule.source_path = current_path
   rule.doc = doc.text
   for {
     try schema_space(state)
@@ -481,14 +741,15 @@ fn parse_type_alias(state: *Parser, checker: *Checker, aliases_head: **Alias, al
   alias.name = name
   alias.doc = doc.text
   alias.rule = rule
+  alias.source_path = current_path
   alias.line = alias_line
   alias.column = alias_column
   if aliases_tail.* == nil { aliases_head.* = alias } else { aliases_tail.*.next = alias }
   aliases_tail.* = alias
 }
 
-// Members (and top-level type aliases when closing == 0) up to closing.
-fn type_members(state: *Parser, checker: *Checker, closing: u8, aliases_head: **Alias, aliases_tail: **Alias) *Rule!Err {
+// Members (and top-level type aliases when closing == 0, plus `use` imports) up to closing.
+fn type_members(state: *Parser, checker: *Checker, closing: u8, aliases_head: **Alias, aliases_tail: **Alias, uses_head: **UseDecl, uses_tail: **UseDecl, imp: *ImportContext, current_path: []const u8) *Rule!Err {
   first: *Rule = nil
   last: *Rule = nil
   doc := try docs(state)
@@ -505,10 +766,12 @@ fn type_members(state: *Parser, checker: *Checker, closing: u8, aliases_head: **
       return first
     }
     if peek(state) == ',' { try failure(state, "expected a key") }
-    if closing == 0 && is_type_alias_start(state) {
-      try parse_type_alias(state, checker, aliases_head, aliases_tail, &doc)
+    if is_use_start(state) {
+      try parse_use_splice(state, checker, closing, &first, &last, uses_head, uses_tail, aliases_head, aliases_tail, &doc, imp, current_path)
+    } else if closing == 0 && is_type_alias_start(state) {
+      try parse_type_alias(state, checker, aliases_head, aliases_tail, &doc, imp, current_path)
     } else {
-      rule := try type_member(state, checker, first, aliases_head.*, &doc)
+      rule := try type_member(state, checker, first, aliases_head.*, &doc, imp, current_path)
       if last == nil { first = rule } else { last.next = rule }
       last = rule
     }
@@ -528,7 +791,7 @@ fn type_members(state: *Parser, checker: *Checker, closing: u8, aliases_head: **
 
 // key[?]: TYPE [= DEFAULT] [min V] [max V].
 // Required by default; optional when ? or = DEFAULT is present (not both).
-fn type_member(state: *Parser, checker: *Checker, siblings: *Rule, aliases: *Alias, doc: *const Doc) *Rule!Err {
+fn type_member(state: *Parser, checker: *Checker, siblings: *Rule, aliases: *Alias, doc: *const Doc, imp: *ImportContext, current_path: []const u8) *Rule!Err {
   key_line := state.line
   key_column := column_of(state, state.at)
   key := try key_segment(state)
@@ -558,10 +821,11 @@ fn type_member(state: *Parser, checker: *Checker, siblings: *Rule, aliases: *Ali
   state.at += 1
   try schema_space(state)
   push_segment(checker, key, 0, false)
-  rule := try parse_type(state, checker, aliases)
+  rule := try parse_type(state, checker, aliases, imp, current_path)
   rule.name = key
   rule.line = key_line
   rule.column = key_column
+  rule.source_path = current_path
   rule.doc = doc.text
   rule.optional = optional
   try schema_space(state)
@@ -602,11 +866,11 @@ fn type_member(state: *Parser, checker: *Checker, siblings: *Rule, aliases: *Ali
 }
 
 // Inside map ( KEY_TYPE [min/max/format] ) { ... }
-fn parse_map_key(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
+fn parse_map_key(state: *Parser, checker: *Checker, aliases: *Alias, imp: *ImportContext, current_path: []const u8) *Rule!Err {
   state.at += 1 // '('
   try enter(state)
   try schema_blank(state)
-  key_rule := try parse_type(state, checker, aliases)
+  key_rule := try parse_type(state, checker, aliases, imp, current_path)
   if key_rule.accepts != Type.String {
     try complain(checker, key_rule.line, key_rule.column, "a map key type must be string")
   }
@@ -647,7 +911,7 @@ fn parse_map_key(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
 }
 
 // Inside [...] (list) or map { ... } (map): a type and optional min/max/format limits.
-fn parse_container(state: *Parser, checker: *Checker, aliases: *Alias, is_map: bool) *Rule!Err {
+fn parse_container(state: *Parser, checker: *Checker, aliases: *Alias, is_map: bool, imp: *ImportContext, current_path: []const u8) *Rule!Err {
   what: []const u8 = "a list item"
   after: []const u8 = "the list's item type"
   close: u8 = ']'
@@ -665,7 +929,7 @@ fn parse_container(state: *Parser, checker: *Checker, aliases: *Alias, is_map: b
   state.at += 1
   try enter(state)
   try schema_blank(state)
-  inner := try parse_type(state, checker, aliases)
+  inner := try parse_type(state, checker, aliases, imp, current_path)
   for {
     try schema_blank(state)
     if peek(state) == close { break }
@@ -705,22 +969,39 @@ fn parse_container(state: *Parser, checker: *Checker, aliases: *Alias, is_map: b
   return inner
 }
 
-fn parse_single_table_variant(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
+fn parse_single_table_variant(state: *Parser, checker: *Checker, aliases: *Alias, imp: *ImportContext, current_path: []const u8) *Rule!Err {
   v := mem.push<Rule>(state.arena)
   v.line = state.line
   v.column = column_of(state, state.at)
+  v.source_path = current_path
   if peek(state) == '{' {
     state.at += 1
     try enter(state)
     v.accepts = Type.Table
     head := aliases
     tail: *Alias = nil
-    v.fields = try type_members(state, checker, '}', &head, &tail)
+    uses_head: *UseDecl = nil
+    uses_tail: *UseDecl = nil
+    v.fields = try type_members(state, checker, '}', &head, &tail, &uses_head, &uses_tail, imp, current_path)
+    v.uses = uses_head
     state.depth -= 1
     return v
   }
   if word_start(state) {
     name := try word(state, '|')
+    if bytes.equal(name, "use") {
+      try schema_space(state)
+      if peek(state) == '"' || word_start(state) {
+        import_path := try parse_use_path(state)
+        resolved: []const u8 = ""
+        imported := try load_imported_schema(state, checker, v.line, v.column, import_path, current_path, &resolved, imp)
+        v.accepts = Type.Table
+        v.fields = imported.root.fields
+        v.use_path = import_path
+        v.use_resolved = resolved
+        return v
+      }
+    }
     alias := find_alias(aliases, name)
     if alias != nil && alias.rule.accepts == Type.Table {
       v.accepts = Type.Table
@@ -776,18 +1057,19 @@ fn finalize_union(checker: *Checker, u: *Rule) !Err {
     "a table union needs a shared required choice field with distinct values across variants")
 }
 
-fn finish_table_union(state: *Parser, checker: *Checker, aliases: *Alias, first_variant: *Rule) *Rule!Err {
+fn finish_table_union(state: *Parser, checker: *Checker, aliases: *Alias, first_variant: *Rule, imp: *ImportContext, current_path: []const u8) *Rule!Err {
   u := mem.push<Rule>(state.arena)
   u.accepts = Type.Union
   u.line = first_variant.line
   u.column = first_variant.column
+  u.source_path = current_path
   first_variant.next = nil
   u.variants = first_variant
   tail := first_variant
   for peek(state) == '|' {
     state.at += 1
     try schema_blank(state)
-    v := try parse_single_table_variant(state, checker, aliases)
+    v := try parse_single_table_variant(state, checker, aliases, imp, current_path)
     v.next = nil
     tail.next = v
     tail = v
@@ -797,12 +1079,13 @@ fn finish_table_union(state: *Parser, checker: *Checker, aliases: *Alias, first_
   return u
 }
 
-// TYPE: a scalar or alias name, { members }, { ... } | { ... }, [TYPE limits],
+// TYPE: a scalar or alias name, use PATH, { members }, { ... } | { ... }, [TYPE limits],
 // map [(KEY)] { TYPE limits }, or a choice v1 | v2.
-fn parse_type(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
+fn parse_type(state: *Parser, checker: *Checker, aliases: *Alias, imp: *ImportContext, current_path: []const u8) *Rule!Err {
   rule := mem.push<Rule>(state.arena)
   rule.line = state.line
   rule.column = column_of(state, state.at)
+  rule.source_path = current_path
   byte := peek(state)
   if byte == '{' {
     state.at += 1
@@ -810,25 +1093,28 @@ fn parse_type(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
     rule.accepts = Type.Table
     head := aliases
     tail: *Alias = nil
-    rule.fields = try type_members(state, checker, '}', &head, &tail)
+    uses_head: *UseDecl = nil
+    uses_tail: *UseDecl = nil
+    rule.fields = try type_members(state, checker, '}', &head, &tail, &uses_head, &uses_tail, imp, current_path)
+    rule.uses = uses_head
     state.depth -= 1
     try schema_space(state)
-    if peek(state) == '|' { return try finish_table_union(state, checker, aliases, rule) }
+    if peek(state) == '|' { return try finish_table_union(state, checker, aliases, rule, imp, current_path) }
     return rule
   }
   if byte == '[' {
     rule.accepts = Type.List
-    rule.item = try parse_container(state, checker, aliases, false)
+    rule.item = try parse_container(state, checker, aliases, false, imp, current_path)
     return rule
   }
   if bytes.starts_with(state.source[state.at..], "map{") || bytes.starts_with(state.source[state.at..], "map(") {
     state.at += 3
     rule.accepts = Type.Map
     if peek(state) == '(' {
-      rule.key_rule = try parse_map_key(state, checker, aliases)
+      rule.key_rule = try parse_map_key(state, checker, aliases, imp, current_path)
       try schema_space(state)
     }
-    rule.value = try parse_container(state, checker, aliases, true)
+    rule.value = try parse_container(state, checker, aliases, true, imp, current_path)
     return rule
   }
   if bytes.starts_with(state.source[state.at..], "map[") {
@@ -840,13 +1126,25 @@ fn parse_type(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
     name := try word(state, '|')
     try schema_space(state)
     if peek(state) != '|' {
+      if bytes.equal(name, "use") && (peek(state) == '"' || word_start(state)) {
+        import_path := try parse_use_path(state)
+        resolved: []const u8 = ""
+        imported := try load_imported_schema(state, checker, rule.line, rule.column, import_path, current_path, &resolved, imp)
+        rule.accepts = Type.Table
+        rule.fields = imported.root.fields
+        rule.use_path = import_path
+        rule.use_resolved = resolved
+        try schema_space(state)
+        if peek(state) == '|' { return try finish_table_union(state, checker, aliases, rule, imp, current_path) }
+        return rule
+      }
       if bytes.equal(name, "map") {
         rule.accepts = Type.Map
         if peek(state) == '(' {
-          rule.key_rule = try parse_map_key(state, checker, aliases)
+          rule.key_rule = try parse_map_key(state, checker, aliases, imp, current_path)
           try schema_space(state)
         }
-        rule.value = try parse_container(state, checker, aliases, true)
+        rule.value = try parse_container(state, checker, aliases, true, imp, current_path)
         return rule
       }
       found := false
@@ -879,7 +1177,7 @@ fn parse_type(state: *Parser, checker: *Checker, aliases: *Alias) *Rule!Err {
       rule.alias_name = table_alias.name
       rule.alias_line = table_alias.line
       rule.alias_column = table_alias.column
-      return try finish_table_union(state, checker, aliases, rule)
+      return try finish_table_union(state, checker, aliases, rule, imp, current_path)
     }
     state.at = start
   } else if byte != '"' && byte != '`' && byte != '-' && !digit_byte(byte) && byte != '.' {

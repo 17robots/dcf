@@ -4,6 +4,9 @@
 (comment) @comment
 
 ; Schema declarations and types
+(use_statement "use" @keyword.import)
+(schema_use "use" @keyword.import)
+
 (type_alias
   "type" @keyword.type
   name: (identifier) @type.definition)

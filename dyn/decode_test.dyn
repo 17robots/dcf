@@ -319,3 +319,127 @@ storage { kind = local, path = /var/data }
   problems := dcf.check_all(arena, bad_doc, rules)
   testing.expect(problems.len == 4, "check_all collected all 4 errors (timeout, limit, extra, missing storage)")
 }
+
+fn mem_schema_loader(arena: *mem.Arena, user: rawptr, from_path: []const u8, import_path: []const u8) dcf.SchemaLoadResult {
+  _ = arena
+  _ = user
+  _ = from_path
+  if bytes.equal(import_path, "types.schema.dcf") {
+    return dcf.SchemaLoadResult{
+      source: "type Port = u16 min 1\n",
+      resolved_path: "types.schema.dcf",
+      ok: true,
+    }
+  }
+  if bytes.equal(import_path, "base.schema.dcf") {
+    return dcf.SchemaLoadResult{
+      source: "use types.schema.dcf\nname: string\n",
+      resolved_path: "base.schema.dcf",
+      ok: true,
+    }
+  }
+  if bytes.equal(import_path, "app.schema.dcf") {
+    return dcf.SchemaLoadResult{
+      source: "use types.schema.dcf\nhost: string = localhost\nport: Port = 8080\n",
+      resolved_path: "app.schema.dcf",
+      ok: true,
+    }
+  }
+  if bytes.equal(import_path, "local.schema.dcf") {
+    return dcf.SchemaLoadResult{
+      source: "kind: \"local\"\npath: string\n",
+      resolved_path: "local.schema.dcf",
+      ok: true,
+    }
+  }
+  if bytes.equal(import_path, "s3.schema.dcf") {
+    return dcf.SchemaLoadResult{
+      source: "kind: \"s3\"\nbucket: string\n",
+      resolved_path: "s3.schema.dcf",
+      ok: true,
+    }
+  }
+  if bytes.equal(import_path, "cycle_a.schema.dcf") {
+    return dcf.SchemaLoadResult{
+      source: "use cycle_b.schema.dcf\na: int\n",
+      resolved_path: "cycle_a.schema.dcf",
+      ok: true,
+    }
+  }
+  if bytes.equal(import_path, "cycle_b.schema.dcf") {
+    return dcf.SchemaLoadResult{
+      source: "use cycle_a.schema.dcf\nb: int\n",
+      resolved_path: "cycle_b.schema.dcf",
+      ok: true,
+    }
+  }
+  return dcf.SchemaLoadResult{ ok: false, error_message: "missing test schema" }
+}
+
+fn test_schema_imports_and_merge() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  loader := dcf.SchemaLoader{ load: mem_schema_loader, user: nil }
+
+  // 1. Root `use`, diamond shared types, type-position `app: use ...`, union `use ... | use ...`, and field literally named `use:`.
+  main_src := `use base.schema.dcf
+use types.schema.dcf
+app: use app.schema.dcf
+storage: use local.schema.dcf | use s3.schema.dcf
+use?: bool
+extra: Port = 9000
+`
+  rules := dcf.schema_with_loader(arena, main_src, "main.schema.dcf", &loader, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  doc := dcf.parse(arena, "name = demo\napp { port = 3000 }\nstorage { kind = s3, bucket = b }\nuse = true\n", &problem) catch {
+    testing.expect(false, "doc parses")
+    return
+  }
+  resolved := dcf.resolve(arena, doc, rules, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  testing.expect(bytes.equal(dcf.text(dcf.get(dcf.get(resolved, "app"), "host")), "localhost"), "app default resolved")
+  testing.expect(dcf.uint64(dcf.get(resolved, "extra")) == 9000, "imported alias Port default resolved")
+
+  // 2. Hard error on key conflict from `use`.
+  conf := dcf.schema_with_loader(arena, "use base.schema.dcf\nname: int\n", "conflict.schema.dcf", &loader, &problem) catch nil
+  testing.expect(conf == nil, "conflicting key from use fails")
+
+  // 3. Hard error on circular `use`.
+  cyc := dcf.schema_with_loader(arena, "use cycle_a.schema.dcf\n", "cycle_root.schema.dcf", &loader, &problem) catch nil
+  testing.expect(cyc == nil, "circular use fails")
+
+  // 4. merge_schemas merges disjoint schemas and rejects conflicts.
+  s1 := dcf.schema(arena, "a: string\n", &problem) catch {
+    testing.expect(false, "s1")
+    return
+  }
+  s2 := dcf.schema(arena, "b: int = 7\n", &problem) catch {
+    testing.expect(false, "s2")
+    return
+  }
+  merged := dcf.merge_schemas(arena, s1, s2, &problem) catch {
+    testing.expect(false, "merge")
+    return
+  }
+  d2 := dcf.parse(arena, "a = hi\n", &problem) catch {
+    testing.expect(false, "d2")
+    return
+  }
+  r2 := dcf.resolve(arena, d2, merged, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  testing.expect(dcf.int64(dcf.get(r2, "b")) == 7, "merged schema default resolved")
+
+  s3 := dcf.schema(arena, "a: int\n", &problem) catch {
+    testing.expect(false, "s3")
+    return
+  }
+  mconf := dcf.merge_schemas(arena, s1, s3, &problem) catch nil
+  testing.expect(mconf == nil, "merge_schemas rejects duplicate key")
+}

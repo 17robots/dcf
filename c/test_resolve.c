@@ -34,6 +34,34 @@ static void count_errors(const dcf_problem *p, void *user) {
   (*(size_t *)user)++;
 }
 
+static char *dup_cstr(const char *s) {
+  size_t n = strlen(s);
+  char *out = (char *)malloc(n + 1);
+  if (out) memcpy(out, s, n + 1);
+  return out;
+}
+
+static int test_c_loader(void *user, const char *from_path, const char *import_path,
+                         char **out_resolved, char **out_text, size_t *out_length,
+                         char *err_buf, size_t err_cap) {
+  (void)user;
+  (void)from_path;
+  const char *src = NULL;
+  if (strcmp(import_path, "types.schema.dcf") == 0) src = "type Port = u16 min 1\n";
+  else if (strcmp(import_path, "base.schema.dcf") == 0) src = "use types.schema.dcf\nname: string\n";
+  else if (strcmp(import_path, "app.schema.dcf") == 0) src = "use types.schema.dcf\nhost: string = localhost\nport: Port = 8080\n";
+  else if (strcmp(import_path, "cycle_a.schema.dcf") == 0) src = "use cycle_b.schema.dcf\n";
+  else if (strcmp(import_path, "cycle_b.schema.dcf") == 0) src = "use cycle_a.schema.dcf\n";
+  if (!src) {
+    snprintf(err_buf, err_cap, "missing %s", import_path);
+    return 0;
+  }
+  *out_resolved = dup_cstr(import_path);
+  *out_text = dup_cstr(src);
+  *out_length = strlen(src);
+  return 1;
+}
+
 int main(void) {
   dcf_problem problem;
   dcf_schema *schema = NULL;
@@ -68,6 +96,49 @@ int main(void) {
   assert(err_count >= 5); /* port below min, unknown_key, missing database, routes, storage */
   dcf_free(bad);
   dcf_schema_free(schema);
-  puts("PASS dcf_resolve, dcf_merge, dcf_check_all, and union resolve");
+
+  /* Schema imports (root `use` + type-position `app: use ...`) and `dcf_schema_merge`. */
+  const char *imp_src =
+    "use base.schema.dcf\n"
+    "use types.schema.dcf\n"
+    "app: use app.schema.dcf\n"
+    "extra: Port = 9000\n";
+  dcf_schema *imp_schema = NULL;
+  assert(dcf_schema_parse_with_loader(imp_src, strlen(imp_src), "main.schema.dcf", test_c_loader, NULL, &imp_schema, &problem) == DCF_OK);
+  dcf_document *imp_doc = NULL;
+  const char *imp_data = "name = svc\napp { port = 4000 }\n";
+  assert(dcf_parse(imp_data, strlen(imp_data), &imp_doc, &problem) == DCF_OK);
+  assert(dcf_resolve(imp_doc, imp_schema, &problem) == DCF_OK);
+  assert(strcmp(dcf_string(dcf_get(dcf_get(dcf_root(imp_doc), "app"), "host"), NULL), "localhost") == 0);
+  assert(dcf_uint64(dcf_get(dcf_root(imp_doc), "extra")) == 9000);
+  dcf_free(imp_doc);
+
+  /* Cycle and key conflict must fail. */
+  dcf_schema *bad_imp = NULL;
+  assert(dcf_schema_parse_with_loader("use cycle_a.schema.dcf\n", 23, "root.schema.dcf", test_c_loader, NULL, &bad_imp, &problem) != DCF_OK);
+  assert(bad_imp == NULL);
+  assert(dcf_schema_parse_with_loader("use base.schema.dcf\nname: int\n", 30, "root.schema.dcf", test_c_loader, NULL, &bad_imp, &problem) != DCF_OK);
+  assert(bad_imp == NULL);
+
+  /* dcf_schema_merge combines disjoint schemas and rejects conflicts. */
+  dcf_schema *extra = NULL, *merged = NULL, *dup_s = NULL;
+  assert(dcf_schema_parse("metrics: bool = true\n", 21, &extra, &problem) == DCF_OK);
+  assert(dcf_schema_merge(imp_schema, extra, &merged, &problem) == DCF_OK);
+  dcf_schema_free(imp_schema);
+  dcf_schema_free(extra);
+  dcf_document *m_doc = NULL;
+  assert(dcf_parse("name = svc\napp { port = 4000 }\n", 31, &m_doc, &problem) == DCF_OK);
+  assert(dcf_resolve(m_doc, merged, &problem) == DCF_OK);
+  assert(dcf_bool(dcf_get(dcf_root(m_doc), "metrics")) == 1);
+  dcf_free(m_doc);
+
+  assert(dcf_schema_parse("name: int\n", 10, &dup_s, &problem) == DCF_OK);
+  dcf_schema *conflict_merged = NULL;
+  assert(dcf_schema_merge(merged, dup_s, &conflict_merged, &problem) == DCF_SCHEMA);
+  assert(conflict_merged == NULL);
+  dcf_schema_free(dup_s);
+  dcf_schema_free(merged);
+
+  puts("PASS dcf_resolve, dcf_merge, dcf_check_all, union resolve, schema use imports, and schema merge");
   return 0;
 }

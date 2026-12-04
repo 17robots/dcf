@@ -1,5 +1,23 @@
 # Changes
 
+## 0.4.2
+
+- **Schema `use <path>` imports (Dyn + C99):** Schemas can now import other
+  schemas via `use path.schema.dcf` at root (splicing fields + top-level type
+  aliases), inside `{ ... }` table blocks, or directly as a field/alias/union
+  type (`app: use app.schema.dcf`, `type Db = use db.schema.dcf`,
+  `use a.schema.dcf | use b.schema.dcf`). Duplicate keys, conflicting aliases,
+  missing files, and circular imports are hard errors. Added
+  `dcf.schema_with_loader` / `dcf.merge_schemas` (Dyn) and
+  `dcf_schema_parse_with_loader` / `dcf_schema_merge` (C99).
+- **Multiple `//@schema` directives & `--schema` merging:** Data files can list
+  multiple leading `//@schema <path>` headers (merged in order with hard errors
+  on key/alias conflicts or missing schema files); `dcf check`, `dcf-c check`,
+  `dcf json`, and `dcf-c json` accept repeated `--schema` flags; `dcf fmt`
+  preserves `use` declarations; `dcf lsp` supports cross-file `definition`,
+  diagnostics, hover, completion, and live reload across imported and merged
+  schemas.
+
 ## 0.4.1
 
 Hardening, editor/LSP ergonomics, stdin formatting, and prebuilt cross-platform

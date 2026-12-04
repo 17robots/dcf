@@ -42,9 +42,10 @@ inside them.
 
 A comment starts with `//` and runs to the end of the line. There are no block
 comments. In a schema, a comment that starts with `///` is a doc (section 4).
-In a data file, a leading `//@schema PATH` comment associates the file with a
-schema (resolved relative to the data file's directory) for tools such as
-`dcf check` and `dcf lsp`; parsers treat it as an ordinary comment.
+In a data file, one or more leading `//@schema PATH` comments associate the file
+with schemas (resolved relative to the data file's directory, and merged in
+order—erroring on conflicting keys) for tools such as `dcf check` and `dcf lsp`;
+parsers treat them as ordinary comments.
 
 ## 2. Values
 
@@ -278,6 +279,38 @@ env?: map { string max 256 }
 Each member of the schema is the rule for the key with the same name in the
 data's top-level table.
 
+### Schema imports (`use`)
+
+A schema can import another schema file by relative or absolute path (bare word
+or quoted string) using `use PATH`:
+
+```dcf
+use base.schema.dcf
+
+type Db = use shared/db.schema.dcf
+
+app: use shared/db.schema.dcf
+extra_db?: {
+  use shared/db.schema.dcf
+  label: string
+}
+storage: use local.schema.dcf | use s3.schema.dcf
+```
+
+- **At root (`use PATH`):** Splices the imported schema's root fields and
+  top-level `type` aliases into the importing schema.
+- **Inside `{ ... }` (`use PATH`):** Splices the imported schema's root fields
+  into that table alongside any additional fields defined in the block.
+- **As a type (`key: use PATH`, `[use PATH]`, `type Name = use PATH`, or in a
+  table union `use a.schema.dcf | use b.schema.dcf`):** Evaluates directly to
+  the imported schema's root table.
+- **Strict conflicts & cycles:** Duplicate keys, conflicting type aliases,
+  missing files, and circular imports are schema errors. Identical type aliases
+  originating from the same shared file (diamond imports) are deduplicated.
+- A field literally named `use` (`use: string`, `use?: bool`) still works
+  normally because `use` is only an import when followed by whitespace and a
+  path.
+
 ### Type aliases
 
 A top-level alias names a reusable type and optional `min`/`max` limits:
@@ -325,6 +358,7 @@ key[?]: TYPE [= DEFAULT] [min V] [max V] [format NAME]
 | `duration` | a duration literal (`5s`, `100ms`, ...), bounded by duration `min`/`max` |
 | `size` | a byte size literal (`64KiB`, `10MB`, ...), bounded by size `min`/`max` |
 | `Alias` | a previously declared top-level `type` alias |
+| `use PATH` | the root table of an imported schema file |
 | `{ members }` | a table whose keys are exactly these members' (`{}` has none) |
 | `[TYPE]` | a list whose every item is a TYPE (with optional `min`/`max` inside `[ ... ]`) |
 | `map { TYPE }` | a table with any keys, whose every member's value is a TYPE (with optional `min`/`max` inside `{ ... }`) |
@@ -446,6 +480,7 @@ These make a schema invalid:
 - `?`, `required`, or `= DEFAULT` inside `[ ... ]`, `map { ... }`, or on a
   `type` alias.
 - Unknown, duplicate, recursive, or built-in-shadowing type alias names.
+- Missing, circular, or key/alias-conflicting `use PATH` schema imports.
 
 ### Checking and overlays
 
@@ -478,15 +513,16 @@ word      = (letter | "_" | "/" | "." not before a digit) (letter | digit | [_\-
             -- not containing "//"; followed by ws, ",", "]", "}" or nl
 
 schema    = sep? (item (sep item)*)? sep?
-item      = alias | rule
+item      = use | alias | rule
+use       = "use" ws (word | quoted)
 alias     = doc* "type" ws ident ws "=" ws inner
 rule      = doc* segment "?"? ws ":" ws type (ws "=" ws value)? (ws mod)*
 doc       = "///" text nl
 mod       = "min" ws bound | "max" ws bound | "format" ws ident
-type      = name | ident | "{" table_schema "}" | union | "[" inner "]"
+type      = name | ident | use | "{" table_schema "}" | union | "[" inner "]"
           | "map" (ws "(" inner ")")? ws "{" inner "}" | choice
 union     = table_ref (ws "|" ws nl* table_ref)+
-table_ref = "{" table_schema "}" | ident     -- ident must alias a table
+table_ref = "{" table_schema "}" | use | ident  -- ident must alias a table
 inner     = type (ws mod)*
 name      = "string" | "bool" | "int" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16"
           | "u32" | "u64" | "isize" | "usize" | "float" | "f64" | "f32" | "duration" | "size"

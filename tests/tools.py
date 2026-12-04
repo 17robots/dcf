@@ -1440,6 +1440,67 @@ def test_codegen():
     print("PASS codegen (dcf gen dyn + dcf gen c compiled & executed under ASan/UBSan)")
 
 
+def test_refs_and_dot_imports():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "stack.schema.dcf").write_text(
+            "inputs: { env: string, storage: size, port: u16, enabled: bool }\n"
+            "db: { name: string, storage: size, port: u16, flag: bool, price: string }\n",
+            encoding="utf-8",
+        )
+        (root / "base.dcf").write_text(
+            "//@schema ./stack.schema.dcf\n"
+            "inputs {\n"
+            "  env = dev\n"
+            "  storage = 20GB\n"
+            "  port = 5432\n"
+            "  enabled = true\n"
+            "}\n"
+            "db {\n"
+            '  name = $"${inputs.env}-db-${inputs.port}"\n'
+            "  storage = $inputs.storage\n"
+            "  port = $inputs.port\n"
+            "  flag = $inputs.enabled\n"
+            '  price = $"$$100-${inputs.env}"\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        # Leading `./` unquoted `extend ./base.dcf` + late-bound override cascading into `$inputs.*` and `$"..."`!
+        (root / "prod.dcf").write_text(
+            "extend ./base.dcf\n"
+            "inputs {\n"
+            "  env = prod\n"
+            "  storage = 200GB\n"
+            "  enabled = false\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        # Verify both dcf (Dyn) and dcf-c (C99) agree identically on check, json, and resolve!
+        for binary in (DCF, DCF_C):
+            r_chk = run(binary, "check", str(root / "prod.dcf"))
+            assert r_chk.returncode == 0, f"{binary} check prod.dcf failed: {r_chk.stderr}"
+            r_js = run(binary, "json", str(root / "prod.dcf"))
+            assert r_js.returncode == 0, f"{binary} json prod.dcf failed: {r_js.stderr}"
+            data = json.loads(r_js.stdout)
+            assert data["db"]["name"] == "prod-db-5432", data
+            assert data["db"]["storage"] == 200_000_000_000, data
+            assert data["db"]["port"] == 5432, data
+            assert data["db"]["flag"] is False, data
+            assert data["db"]["price"] == "$100-prod", data
+
+        # Error cases: cycle, unresolved ref, non-scalar interp
+        (root / "cycle.dcf").write_text("a = $b\nb = $a\n", encoding="utf-8")
+        (root / "missing.dcf").write_text("a = $nope.key\n", encoding="utf-8")
+        (root / "nonscalar.dcf").write_text('t { x = 1 }\ns = $"bad ${t}"\n', encoding="utf-8")
+        for binary in (DCF, DCF_C):
+            assert run(binary, "json", str(root / "cycle.dcf")).returncode != 0
+            assert run(binary, "json", str(root / "missing.dcf")).returncode != 0
+            assert run(binary, "json", str(root / "nonscalar.dcf")).returncode != 0
+
+    print("PASS refs ($path, $\"...\", late-bound extend ./path, cycle/missing errors across dcf + dcf-c)")
+
+
 test_merge_and_resolve()
 test_fmt()
 test_init()
@@ -1451,3 +1512,4 @@ test_schema_imports_and_multi_schema()
 test_freeform_and_any()
 test_data_use_and_extend()
 test_codegen()
+test_refs_and_dot_imports()

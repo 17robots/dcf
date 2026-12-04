@@ -71,6 +71,8 @@ typedef struct dcf_value {
   int dotted;
   int from_use;
   int overridable;
+  int is_ref;
+  int is_interp;
   const char *use_path;
 } dcf_value;
 
@@ -864,6 +866,38 @@ static dcf_value *dcf_scalar(dcf_parser *p, unsigned char extra) {
     p->at++;
     return v;
   }
+  if (c == '$') {
+    if (dcf_peek_at(p, 1) == '"') {
+      dcf_value *v = dcf_node(p, DCF_STRING);
+      p->at++;
+      v->text = dcf_quoted(p, &v->length);
+      v->is_interp = 1;
+      return v;
+    }
+    dcf_value *v = dcf_node(p, DCF_STRING);
+    p->at++;
+    size_t start = p->at;
+    if (!dcf_key_start(dcf_peek(p))) dcf_fail(p, "expected a key path after \"$\"");
+    for (;;) {
+      while (dcf_key_byte(dcf_peek(p))) p->at++;
+      if (dcf_peek(p) == '.') {
+        p->at++;
+        if (!dcf_key_start(dcf_peek(p))) dcf_fail(p, "expected a key segment after \".\" in reference");
+        continue;
+      }
+      break;
+    }
+    unsigned char stop = dcf_peek(p);
+    if (!dcf_ended(p) && stop != ' ' && stop != '\t' && stop != '\n' && stop != '\r' &&
+        stop != ',' && stop != ']' && stop != '}' && stop != extra &&
+        !(stop == '/' && dcf_peek_at(p, 1) == '/')) {
+      dcf_fail(p, "unexpected character in reference path");
+    }
+    v->length = p->at - start;
+    v->text = dcf_copy_text(p, p->source + start, v->length);
+    v->is_ref = 1;
+    return v;
+  }
   if (c == '-' || dcf_digit(c)) return dcf_number(p);
   if (dcf_word_start(p)) {
     dcf_value *v = dcf_node(p, DCF_STRING);
@@ -1009,7 +1043,8 @@ static int dcf_at_data_kw_member(const dcf_parser *p, const char *kw, size_t kw_
   if (j >= p->length) return 0;
   unsigned char ch = (unsigned char)p->source[j];
   if (ch == '/' && j + 1 < p->length && p->source[j + 1] == '/') return 0;
-  return ch != '=' && ch != '{' && ch != '.' && ch != '\n' && ch != '\r' && ch != ',' && ch != '}';
+  if (ch == '.') return j + 1 >= p->length || !dcf_digit((unsigned char)p->source[j + 1]);
+  return ch != '=' && ch != '{' && ch != '\n' && ch != '\r' && ch != ',' && ch != '}';
 }
 
 static int dcf_at_data_use_member(const dcf_parser *p) { return dcf_at_data_kw_member(p, "use", 3); }
@@ -1294,6 +1329,186 @@ static void dcf_begin(dcf_parser *p) {
   if (p->length >= 3 && memcmp(p->source, "\xef\xbb\xbf", 3) == 0) p->at = p->line_start = 3;
 }
 
+typedef struct {
+  dcf_parser *p;
+  dcf_value *root;
+  dcf_value *stack[DCF_MAX_DEPTH];
+  size_t depth;
+} dcf_ref_resolver;
+
+static dcf_value *dcf_lookup_ref_path(dcf_value *root, const char *path, size_t len) {
+  dcf_value *cur = root;
+  size_t i = 0;
+  while (i < len) {
+    if (!cur || cur->kind != DCF_TABLE) return NULL;
+    size_t start = i;
+    while (i < len && path[i] != '.') i++;
+    size_t seg_len = i - start;
+    if (seg_len == 0) return NULL;
+    dcf_value *found = NULL;
+    for (dcf_value *m = cur->first; m; m = m->next) {
+      if (m->key_length == seg_len && memcmp(m->key, path + start, seg_len) == 0) {
+        found = m;
+        break;
+      }
+    }
+    if (!found) return NULL;
+    cur = found;
+    if (i < len && path[i] == '.') {
+      i++;
+      if (i == len) return NULL;
+    }
+  }
+  return cur;
+}
+
+static int dcf_valid_ref_path(const char *path, size_t len) {
+  if (len == 0) return 0;
+  size_t i = 0;
+  while (i < len) {
+    if (!dcf_key_start((unsigned char)path[i])) return 0;
+    i++;
+    while (i < len && dcf_key_byte((unsigned char)path[i])) i++;
+    if (i < len) {
+      if (path[i] != '.') return 0;
+      i++;
+      if (i == len) return 0;
+    }
+  }
+  return 1;
+}
+
+static void dcf_resolve_node_refs(dcf_ref_resolver *r, dcf_value *v) {
+  if (!v) return;
+  if (v->is_ref) {
+    for (size_t k = 0; k < r->depth; k++) {
+      if (r->stack[k] == v) {
+        dcf_fail_at(r->p, v->line, v->column, "reference \"$%.*s\" creates a cycle", (int)v->length, v->text);
+      }
+    }
+    if (r->depth >= DCF_MAX_DEPTH) dcf_fail_at(r->p, v->line, v->column, "references are nested too deeply");
+    dcf_value *target = dcf_lookup_ref_path(r->root, v->text, v->length);
+    if (!target) {
+      dcf_fail_at(r->p, v->line, v->column, "unresolved reference \"$%.*s\"", (int)v->length, v->text);
+    }
+    r->stack[r->depth++] = v;
+    dcf_resolve_node_refs(r, target);
+    r->depth--;
+    dcf_value *cloned = dcf_clone_in_parser(r->p, target);
+    const char *sk = v->key;
+    size_t skl = v->key_length;
+    dcf_value *sn = v->next;
+    unsigned kl = v->key_line, kc = v->key_column, vl = v->line, vc = v->column;
+    *v = *cloned;
+    v->key = sk;
+    v->key_length = skl;
+    v->next = sn;
+    v->key_line = kl;
+    v->key_column = kc;
+    v->line = vl;
+    v->column = vc;
+    v->is_ref = 0;
+    v->is_interp = 0;
+    return;
+  }
+
+  if (v->is_interp) {
+    for (size_t k = 0; k < r->depth; k++) {
+      if (r->stack[k] == v) {
+        dcf_fail_at(r->p, v->line, v->column, "interpolated string creates a reference cycle");
+      }
+    }
+    if (r->depth >= DCF_MAX_DEPTH) dcf_fail_at(r->p, v->line, v->column, "references are nested too deeply");
+    r->stack[r->depth++] = v;
+
+    /* Pass 1: resolve all referenced targets and compute exact output length. */
+    const char *src = v->text;
+    size_t slen = v->length;
+    size_t out_len = 0;
+    size_t i = 0;
+    while (i < slen) {
+      if (src[i] == '$' && i + 1 < slen && src[i + 1] == '$') {
+        out_len += 1;
+        i += 2;
+        continue;
+      }
+      if (src[i] == '$' && i + 1 < slen && src[i + 1] == '{') {
+        size_t j = i + 2;
+        while (j < slen && src[j] != '}') j++;
+        if (j >= slen) {
+          r->depth--;
+          dcf_fail_at(r->p, v->line, v->column, "unterminated \"${...}\" in interpolated string");
+        }
+        const char *path = src + i + 2;
+        size_t plen = j - (i + 2);
+        if (!dcf_valid_ref_path(path, plen)) {
+          r->depth--;
+          dcf_fail_at(r->p, v->line, v->column, "invalid reference path \"${%.*s}\" in interpolated string", (int)plen, path);
+        }
+        dcf_value *target = dcf_lookup_ref_path(r->root, path, plen);
+        if (!target) {
+          r->depth--;
+          dcf_fail_at(r->p, v->line, v->column, "unresolved reference \"$%.*s\"", (int)plen, path);
+        }
+        dcf_resolve_node_refs(r, target);
+        if (target->kind == DCF_TABLE || target->kind == DCF_LIST) {
+          r->depth--;
+          dcf_fail_at(r->p, v->line, v->column, "cannot interpolate non-scalar reference \"$%.*s\"", (int)plen, path);
+        }
+        if (target->kind == DCF_BOOL) {
+          out_len += target->boolean ? 4 : 5;
+        } else {
+          out_len += target->length;
+        }
+        i = j + 1;
+        continue;
+      }
+      out_len += 1;
+      i += 1;
+    }
+
+    /* Pass 2: write directly into arena buffer (zero heap leaks on longjmp). */
+    char *buf = (char *)dcf_need(r->p, out_len + 1);
+    size_t pos = 0;
+    i = 0;
+    while (i < slen) {
+      if (src[i] == '$' && i + 1 < slen && src[i + 1] == '$') {
+        buf[pos++] = '$';
+        i += 2;
+        continue;
+      }
+      if (src[i] == '$' && i + 1 < slen && src[i + 1] == '{') {
+        size_t j = i + 2;
+        while (j < slen && src[j] != '}') j++;
+        const char *path = src + i + 2;
+        size_t plen = j - (i + 2);
+        dcf_value *target = dcf_lookup_ref_path(r->root, path, plen);
+        const char *rep = target->text ? target->text : "";
+        size_t rlen = target->length;
+        if (target->kind == DCF_BOOL) {
+          rep = target->boolean ? "true" : "false";
+          rlen = target->boolean ? 4 : 5;
+        }
+        if (rlen > 0) memcpy(buf + pos, rep, rlen);
+        pos += rlen;
+        i = j + 1;
+        continue;
+      }
+      buf[pos++] = src[i++];
+    }
+    buf[pos] = 0;
+    r->depth--;
+    v->text = buf;
+    v->length = out_len;
+    v->is_interp = 0;
+    return;
+  }
+
+  if (v->kind == DCF_TABLE || v->kind == DCF_LIST) {
+    for (dcf_value *c = v->first; c; c = c->next) dcf_resolve_node_refs(r, c);
+  }
+}
+
 dcf_status dcf_parse_with_loader(const char *text, size_t length, const char *base_path,
                                  dcf_loader_fn loader, void *user,
                                  dcf_document **out, dcf_problem *problem) {
@@ -1321,6 +1536,11 @@ dcf_status dcf_parse_with_loader(const char *text, size_t length, const char *ba
   dcf_begin(&p);
   document->root = dcf_node(&p, DCF_TABLE);
   dcf_members(&p, document->root, 0);
+  dcf_ref_resolver rr;
+  memset(&rr, 0, sizeof(rr));
+  rr.p = &p;
+  rr.root = document->root;
+  dcf_resolve_node_refs(&rr, document->root);
   *out = document;
   return DCF_OK;
 }

@@ -1,5 +1,19 @@
 # Changes
 
+## 0.6.0-dev
+
+- **Native intra-document references (`$path` & `$"...${path}..."`):**
+  - Standalone `$a.b.c` references resolve late-bound (after `use` / `extend`
+    composition) to the referenced node's exact typed DCF value (`size`,
+    `duration`, integer, bool, string, list, or table), with static cycle and
+    unresolved-path checking across both Dyn and C99 readers.
+  - Explicit interpolated strings `$"prefix-${a.b}"` substitute scalar
+    references (with `$$` escaping a literal `$`), while ordinary `"..."`,
+    `` `...` ``, and `"""..."""` strings stay 100% literal and backwards-compatible.
+- **Leading-dot relative import paths:** Fixed `extend ./base.dcf`,
+  `use ./shared.dcf`, and `extend ../common.dcf` unquoted bare paths in both
+  the Dyn and C99 parsers and `//@schema` inheritance scanners.
+
 ## 0.5.2
 
 - **Explicit-only schema discovery (`dcf lsp` 1:1 with `dcf check`):** Removed

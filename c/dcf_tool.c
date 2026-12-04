@@ -1020,7 +1020,8 @@ static void collect_schema_headers_recursive_c(const char *file_path, const char
       while (r < tlen && (trimmed[r] == ' ' || trimmed[r] == '\t')) r++;
       if (r < tlen) {
         char ch = trimmed[r];
-        if (ch != '=' && ch != '{' && ch != '.' && ch != ':' && ch != '?' && ch != ',' && ch != '}' &&
+        if (ch != '=' && ch != '{' && ch != ':' && ch != '?' && ch != ',' && ch != '}' &&
+            !(ch == '.' && r + 1 < tlen && trimmed[r + 1] >= '0' && trimmed[r + 1] <= '9') &&
             !(ch == '/' && r + 1 < tlen && trimmed[r + 1] == '/')) {
           size_t ps = r, pe = r;
           if (ch == '"') {

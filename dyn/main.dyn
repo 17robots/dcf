@@ -224,7 +224,8 @@ fn parse_extend_line_path(trimmed: []const u8) []const u8 {
   for r < rest.len && (rest[r] == ' ' || rest[r] == '\t') { r += 1 }
   if r >= rest.len { return "" }
   ch := rest[r]
-  if ch == '=' || ch == '{' || ch == '.' || ch == ':' || ch == '?' || ch == ',' || ch == '}' { return "" }
+  if ch == '=' || ch == '{' || ch == ':' || ch == '?' || ch == ',' || ch == '}' { return "" }
+  if ch == '.' && r + 1 < rest.len && rest[r + 1] >= '0' && rest[r + 1] <= '9' { return "" }
   if ch == '/' && r + 1 < rest.len && rest[r + 1] == '/' { return "" }
   if ch == '"' {
     e := r + 1

@@ -285,6 +285,36 @@ routes = [
 - **Errors:** Missing files, circular imports, excessive nesting, or imports
   without a file loader are syntax errors.
 
+### Intra-document references (`$path` and `$"...${path}..."`)
+
+A data file can reference other keys in the merged root document without adding
+scripting:
+
+```dcf
+inputs {
+  env     = dev
+  storage = 20GB
+}
+
+db {
+  name    = $"${inputs.env}-db"
+  storage = $inputs.storage
+}
+```
+
+- **`$path` (typed value reference):** `$seg1.seg2` resolves late-bound (after
+  all `use` and `extend` merges complete) to a deep copy of the target node,
+  preserving its exact DCF kind (`size`, `duration`, integer, bool, string,
+  list, or table). Overriding `inputs.storage = 200GB` in a child file via
+  `extend` automatically updates every `$inputs.storage` reference.
+- **`$"...${path}..."` (interpolated string):** Explicitly opts into scalar
+  interpolation inside a quoted string (`$$` writes a literal `$`). Ordinary
+  `"..."`, raw `` `...` ``, and block `"""..."""` strings are never
+  interpolated.
+- **Errors:** Missing reference paths, reference cycles (`a = $b`, `b = $a`),
+  unterminated `${...}`, and interpolating non-scalar tables or lists are
+  syntax errors.
+
 ## 4. Schemas
 
 A schema is a list of top-level type aliases and members, one per line or

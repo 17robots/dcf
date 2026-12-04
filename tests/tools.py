@@ -282,7 +282,7 @@ def test_lsp():
             send_lsp(proc, {
                 "jsonrpc": "2.0",
                 "method": "textDocument/didOpen",
-                "params": {"textDocument": {"uri": data_uri, "text": "name = ok\nmode = staging\n"}},
+                "params": {"textDocument": {"uri": data_uri, "text": "//@schema app.schema.dcf\nname = ok\nmode = staging\n"}},
             })
             notif = recv_lsp(proc)
             assert notif["method"] == "textDocument/publishDiagnostics"
@@ -294,7 +294,7 @@ def test_lsp():
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "textDocument/hover",
-                "params": {"textDocument": {"uri": data_uri}, "position": {"line": 0, "character": 1}},
+                "params": {"textDocument": {"uri": data_uri}, "position": {"line": 1, "character": 1}},
             })
             hover = recv_lsp(proc)
             assert "App name." in hover["result"]["contents"]["value"]
@@ -304,7 +304,7 @@ def test_lsp():
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "textDocument/completion",
-                "params": {"textDocument": {"uri": data_uri}, "position": {"line": 1, "character": 7}},
+                "params": {"textDocument": {"uri": data_uri}, "position": {"line": 2, "character": 7}},
             })
             comp = recv_lsp(proc)
             labels = {item["label"] for item in comp["result"]}
@@ -334,7 +334,7 @@ def test_lsp():
                 "method": "textDocument/didChange",
                 "params": {
                     "textDocument": {"uri": data_uri},
-                    "contentChanges": [{"text": 'note = """\n  { not a table }\n"""\nmode = staging\n'}],
+                    "contentChanges": [{"text": '//@schema app.schema.dcf\nnote = """\n  { not a table }\n"""\nmode = staging\n'}],
                 },
             })
             m_notif = recv_lsp(proc)
@@ -346,7 +346,7 @@ def test_lsp():
                 "method": "textDocument/didChange",
                 "params": {
                     "textDocument": {"uri": data_uri},
-                    "contentChanges": [{"text": "name = https://example.com\n"}],
+                    "contentChanges": [{"text": "//@schema app.schema.dcf\nname = https://example.com\n"}],
                 },
             })
             u_notif = recv_lsp(proc)
@@ -378,14 +378,14 @@ def test_lsp():
             send_lsp(proc, {
                 "jsonrpc": "2.0",
                 "method": "textDocument/didChange",
-                "params": {"textDocument": {"uri": data_uri}, "contentChanges": [{"text": "name = ok\nmode = dev\n"}]},
+                "params": {"textDocument": {"uri": data_uri}, "contentChanges": [{"text": "//@schema app.schema.dcf\nname = ok\nmode = dev\n"}]},
             })
             _ = recv_lsp(proc)
             send_lsp(proc, {
                 "jsonrpc": "2.0",
                 "id": 11,
                 "method": "textDocument/definition",
-                "params": {"textDocument": {"uri": data_uri}, "position": {"line": 0, "character": 1}},
+                "params": {"textDocument": {"uri": data_uri}, "position": {"line": 1, "character": 1}},
             })
             data_defn = recv_lsp(proc)
             assert data_defn["result"]["uri"] == schema_uri, f"bad data->schema defn: {data_defn}"
@@ -395,7 +395,7 @@ def test_lsp():
                 "jsonrpc": "2.0",
                 "id": 12,
                 "method": "textDocument/hover",
-                "params": {"textDocument": {"uri": data_uri}, "position": {"line": 1, "character": 8}},
+                "params": {"textDocument": {"uri": data_uri}, "position": {"line": 2, "character": 8}},
             })
             val_hover = recv_lsp(proc)
             assert val_hover["result"] is None, f"value hover should be null: {val_hover}"
@@ -874,27 +874,55 @@ def test_freeform_and_any():
         assert js["properties"]["extra"] == {}, js["properties"]["extra"]
         assert js["properties"]["items"]["items"] == {}, js["properties"]["items"]
 
-        # 4. LSP: `//@schema off` suppresses sibling schema.dcf; `any` produces 0 diagnostics & appears in schema completions
+        # 4. LSP: files without //@schema stay freeform (no silent sibling auto-discovery),
+        #    while codeAction offers opt-in `Add //@schema schema.dcf`; `//@schema off` opts out of
+        #    inherited schemas and suppresses the codeAction; `any` produces 0 diagnostics.
         proc = subprocess.Popen([DCF, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             send_lsp(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
             _ = recv_lsp(proc)
             send_lsp(proc, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
 
-            # Without `//@schema off`, a file in the same dir picks up sibling `schema.dcf` and flags missing `required_key`
+            # Without `//@schema`, a plain file stays freeform (0 diagnostics) even when sibling `schema.dcf` exists!
             plain = d / "plain.dcf"
             plain.write_text("anything = 1\n", encoding="utf-8")
             send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
                             "params": {"textDocument": {"uri": plain.as_uri(), "languageId": "dcf", "version": 1, "text": "anything = 1\n"}}})
             pub_plain = recv_lsp(proc)
-            assert len(pub_plain["params"]["diagnostics"]) > 0, pub_plain
+            assert pub_plain["params"]["diagnostics"] == [], pub_plain
 
-            # With `//@schema off`, sibling `schema.dcf` is ignored -> 0 diagnostics!
+            # Opt-in codeAction offers `Add //@schema schema.dcf` when a sibling schema exists.
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 10, "method": "textDocument/codeAction",
+                            "params": {"textDocument": {"uri": plain.as_uri()},
+                                       "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+                                       "context": {"diagnostics": []}}})
+            ca_plain = recv_lsp(proc)
+            ca_titles = [a["title"] for a in ca_plain["result"]]
+            assert "Add //@schema schema.dcf" in ca_titles, ca_titles
+
+            # With `//@schema off`, 0 diagnostics and no attach codeAction.
             send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
                             "params": {"textDocument": {"uri": free_off.as_uri(), "languageId": "dcf", "version": 1,
                                                         "text": free_off.read_text(encoding="utf-8")}}})
             pub_off = recv_lsp(proc)
             assert pub_off["params"]["diagnostics"] == [], pub_off
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 11, "method": "textDocument/codeAction",
+                            "params": {"textDocument": {"uri": free_off.as_uri()},
+                                       "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+                                       "context": {"diagnostics": []}}})
+            ca_off = recv_lsp(proc)
+            assert ca_off["result"] == [], ca_off
+
+            # `//@schema off` opts out of an inherited schema from `extend base.dcf`.
+            sch_base = d / "sch_base.dcf"
+            sch_base.write_text("//@schema schema.dcf\nrequired_key = ok\n", encoding="utf-8")
+            opt_out_child = d / "opt_out_child.dcf"
+            opt_out_child.write_text("//@schema off\nextend sch_base.dcf\nunknown_extra = 42\n", encoding="utf-8")
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": opt_out_child.as_uri(), "languageId": "dcf", "version": 1,
+                                                        "text": opt_out_child.read_text(encoding="utf-8")}}})
+            pub_opt = recv_lsp(proc)
+            assert pub_opt["params"]["diagnostics"] == [], pub_opt
 
             # Clicking definition on `//@schema off` returns null (doesn't jump to nonexistent file)
             send_lsp(proc, {"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition",

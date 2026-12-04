@@ -1,5 +1,17 @@
 # Changes
 
+## 0.5.2
+
+- **Explicit-only schema discovery (`dcf lsp` 1:1 with `dcf check`):** Removed
+  implicit sibling `<name>.schema.dcf` / `schema.dcf` filename guessing from
+  `dcf lsp`. A `.dcf` file is validated against a schema iff it declares
+  `//@schema <path>` or `extend`s a file that does — plain `.dcf` files always
+  stay freeform even when a `.schema.dcf` sits in the same directory.
+- **One-click schema attachment code action:** When an unattached `.dcf` file
+  has a sibling `<name>.schema.dcf` or `schema.dcf` nearby (and isn't marked
+  `//@schema off`/`none`), `dcf lsp` offers an opt-in `Add //@schema ...` quick
+  fix instead of activating it silently.
+
 ## 0.5.1
 
 - **`dcf resolve` / `dcf-c resolve`:** New CLI subcommand to inspect the

@@ -38,7 +38,7 @@
 extern "C" {
 #endif
 
-#define DCF_VERSION "0.5.1"
+#define DCF_VERSION "0.5.2"
 
 typedef enum {
   DCF_MISSING, DCF_STRING, DCF_INTEGER, DCF_FLOAT, DCF_BOOL, DCF_DURATION, DCF_SIZE, DCF_LIST, DCF_TABLE

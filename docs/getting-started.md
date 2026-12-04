@@ -9,7 +9,7 @@ DCF (Dyn Configuration Format) is a small, human-friendly configuration format w
 Prebuilt native binaries for Linux (x86-64 & ARM64), macOS (ARM64), and Windows (x86-64) are published on [GitHub Releases](https://github.com/17robots/dcf/releases):
 
 ```sh
-mise use -g github:17robots/dcf@0.5.1
+mise use -g github:17robots/dcf@0.5.2
 dcf version
 ```
 
@@ -58,7 +58,7 @@ dcf fmt --write app.dcf
 dcf json app.dcf --pretty
 ```
 
-> **Tip:** If a freeform `.dcf` file lives in a directory that happens to have a `schema.dcf` (or `<name>.schema.dcf`), put `//@schema off` at the top of the file to opt out of sibling schema auto-discovery in `dcf lsp` and `dcf check`.
+> **Tip:** Files without a `//@schema` header always stay freeform in both `dcf check` and `dcf lsp` — even if a `.schema.dcf` file sits in the same directory. If you `extend` a schema-backed file and want to drop its schema, put `//@schema off` at the top.
 
 ## Adding a schema when you want validation
 

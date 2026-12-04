@@ -223,29 +223,27 @@ fn lsp_parse_data_doc(arena: *mem.Arena, server: *LspServer, uri: []const u8, te
 
 fn lsp_discover_schemas(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, out: []SchemaHeader) usize {
   file_path := normalize_path(arena, uri_to_path(arena, uri))
-  // 1. Leading //@schema <path> directives (or inherited via `extend <path>`, or //@schema off / none to opt out)
+  // Leading //@schema <path> directives (or inherited via `extend <path>`, or //@schema off / none to opt out).
   schema_disabled := false
   loader := lsp_make_schema_loader(server)
   hcount := extract_schema_headers_with_extend(arena, &loader, file_path, text, out, &schema_disabled)
   if hcount > 0 { return hcount }
-  if schema_disabled { return 0 }
-  // 2. Sibling <stem>.schema.dcf
-  if bytes.ends_with(file_path, ".dcf") && !bytes.ends_with(file_path, ".schema.dcf") {
-    stem := file_path[..file_path.len - 4]
-    cand := normalize_path(arena, strings.format(arena, "{}.schema.dcf", stem))
-    if fs.is_file(fs.metadata(cand) catch fs.Metadata{}) {
-      out[0] = SchemaHeader{ raw_path: cand, resolved_path: cand, line: 0 }
-      return 1
-    }
+  return 0
+}
+
+fn lsp_find_sibling_schema(arena: *mem.Arena, file_path: []const u8) []const u8 {
+  if !bytes.ends_with(file_path, ".dcf") || bytes.ends_with(file_path, ".schema.dcf") { return "" }
+  stem := file_path[..file_path.len - 4]
+  cand := normalize_path(arena, strings.format(arena, "{}.schema.dcf", stem))
+  if fs.is_file(fs.metadata(cand) catch fs.Metadata{}) {
+    return relative_schema_path(arena, file_path, cand)
   }
-  // 3. Sibling schema.dcf
   dir := cli_path_dirname(file_path)
   fallback := resolve_relative_path(arena, file_path, "schema.dcf")
   if dir.len > 0 && fs.is_file(fs.metadata(fallback) catch fs.Metadata{}) {
-    out[0] = SchemaHeader{ raw_path: fallback, resolved_path: fallback, line: 0 }
-    return 1
+    return "schema.dcf"
   }
-  return 0
+  return ""
 }
 
 fn lsp_load_schema_for_diags(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, diags: *json.Value) *const dcf.Schema {
@@ -1833,11 +1831,37 @@ fn lsp_handle_code_action(arena: *mem.Arena, server: *LspServer, params: *const 
   if doc == nil { return actions }
   ctx := json.object_get(params, "context")
   diags := json.object_get(ctx, "diagnostics")
-  if !json.is_array(diags) { return actions }
   rules: *const dcf.Schema = nil
   if !lsp_is_schema_uri(uri) {
     rules = lsp_load_schema_for(arena, server, uri, doc.text)
+    if rules == nil {
+      file_path := normalize_path(arena, uri_to_path(arena, uri))
+      local_headers: [4]SchemaHeader
+      schema_disabled := false
+      loader := lsp_make_schema_loader(server)
+      _ = extract_schema_headers_with_extend(arena, &loader, file_path, doc.text, local_headers[..], &schema_disabled)
+      if !schema_disabled {
+        sibling := lsp_find_sibling_schema(arena, file_path)
+        if sibling.len > 0 {
+          edit := json.push_object(arena)
+          json.add_member(edit, "range", lsp_make_range(arena, 0, 0, 0, 0))
+          json.add_member(edit, "newText", json.push_string(arena, strings.format(arena, "//@schema {}\n", sibling)))
+          file_edits := json.push_array(arena)
+          json.add(file_edits, edit)
+          changes := json.push_object(arena)
+          json.add_member(changes, uri, file_edits)
+          ws_edit := json.push_object(arena)
+          json.add_member(ws_edit, "changes", changes)
+          action := json.push_object(arena)
+          json.add_member(action, "title", json.push_string(arena, strings.format(arena, "Add //@schema {}", sibling)))
+          json.add_member(action, "kind", json.push_string(arena, "quickfix"))
+          json.add_member(action, "edit", ws_edit)
+          json.add(actions, action)
+        }
+      }
+    }
   }
+  if !json.is_array(diags) { return actions }
   for i in 0..json.count(diags) {
     d := json.at(diags, i)
     msg := json.get<[]const u8>(d, "message") catch ""

@@ -8,7 +8,7 @@ Declare `dcf` in your project's `dyn.dcf` manifest and run `dyn get`:
 
 ```dcf
 dependencies {
-  dcf { git = "https://github.com/17robots/dcf", rev = v0.5.1, dir = dyn/dcf }
+  dcf { git = "https://github.com/17robots/dcf", rev = v0.5.2, dir = dyn/dcf }
 }
 ```
 

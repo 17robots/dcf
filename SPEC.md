@@ -46,8 +46,8 @@ comments. In a schema, a comment that starts with `///` is a doc (section 4).
 In a data file, one or more leading `//@schema PATH` comments associate the file
 with schemas (resolved relative to the data file's directory, and merged in
 order—erroring on conflicting keys) for tools such as `dcf check` and `dcf lsp`;
-`//@schema off` (or `//@schema none`) explicitly opts a freeform file out of
-schema checking and sibling schema auto-discovery. Parsers treat all `//@schema`
+`//@schema off` (or `//@schema none`) explicitly opts a file out of
+schema checking (for example, when extending a schema-backed base file). Parsers treat all `//@schema`
 lines as ordinary comments.
 
 ## 2. Values

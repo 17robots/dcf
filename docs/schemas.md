@@ -48,7 +48,7 @@ log_level: LogLevel = info
 
 ## Built-in string formats
 
-DCF 0.4 includes **11 zero-dependency linear-time string format validators** (identical in both C99 and Dyn, and exported to JSON Schema `format`):
+DCF includes **11 zero-dependency linear-time string format validators** (identical in both C99 and Dyn, and exported to JSON Schema `format`):
 
 | Format | Accepts |
 | --- | --- |

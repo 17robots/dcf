@@ -1,4 +1,4 @@
-# DCF 0.4
+# DCF 0.5
 
 DCF is a configuration format. A file holds keys and values. A schema, written
 with the same values, says which keys a file must have, their types, their
@@ -24,11 +24,12 @@ routes = [
 
 Files use the extension `.dcf`. A schema conventionally uses `.schema.dcf`.
 
-Every DCF 0.1, 0.2, and 0.3 data file is a valid 0.4 file with the same meaning.
-0.4 builds on 0.3 schemas (required-by-default with `?` for optional, `map { TYPE }`,
-top-level `type` aliases, `duration`, and `size`) by adding tagged table unions,
-built-in string `format` validators, constrained map keys (`map (KEY) { TYPE }`),
-and `//@schema PATH` header directives for tooling; `dcf migrate-schema` converts
+Every DCF 0.1, 0.2, 0.3, and 0.4 data file is a valid 0.5 file with the same meaning.
+0.5 builds on 0.4 schemas (required-by-default with `?` for optional, `map (KEY) { TYPE }`,
+top-level `type` aliases, `duration`, `size`, tagged table unions, built-in string `format`
+validators, and `//@schema PATH` header directives) by adding unified `use` (strict) and
+`extend` (overlay/override) composition across data and schema files, `//@schema off`/`none`,
+and the freeform `any` schema type; `dcf migrate-schema` converts
 0.1 and 0.2 schemas to current syntax. [CHANGES.md](CHANGES.md) has the details.
 
 ## 1. Text
@@ -590,5 +591,5 @@ or IP address.
 
 ## 7. Versions
 
-This is DCF 0.4. Until 1.0, versions may change the format; each change is
+This is DCF 0.5. Until 1.0, versions may change the format; each change is
 recorded in [CHANGES.md](CHANGES.md) with how to update files.

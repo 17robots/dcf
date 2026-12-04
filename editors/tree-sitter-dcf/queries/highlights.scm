@@ -2,11 +2,15 @@
 (schema_directive) @keyword.directive
 (doc_comment) @comment.documentation
 (comment) @comment
+(block_comment) @comment
+
+; Imports and composition
+(use_statement "use" @keyword.import)
+(extend_statement "extend" @keyword.import)
+(schema_use "use" @keyword.import)
+(value_use "use" @keyword.import)
 
 ; Schema declarations and types
-(use_statement "use" @keyword.import)
-(schema_use "use" @keyword.import)
-
 (type_alias
   "type" @keyword.type
   name: (identifier) @type.definition)

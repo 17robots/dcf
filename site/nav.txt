@@ -9,5 +9,5 @@ SDKs & Editors
   docs/c-sdk.md  C99 SDK
   docs/editors.md  Editors & LSP
 Reference
-  SPEC.md  DCF 0.4 specification
+  SPEC.md  DCF 0.5 specification
   CHANGES.md  Changelog

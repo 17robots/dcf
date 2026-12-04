@@ -14,7 +14,7 @@ The `dcf` binary (and its C99 reference twin `dcf-c`) provides validation, scaff
 | `dcf fmt [FILE|-] [--check] [--write] [--schema]` | Format DCF data or schema files while preserving comments |
 | `dcf json-schema SCHEMA` | Export a `.schema.dcf` file as a JSON Schema Draft 2020-12 document |
 | `dcf lsp` | Run the stdio Language Server Protocol server |
-| `dcf migrate-schema SCHEMA` | Migrate a legacy DCF 0.2 schema to DCF 0.4 syntax |
+| `dcf migrate-schema SCHEMA` | Migrate a legacy DCF 0.2 schema to current DCF syntax |
 | `dcf version` / `dcf help` | Print version or command usage |
 
 ## `dcf check`

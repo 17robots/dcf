@@ -48,19 +48,19 @@ Strings with spaces, escapes or other punctuation are quoted
 table can also be written as a block, `database { path = data/chirp.sqlite3 }`
 (or `database = { ... }`, which `dcf fmt` normalizes to `database { ... }`).
 
-The format and schema rules are in [SPEC.md](SPEC.md). Version 0.4 adds
-`dcf init` schema-driven config generation (for per-environment files like
-`dev.dcf`, `usertest.dcf`, and `prod.dcf`), tagged table unions, built-in
-string `format` validators, constrained map keys (`map (string ...) { ... }`),
-multi-error schema checking (`dcf_check_all` / `dcf.check_all`), `--safe-numbers`
-JSON export, lossless comment-preserving `dcf fmt`, and `dcf.decode` support
-for `dcf.Duration`, `dcf.Size`, optional pointers, and `[]dcf.MapEntry<T>`.
+The format and schema rules are in [SPEC.md](SPEC.md). Version 0.5 builds on
+0.4 (`dcf init`, tagged table unions, 11 string `format` validators, constrained
+map keys, multi-error checking, lossless `dcf fmt`) with unified `use` (strict)
+and `extend` (overlay/override) imports across data and schema files, `any`
+freeform subtrees, bidirectional Dyn SDK helpers (`dcf.parse<T>`, `dcf.encode<T>`,
+`dcf.schema_of<T>`), `dcf gen dyn`/`dcf gen c` codegen, and live LSP hover
+previews.
 
 ## What is here
 
 | Path | What |
 | --- | --- |
-| [SPEC.md](SPEC.md) | DCF 0.4: the format and schemas |
+| [SPEC.md](SPEC.md) | DCF 0.5: the format and schemas |
 | [dyn/dcf](dyn/dcf) | Dyn SDK: `dcf.parse<T>`, `dcf.encode<T>`, `dcf.schema_of<T>`, schemas, overlays, checking |
 | [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool (`check`, `schema`, `init`, `gen`, `json`, `fmt`, `json-schema`, `lsp`, `migrate-schema`) |
 | [c/dcf.h](c/dcf.h) | C SDK: one header, C99 (parse, check, resolve, merge, `dcf_write`) |

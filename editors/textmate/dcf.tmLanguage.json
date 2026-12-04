@@ -104,7 +104,7 @@
     "schema_keywords": {
       "patterns": [
         {
-          "match": "\\b(use)(?=\\s+(?!(?:[:?=]|\\|))(?:\"|`|[A-Za-z_/.]))",
+          "match": "\\b(use|extend)(?=\\s+(?!(?:[:?=]|\\|))(?:\"|`|[A-Za-z_/.]))",
           "captures": {
             "1": { "name": "keyword.control.import.dcf" }
           }
@@ -124,7 +124,7 @@
     },
     "schema_types": {
       "name": "support.type.primitive.dcf",
-      "match": "\\b(string|bool|int|i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|float|f32|f64|duration|size)\\b"
+      "match": "\\b(string|bool|int|i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|float|f32|f64|duration|size|any)\\b"
     },
     "keys": {
       "patterns": [
@@ -152,7 +152,7 @@
     "bare_words": {
       "patterns": [
         {
-          "match": "(=)\\s*(?!(?:true|false|map)\\b)([A-Za-z_][A-Za-z0-9_]*(?:[\\-.:@+]|/(?!/))(?:[A-Za-z0-9_\\-.:@+]|/(?!/))*|[A-Za-z_][A-Za-z0-9_]*)",
+          "match": "(=)\\s*(?!(?:true|false|map|use|extend)\\b)([A-Za-z_][A-Za-z0-9_]*(?:[\\-.:@+]|/(?!/))(?:[A-Za-z0-9_\\-.:@+]|/(?!/))*|[A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "keyword.operator.dcf" },
             "2": { "name": "string.unquoted.dcf" }

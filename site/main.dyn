@@ -38,12 +38,12 @@ fn load_version(keep: *mem.Arena, scratch: *mem.Arena, root: []const u8) []const
   mark := mem.arena_mark(scratch)
   defer mem.arena_rewind(scratch, mark)
   text := fs.read_all(scratch, path.join(scratch, root, "dyn/main.dyn"), MaxPageBytes) catch {
-    return "0.5.0"
+    return "0.5.1"
   }
   needle := "const Version: []const u8 = \""
-  at := bytes.find(text, needle) catch { return "0.5.0" }
+  at := bytes.find(text, needle) catch { return "0.5.1" }
   rest := text[at + needle.len..]
-  close := bytes.find_byte(rest, '"') catch { return "0.5.0" }
+  close := bytes.find_byte(rest, '"') catch { return "0.5.1" }
   return strings.clone(keep, rest[..close])
 }
 

@@ -62,7 +62,7 @@ previews.
 | --- | --- |
 | [SPEC.md](SPEC.md) | DCF 0.5: the format and schemas |
 | [dyn/dcf](dyn/dcf) | Dyn SDK: `dcf.parse<T>`, `dcf.encode<T>`, `dcf.schema_of<T>`, schemas, overlays, checking |
-| [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool (`check`, `schema`, `init`, `gen`, `json`, `fmt`, `json-schema`, `lsp`, `migrate-schema`) |
+| [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool (`check`, `resolve`, `schema`, `init`, `gen`, `json`, `fmt`, `json-schema`, `lsp`, `migrate-schema`) |
 | [c/dcf.h](c/dcf.h) | C SDK: one header, C99 (parse, check, resolve, merge, `dcf_write`) |
 | [editors](editors) | TextMate & Tree-sitter grammars and LSP editor setup |
 | [examples](examples) | a configuration file and its schema |
@@ -76,7 +76,7 @@ are published on [GitHub Releases](https://github.com/17robots/dcf/releases),
 or install via [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g github:17robots/dcf@0.5.0
+mise use -g github:17robots/dcf@0.5.1
 ```
 
 Or build from source with Dyn (`0.1.0-preview.67+`) and a C99 compiler:
@@ -89,6 +89,7 @@ just build   # builds build/dcf and build/dcf-c
 
 ```sh
 dcf check FILE [OVERLAY...] [--schema SCHEMA] [--no-schema]
+dcf resolve FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--defaults] [--schema-file]
 dcf schema SCHEMA
 dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH]
 dcf gen <dyn|c> SCHEMA [-o FILE] [--root NAME] [--prefix NAME] [--dcf-import PATH]

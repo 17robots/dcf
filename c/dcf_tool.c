@@ -1118,7 +1118,8 @@ int main(int argc, char **argv) {
   }
   int is_json = strcmp(command, "json") == 0;
   int is_check = strcmp(command, "check") == 0;
-  if (!is_json && !is_check) return usage();
+  int is_resolve_cmd = strcmp(command, "resolve") == 0;
+  if (!is_json && !is_check && !is_resolve_cmd) return usage();
   int is_typed = 0, do_resolve = 0, safe_numbers = 0, no_schema = 0;
   const char *schema_paths[32];
   size_t schema_count = 0;
@@ -1132,6 +1133,8 @@ int main(int argc, char **argv) {
       schema_paths[schema_count++] = argv[++i];
     } else if (!is_json && strcmp(argv[i], "--no-schema") == 0) {
       no_schema = 1;
+    } else if (is_resolve_cmd && strcmp(argv[i], "--defaults") == 0) {
+      do_resolve = 1;
     } else if (is_json && strcmp(argv[i], "--typed") == 0) {
       is_typed = 1;
     } else if (is_json && strcmp(argv[i], "--resolve") == 0) {
@@ -1188,14 +1191,14 @@ int main(int argc, char **argv) {
       dcf_free(layer);
     }
   }
-  if (schema_count == 0 && !no_schema && !is_json && first_text) {
+  if (schema_count == 0 && !no_schema && (is_check || (is_resolve_cmd && do_resolve)) && first_text) {
     char *norm0 = strcmp(files[0], "-") == 0 ? NULL : normalize_path_c(files[0]);
     owned_schema_count = extract_schema_headers_with_extend_c(norm0 ? norm0 : "", first_text, first_length, owned_schema_paths, 32);
     free(norm0);
     for (size_t si = 0; si < owned_schema_count; si++) schema_paths[schema_count++] = owned_schema_paths[si];
   }
   free(first_text);
-  if (do_resolve && schema_count == 0) {
+  if (do_resolve && is_json && schema_count == 0) {
     for (size_t si = 0; si < owned_schema_count; si++) free(owned_schema_paths[si]);
     dcf_free(document);
     return usage();
@@ -1266,6 +1269,16 @@ int main(int argc, char **argv) {
   if (is_json) {
     write_json(dcf_root(document), is_typed, safe_numbers);
     putchar('\n');
+  } else if (is_resolve_cmd) {
+    char *out_text = NULL;
+    size_t out_len = 0;
+    if (dcf_write(dcf_root(document), &out_text, &out_len) != DCF_OK) {
+      dcf_free(document);
+      fputs("dcf-c: out of memory\n", stderr);
+      return 1;
+    }
+    if (out_len > 0) fwrite(out_text, 1, out_len, stdout);
+    free(out_text);
   }
   dcf_free(document);
   return 0;

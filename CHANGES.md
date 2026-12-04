@@ -1,5 +1,26 @@
 # Changes
 
+## 0.5.1
+
+- **`dcf resolve` / `dcf-c resolve`:** New CLI subcommand to inspect the
+  flattened canonical DCF result of all `use` and `extend` imports (plus
+  overlays, optional `--defaults` materialization, and `.schema.dcf` schema
+  flattening).
+- **LSP inherited-attribute completion:** `dcf lsp` now completes inherited keys
+  from `extend` / `use` bases (both top-level and dotted sub-keys, even in
+  freeform / `//@schema off` files) with each attribute's current inherited
+  value shown in completion details.
+- **LSP resolved-composite hover:** Hovering on `extend`, `use`, `//@schema`
+  (including `//@schema off`/`none`), or table headers now shows a live
+  **Resolved composite** preview (or **Resolved schema** in `.schema.dcf`
+  files).
+- **Inherited `//@schema off`/`none` across `extend`:** Files extending a base
+  with `//@schema off` / `//@schema none` now inherit that opt-out instead of
+  falling through to an unrelated sibling `<name>.schema.dcf`, while explicit
+  `//@schema` headers on the child still override it.
+- **DCF 0.5 docs & grammars:** Updated spec/site references to DCF 0.5 and
+  synced TextMate & Tree-sitter grammars (`use`, `extend`, `any`).
+
 ## 0.5.0
 
 Unified `use` / `extend` composition, bidirectional Dyn SDK (`parse<T>`,

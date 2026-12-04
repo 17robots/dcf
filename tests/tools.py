@@ -1170,18 +1170,71 @@ def test_data_use_and_extend():
             # Inheriting `//@schema none` via `extend` suppresses sibling `<stem>.schema.dcf`,
             # while an explicit `//@schema` on the child overrides it.
             free_base = d / "free_base.dcf"
-            free_base.write_text("//@schema none\nthing = value\n", encoding="utf-8")
+            free_base.write_text(
+                "//@schema none\n"
+                "thing = value\n"
+                "other = \"something else\"\n"
+                "nested {\n"
+                "  host = db.internal\n"
+                "  port = 5432\n"
+                "}\n",
+                encoding="utf-8",
+            )
             (d / "free_child.schema.dcf").write_text("resources: [string] = []\n", encoding="utf-8")
             free_child = d / "free_child.dcf"
             free_child.write_text("extend free_base.dcf\nthing = val\n", encoding="utf-8")
+
+            # CLI `dcf resolve` (and `dcf-c resolve`) prints flattened canonical DCF for data + schemas
+            for tool in (DCF, DCF_C):
+                rr = run(tool, "resolve", str(free_child))
+                assert rr.returncode == 0, (tool, rr.stderr)
+                assert "thing = val" in rr.stdout and 'other = "something else"' in rr.stdout and "host = db.internal" in rr.stdout, rr.stdout
+            rr_def = run(DCF, "resolve", str(prod), "--defaults")
+            assert rr_def.returncode == 0 and "name = chirp" in rr_def.stdout and "port = 443" in rr_def.stdout, rr_def.stdout
+            rr_sch = run(DCF, "resolve", str(d / "derived.schema.dcf"))
+            assert rr_sch.returncode == 0 and "port: u16 = 5433" in rr_sch.stdout and "tag: string" in rr_sch.stdout, rr_sch.stdout
+
             send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
                             "params": {"textDocument": {"uri": free_child.as_uri(), "languageId": "dcf", "version": 1,
                                                         "text": free_child.read_text(encoding="utf-8")}}})
             pub_fc = recv_lsp(proc)
             assert pub_fc["params"]["diagnostics"] == [], pub_fc
-            # Explicit //@schema on the child overrides the inherited //@schema none.
+
+            # Hover on `extend free_base.dcf` shows imported DCF + Resolved composite of free_child.dcf!
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 10, "method": "textDocument/hover",
+                            "params": {"textDocument": {"uri": free_child.as_uri()}, "position": {"line": 0, "character": 8}}})
+            hov_fc = recv_lsp(proc)
+            hov_fc_val = hov_fc["result"]["contents"]["value"]
+            assert "**DCF**" in hov_fc_val and "**Resolved composite**" in hov_fc_val and "thing = val" in hov_fc_val and 'other = "something else"' in hov_fc_val, hov_fc_val
+
+            # Completion on freeform file with `extend` suggests inherited keys (top-level and dotted)!
             send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didChange",
                             "params": {"textDocument": {"uri": free_child.as_uri(), "version": 2},
+                                       "contentChanges": [{"text": "extend free_base.dcf\nthing = val\n"}]}})
+            _ = recv_lsp(proc)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 11, "method": "textDocument/completion",
+                            "params": {"textDocument": {"uri": free_child.as_uri()}, "position": {"line": 2, "character": 0}}})
+            comp_fc = recv_lsp(proc)
+            comp_map = {it["label"]: it.get("detail", "") for it in comp_fc["result"]}
+            assert "other" in comp_map and "inherited" in comp_map["other"] and "nested" in comp_map, comp_map
+
+            # Dotted completion `nested.` on freeform file suggests inherited nested fields (`host`, `port`)!
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didChange",
+                            "params": {"textDocument": {"uri": free_child.as_uri(), "version": 3},
+                                       "contentChanges": [{"text": "extend free_base.dcf\nthing = val\nnested."}]}})
+            _ = recv_lsp(proc)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 12, "method": "textDocument/completion",
+                            "params": {"textDocument": {"uri": free_child.as_uri()}, "position": {"line": 2, "character": 7}}})
+            comp_dot = recv_lsp(proc)
+            dot_labels = {it["label"] for it in comp_dot["result"]}
+            assert "host" in dot_labels and "port" in dot_labels, dot_labels
+
+            # Hover on `extend shared/some.schema.dcf` in derived.schema.dcf also includes **Resolved schema**!
+            assert "**Resolved schema**" in hov_ds["result"]["contents"]["value"], hov_ds
+
+            # Explicit //@schema on the child overrides the inherited //@schema none.
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didChange",
+                            "params": {"textDocument": {"uri": free_child.as_uri(), "version": 4},
                                        "contentChanges": [{"text": "//@schema free_child.schema.dcf\nextend free_base.dcf\nthing = val\n"}]}})
             pub_fc2 = recv_lsp(proc)
             assert any("no rule for key" in diag["message"] for diag in pub_fc2["params"]["diagnostics"]), pub_fc2

@@ -933,6 +933,277 @@ fn lsp_load_single_schema_preview(arena: *mem.Arena, server: *LspServer, label: 
   return lsp_schema_preview(arena, label, rules)
 }
 
+fn lsp_blank_line(arena: *mem.Arena, text: []const u8, target_line0: usize) []const u8 {
+  out: builder.Builder
+  cur_line: usize = 0
+  at: usize = 0
+  for at < text.len {
+    start := at
+    for at < text.len && text[at] != '\n' { at += 1 }
+    if cur_line == target_line0 {
+      for _ in start..at { builder.append(arena, &out, " ") }
+    } else {
+      builder.append(arena, &out, text[start..at])
+    }
+    if at < text.len && text[at] == '\n' {
+      builder.append(arena, &out, "\n")
+      at += 1
+    }
+    cur_line += 1
+  }
+  return builder.bytes(&out)
+}
+
+fn lsp_parse_data_tolerant(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, line0: usize) *const dcf.Value {
+  prob: dcf.Problem
+  root := lsp_parse_data_doc(arena, server, uri, text, &prob) catch nil
+  if root != nil { return root }
+  blanked := lsp_blank_line(arena, text, line0)
+  prob2: dcf.Problem
+  return lsp_parse_data_doc(arena, server, uri, blanked, &prob2) catch nil
+}
+
+fn lsp_walk_dotted_value(scope: *const dcf.Value, dotted: []const u8) *const dcf.Value {
+  cur := scope
+  parts := bytes.splitter(dotted, ".")
+  for {
+    seg := bytes.next_split(&parts)
+    if parts.ended { break }
+    if cur == nil || cur.kind != dcf.Kind.Table { return nil }
+    cur = dcf.get(cur, lsp_trim_ws(seg))
+  }
+  return cur
+}
+
+fn lsp_enclosing_value(text: []const u8, target_line: usize, target_col: usize, root: *const dcf.Value) *const dcf.Value {
+  if root == nil { return nil }
+  stack: [64]*const dcf.Value
+  top: usize = 0
+  stack[0] = root
+  cur_line: usize = 0
+  cur_col: usize = 0
+  at: usize = 0
+  for at < text.len {
+    if cur_line > target_line || (cur_line == target_line && cur_col >= target_col) { break }
+    c := text[at]
+    if c == '\n' {
+      cur_line += 1
+      cur_col = 0
+      at += 1
+      continue
+    }
+    if c == '/' && at + 1 < text.len && text[at + 1] == '/' {
+      for at < text.len && text[at] != '\n' {
+        at += 1
+        cur_col += 1
+      }
+      continue
+    }
+    if c == '`' {
+      at += 1
+      cur_col += 1
+      for at < text.len && text[at] != '`' && text[at] != '\n' {
+        at += 1
+        cur_col += 1
+      }
+      if at < text.len && text[at] == '`' {
+        at += 1
+        cur_col += 1
+      }
+      continue
+    }
+    if c == '"' {
+      if at + 2 < text.len && text[at + 1] == '"' && text[at + 2] == '"' {
+        at += 3
+        cur_col += 3
+        for at < text.len {
+          if text[at] == '\n' {
+            cur_line += 1
+            cur_col = 0
+            at += 1
+            continue
+          }
+          if text[at] == '\\' && at + 1 < text.len {
+            at += 2
+            cur_col += 2
+            continue
+          }
+          if text[at] == '"' && at + 2 < text.len && text[at + 1] == '"' && text[at + 2] == '"' {
+            at += 3
+            cur_col += 3
+            break
+          }
+          at += 1
+          cur_col += 1
+        }
+        continue
+      }
+      at += 1
+      cur_col += 1
+      for at < text.len && text[at] != '"' && text[at] != '\n' {
+        if text[at] == '\\' && at + 1 < text.len {
+          at += 2
+          cur_col += 2
+          continue
+        }
+        at += 1
+        cur_col += 1
+      }
+      if at < text.len && text[at] == '"' {
+        at += 1
+        cur_col += 1
+      }
+      continue
+    }
+    if c == '{' {
+      kname := lsp_key_before_open(text, at)
+      next_val: *const dcf.Value = nil
+      parent := stack[top]
+      if parent != nil && parent.kind == dcf.Kind.Table && kname.len > 0 {
+        next_val = lsp_walk_dotted_value(parent, kname)
+      }
+      if top + 1 < 64 {
+        top += 1
+        stack[top] = next_val
+      }
+      at += 1
+      cur_col += 1
+      continue
+    }
+    if c == '[' {
+      if top + 1 < 64 {
+        top += 1
+        stack[top] = nil
+      }
+      at += 1
+      cur_col += 1
+      continue
+    }
+    if c == '}' || c == ']' {
+      if top > 0 { top -= 1 }
+      at += 1
+      cur_col += 1
+      continue
+    }
+    at += 1
+    cur_col += 1
+  }
+  return stack[top]
+}
+
+fn lsp_value_brief(arena: *mem.Arena, v: *const dcf.Value) []const u8 {
+  if v == nil { return "" }
+  if v.kind == dcf.Kind.Table {
+    n: usize = 0
+    m := v.first
+    for m != nil {
+      n += 1
+      m = m.next
+    }
+    if n == 0 { return "{}" }
+    if n == 1 { return "{ ... } (1 key)" }
+    return strings.format(arena, "{{ ... }} ({} keys)", n)
+  }
+  if v.kind == dcf.Kind.List {
+    n: usize = 0
+    m := v.first
+    for m != nil {
+      n += 1
+      m = m.next
+    }
+    if n == 0 { return "[]" }
+    if n == 1 { return "[...] (1 item)" }
+    return strings.format(arena, "[...] ({} items)", n)
+  }
+  if v.kind == dcf.Kind.Bool {
+    if v.boolean { return "true" }
+    return "false"
+  }
+  if v.kind == dcf.Kind.String {
+    if bareable(v.text) { return v.text }
+    return quote(arena, v.text)
+  }
+  return v.text
+}
+
+fn lsp_cap_lines(arena: *mem.Arena, text: []const u8, max_lines: usize) []const u8 {
+  trimmed := bytes.trim_right(text)
+  if trimmed.len == 0 { return "" }
+  out: builder.Builder
+  lines := bytes.splitter(trimmed, "\n")
+  count: usize = 0
+  truncated := false
+  for {
+    ln := bytes.next_split(&lines)
+    if lines.ended { break }
+    if count >= max_lines {
+      truncated = true
+      break
+    }
+    if count > 0 { builder.append(arena, &out, "\n") }
+    builder.append(arena, &out, ln)
+    count += 1
+  }
+  if truncated {
+    builder.append(arena, &out, "\n// ... (truncated)")
+  }
+  return builder.bytes(&out)
+}
+
+fn lsp_composite_preview(arena: *mem.Arena, heading: []const u8, val: *const dcf.Value) []const u8 {
+  if val == nil || val.kind != dcf.Kind.Table || val.first == nil { return "" }
+  formatted := lsp_cap_lines(arena, dcf.format_value(arena, val), 32)
+  if formatted.len == 0 { return "" }
+  return strings.format(arena, "**{}**\n```dcf\n{}\n```", heading, formatted)
+}
+
+fn lsp_data_value_at(doc_text: []const u8, line0: usize, col0: usize, root: *const dcf.Value) *const dcf.Value {
+  if root == nil { return nil }
+  line := lsp_line_at(doc_text, line0)
+  seg_start: usize = 0
+  scan_end := col0
+  if scan_end > line.len { scan_end = line.len }
+  for i in 0..scan_end {
+    if line[i] == '{' || line[i] == ',' || line[i] == '[' { seg_start = i + 1 }
+  }
+  for i in seg_start..scan_end {
+    if line[i] == '=' { return nil }
+  }
+  word := lsp_word_at(line, col0)
+  if word.len == 0 { return nil }
+  scope := lsp_enclosing_value(doc_text, line0, seg_start, root)
+  if scope == nil || scope.kind != dcf.Kind.Table { return nil }
+  lhs_end := seg_start
+  for lhs_end < line.len && line[lhs_end] != '=' && line[lhs_end] != '{' && line[lhs_end] != ',' && line[lhs_end] != '}' {
+    lhs_end += 1
+  }
+  lhs := lsp_trim_ws(line[seg_start..lhs_end])
+  if lhs.len == 0 { return nil }
+  parts := bytes.splitter(lhs, ".")
+  cur := scope
+  for {
+    seg := bytes.next_split(&parts)
+    if parts.ended { break }
+    s := lsp_trim_ws(seg)
+    if cur == nil || cur.kind != dcf.Kind.Table { return nil }
+    cur = dcf.get(cur, s)
+    if bytes.equal(s, word) { return cur }
+  }
+  return nil
+}
+
+fn lsp_resolved_data_for_hover(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, line0: usize) *const dcf.Value {
+  root := lsp_parse_data_tolerant(arena, server, uri, text, line0)
+  if root == nil { return nil }
+  rules := lsp_load_schema_for(arena, server, uri, text)
+  if rules != nil {
+    rprob: dcf.Problem
+    resolved := dcf.resolve(arena, root, rules, &rprob) catch nil
+    if resolved != nil { return resolved }
+  }
+  return root
+}
+
 fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   td := json.object_get(params, "textDocument")
   pos := json.object_get(params, "position")
@@ -947,7 +1218,8 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
     prob: dcf.Problem
     rules := lsp_parse_schema_doc(arena, server, uri, doc.text, &prob) catch nil
     if rules != nil {
-      // Hovering on a `use <path>` or `extend <path>` line previews the referenced schema.
+      // Hovering on a `use <path>` or `extend <path>` line previews the referenced schema
+      // plus the resolved composite schema of the current file.
       use_target := lsp_find_use_path_on_line(&rules.root, line0 + 1)
       if use_target.len == 0 {
         a_cur := rules.aliases
@@ -961,6 +1233,14 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
       }
       if use_target.len > 0 {
         md = lsp_load_single_schema_preview(arena, server, use_target, use_target)
+        comp_sch := lsp_cap_lines(arena, format_resolved_schema(arena, rules), 32)
+        if comp_sch.len > 0 {
+          if md.len > 0 {
+            md = strings.format(arena, "{}\n\n**Resolved schema**\n```dcf\n{}\n```", md, comp_sch)
+          } else {
+            md = strings.format(arena, "**Resolved schema**\n```dcf\n{}\n```", comp_sch)
+          }
+        }
       }
       word := lsp_word_at(line, col0)
       if md.len == 0 && word.len > 0 {
@@ -989,15 +1269,28 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
       }
     }
   } else {
-    // 1. Hovering on a `//@schema <path>` line gives a glimpse of that schema.
+    resolved_root := lsp_resolved_data_for_hover(arena, server, uri, doc.text, line0)
+    // 1. Hovering on a `//@schema ...` line gives a glimpse of that schema + resolved composite.
     trimmed := lsp_trim_ws(line)
     rel := parse_schema_directive_path(trimmed)
     if rel.len > 0 {
       file_path := normalize_path(arena, uri_to_path(arena, uri))
       target_path := resolve_relative_path(arena, file_path, rel)
       md = lsp_load_single_schema_preview(arena, server, rel, target_path)
+      comp := lsp_composite_preview(arena, "Resolved composite", resolved_root)
+      if comp.len > 0 {
+        if md.len > 0 { md = strings.format(arena, "{}\n\n{}", md, comp) } else { md = comp }
+      }
+    } else if bytes.starts_with(trimmed, "//@schema") {
+      comp := lsp_composite_preview(arena, "Resolved composite", resolved_root)
+      if comp.len > 0 {
+        md = strings.format(arena, "**Schema disabled** (freeform)\n\n{}", comp)
+      } else {
+        md = "**Schema disabled** (freeform)"
+      }
     }
-    // 2. Hovering on a `use <path>` or `extend <path>` line previews the data file + its schema.
+    // 2. Hovering on a `use <path>` or `extend <path>` line previews the data file + its schema
+    //    AND the resolved composite of the enclosing table/file.
     if md.len == 0 {
       data_prob: dcf.Problem
       data_root := lsp_parse_data_doc(arena, server, uri, doc.text, &data_prob) catch nil
@@ -1005,10 +1298,16 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
         use_target := lsp_find_data_use_path_on_line(data_root, line0 + 1)
         if use_target.len > 0 {
           md = lsp_data_preview(arena, server, use_target, use_target)
+          scope_val := lsp_enclosing_value(doc.text, line0, 0, resolved_root)
+          if scope_val == nil { scope_val = resolved_root }
+          comp := lsp_composite_preview(arena, "Resolved composite", scope_val)
+          if comp.len > 0 {
+            if md.len > 0 { md = strings.format(arena, "{}\n\n{}", md, comp) } else { md = comp }
+          }
         }
       }
     }
-    // 3. Hovering on a data key shows its schema rule, default, limits, and doc.
+    // 3. Hovering on a data key shows its schema rule (if any) + resolved composite for tables / values.
     if md.len == 0 {
       word := lsp_word_at(line, col0)
       if word.len > 0 {
@@ -1018,6 +1317,18 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
           if field != nil {
             sig := strings.format(arena, "```dcf\n{}\n```", lsp_rule_summary(arena, field))
             if field.doc.len > 0 { md = strings.format(arena, "{}\n\n{}", sig, field.doc) } else { md = sig }
+          }
+        }
+        val_at := lsp_data_value_at(doc.text, line0, col0, resolved_root)
+        if val_at != nil {
+          if val_at.kind == dcf.Kind.Table {
+            heading := strings.format(arena, "Resolved table `{}`", val_at.key)
+            comp := lsp_composite_preview(arena, heading, val_at)
+            if comp.len > 0 {
+              if md.len > 0 { md = strings.format(arena, "{}\n\n{}", md, comp) } else { md = comp }
+            }
+          } else if md.len == 0 {
+            md = strings.format(arena, "**Resolved value**\n```dcf\n{} = {}\n```", val_at.key, lsp_value_brief(arena, val_at))
           }
         }
       }
@@ -1095,6 +1406,30 @@ fn lsp_complete_fields_of(arena: *mem.Arena, items: *json.Value, scope: *const d
   }
 }
 
+fn lsp_complete_data_keys(arena: *mem.Arena, items: *json.Value, scope_val: *const dcf.Value) {
+  if scope_val == nil || scope_val.kind != dcf.Kind.Table { return }
+  m := scope_val.first
+  for m != nil {
+    brief := lsp_value_brief(arena, m)
+    detail: []const u8 = ""
+    if m.from_use {
+      if m.kind == dcf.Kind.Table {
+        detail = strings.format(arena, "inherited {}", brief)
+      } else {
+        detail = strings.format(arena, "inherited = {}", brief)
+      }
+    } else {
+      if m.kind == dcf.Kind.Table {
+        detail = brief
+      } else {
+        detail = strings.format(arena, "= {}", brief)
+      }
+    }
+    lsp_add_completion(arena, items, m.key, "5", detail, "")
+    m = m.next
+  }
+}
+
 fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   items := json.push_array(arena)
   td := json.object_get(params, "textDocument")
@@ -1139,12 +1474,13 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
     return items
   }
   rules := lsp_load_schema_for(arena, server, uri, doc.text)
-  if rules == nil { return items }
-  scope := lsp_enclosing_rule(doc.text, line0, col0, rules)
-  if scope == nil { return items }
-  if scope.accepts == dcf.Type.List {
-    lsp_complete_value_for_rule(arena, items, scope.item)
-    return items
+  scope: *const dcf.Rule = nil
+  if rules != nil {
+    scope = lsp_enclosing_rule(doc.text, line0, col0, rules)
+    if scope != nil && scope.accepts == dcf.Type.List {
+      lsp_complete_value_for_rule(arena, items, scope.item)
+      return items
+    }
   }
   // Find active segment on this line after the last '{' or ',' before cursor.
   seg_start: usize = 0
@@ -1161,18 +1497,20 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
     }
   }
   if eq_pos < seg.len {
-    lhs := lsp_trim_ws(seg[..eq_pos])
-    if scope.accepts == dcf.Type.Union && bytes.equal(lhs, scope.tag_key) {
-      v := scope.variants
-      for v != nil {
-        tag_field := lsp_find_field(v, scope.tag_key)
-        lsp_complete_value_for_rule(arena, items, tag_field)
-        v = v.next
+    if scope != nil {
+      lhs := lsp_trim_ws(seg[..eq_pos])
+      if scope.accepts == dcf.Type.Union && bytes.equal(lhs, scope.tag_key) {
+        v := scope.variants
+        for v != nil {
+          tag_field := lsp_find_field(v, scope.tag_key)
+          lsp_complete_value_for_rule(arena, items, tag_field)
+          v = v.next
+        }
+        return items
       }
-      return items
+      field := lsp_walk_dotted_field(scope, lhs)
+      lsp_complete_value_for_rule(arena, items, field)
     }
-    field := lsp_walk_dotted_field(scope, lhs)
-    lsp_complete_value_for_rule(arena, items, field)
     return items
   }
   // Dotted key completion (e.g. `database.` -> fields of `database`)
@@ -1182,12 +1520,25 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
     if key_prefix[i] == '.' { last_dot = i }
   }
   if last_dot < key_prefix.len {
-    target_scope := lsp_walk_dotted_field(scope, key_prefix[..last_dot])
-    lsp_complete_fields_of(arena, items, target_scope)
+    if scope != nil {
+      target_scope := lsp_walk_dotted_field(scope, key_prefix[..last_dot])
+      lsp_complete_fields_of(arena, items, target_scope)
+    }
+    data_root := lsp_parse_data_tolerant(arena, server, uri, doc.text, line0)
+    scope_val := lsp_enclosing_value(doc.text, line0, col0, data_root)
+    if scope_val != nil {
+      target_val := lsp_walk_dotted_value(scope_val, key_prefix[..last_dot])
+      lsp_complete_data_keys(arena, items, target_val)
+    }
     return items
   }
-  // Key completion
-  lsp_complete_fields_of(arena, items, scope)
+  // Key completion: schema fields first (with full types/docs), then any inherited/composite data keys.
+  if scope != nil {
+    lsp_complete_fields_of(arena, items, scope)
+  }
+  data_root := lsp_parse_data_tolerant(arena, server, uri, doc.text, line0)
+  scope_val := lsp_enclosing_value(doc.text, line0, col0, data_root)
+  lsp_complete_data_keys(arena, items, scope_val)
   return items
 }
 

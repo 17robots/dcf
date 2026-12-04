@@ -7,7 +7,8 @@ The `dcf` binary (and its C99 reference twin `dcf-c`) provides validation, scaff
 | Command | Purpose |
 | --- | --- |
 | `dcf check FILE [OVERLAY...] [--schema S]... [--no-schema]` | Validate data files (and overlays) against schemas; reports all errors in one pass |
-| `dcf schema SCHEMA` | Validate a `.schema.dcf` file (including `use` imports) |
+| `dcf resolve FILE [OVERLAY...] [--schema S]... [--no-schema] [--defaults] [--schema-file]` | Expand all `use` / `extend` imports (and optional schema defaults) into flattened canonical DCF |
+| `dcf schema SCHEMA` | Validate a `.schema.dcf` file (including `use` / `extend` imports) |
 | `dcf init SCHEMA [OPTIONS]` | Generate a schema-valid starter `.dcf` file from a schema |
 | `dcf gen <dyn\|c> SCHEMA [OPTIONS]` | Generate typed Dyn modules or C99 headers (with embedded schema) from a `.schema.dcf` |
 | `dcf json FILE [OVERLAY...] [OPTIONS]` | Convert DCF data to JSON (with optional overlay merge, defaults, pretty print, safe numbers) |
@@ -29,6 +30,17 @@ dcf check raw.dcf --no-schema                     # syntax check only, ignore //
 A data file can also declare `//@schema off` (or `//@schema none`) at the top to stay freeform unless an explicit `--schema` flag is passed on the command line.
 
 `dcf check` collects **every** schema violation in one pass (`dcf.check_all` / `dcf_check_all`) instead of stopping at the first error.
+
+## `dcf resolve`
+
+Inspect the flattened composite DCF produced by all `use` and `extend` imports (and optional extra overlays or schema defaults) for either data files or `.schema.dcf` schemas:
+
+```sh
+dcf resolve prod.dcf                         # expand all use/extend into canonical DCF
+dcf resolve prod.dcf --defaults              # also validate and fill in schema defaults
+dcf resolve base.dcf override.dcf            # merge multiple layers into one DCF view
+dcf resolve derived.schema.dcf               # flatten a composed schema into one view
+```
 
 ## `dcf init`
 

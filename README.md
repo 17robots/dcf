@@ -76,7 +76,7 @@ are published on [GitHub Releases](https://github.com/17robots/dcf/releases),
 or install via [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g github:17robots/dcf@0.4.3
+mise use -g github:17robots/dcf@0.4.4
 ```
 
 Or build from source with Dyn (`0.1.0-preview.64+`) and a C99 compiler:

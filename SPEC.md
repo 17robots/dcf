@@ -247,6 +247,37 @@ the next one starts: `a = 1 b = 2` is an error.
 Readers must support nesting at least 64 levels deep and may reject deeper
 nesting. Each segment of a dotted key but the last counts as a level.
 
+### Data imports (`use`)
+
+A data file can import another `.dcf` file by relative or absolute path (bare
+word or quoted string) using `use PATH`:
+
+```dcf
+use base.dcf
+
+port = 443
+database.host = prod-db.internal
+
+backup_db = use shared/db.dcf
+routes = [
+  use routes/health.dcf
+  use routes/auth.dcf
+]
+```
+
+- **At root or inside `{ ... }` (`use PATH`):** Loads the target file as a
+  table and merges its members into the enclosing table using overlay semantics
+  (nested tables merge recursively; scalars and lists replace in file order).
+  Local keys (including dotted keys and blocks) override imported keys, while
+  duplicate local keys in the same file remain an error.
+- **As a value (`key = use PATH` or `[use PATH]`):** Evaluates directly to the
+  imported file's root table.
+- **Disambiguation:** `use` is only an import when followed by horizontal
+  whitespace and a path on the same line, so `use = true`, `use { ... }`,
+  `mode = use`, and `[use, drop]` remain ordinary keys and bare words.
+- **Errors:** Missing files, circular imports, excessive nesting, or `use`
+  without a file loader are syntax errors.
+
 ## 4. Schemas
 
 A schema is a list of top-level type aliases and members, one per line or
@@ -505,12 +536,13 @@ comments; `nl` is a line ending. Whitespace may stand between tokens except
 inside a key, a number, a unit literal or a word.
 
 ```
-document  = sep? (member (sep member)*)? sep?
+document  = sep? (entry (sep entry)*)? sep?
 sep       = ws ("," | nl) (ws nl)*
+entry     = use | member
 member    = key ws ("=" ws value | "{" table "}")
 key       = segment ("." segment)*
 segment   = [A-Za-z_][A-Za-z0-9_]* | quoted
-value     = scalar | block | "[" list "]" | "{" table "}"
+value     = use | scalar | block | "[" list "]" | "{" table "}"
 scalar    = quoted | raw | duration | size | number | "true" | "false" | word
 word      = (letter | "_" | "/" | "." not before a digit) (letter | digit | [_\-./:@+])*
             -- not containing "//"; followed by ws, ",", "]", "}" or nl

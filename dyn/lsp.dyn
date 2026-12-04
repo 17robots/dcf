@@ -215,6 +215,12 @@ fn lsp_parse_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u8, 
   return try dcf.schema_with_loader(arena, text, file_path, &loader, prob)
 }
 
+fn lsp_parse_data_doc(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, prob: *dcf.Problem) *const dcf.Value!dcf.Err {
+  file_path := normalize_path(arena, uri_to_path(arena, uri))
+  loader := lsp_make_schema_loader(server)
+  return try dcf.parse_with_loader(arena, text, file_path, &loader, prob)
+}
+
 fn lsp_discover_schemas(arena: *mem.Arena, uri: []const u8, text: []const u8, out: []SchemaHeader) usize {
   file_path := normalize_path(arena, uri_to_path(arena, uri))
   // 1. Leading //@schema <path> directives (or //@schema off / none to opt out)
@@ -417,7 +423,7 @@ fn lsp_collect_diags(arena: *mem.Arena, server: *LspServer, uri: []const u8, tex
     }
     return
   }
-  doc := dcf.parse(arena, text, &prob) catch {
+  doc := lsp_parse_data_doc(arena, server, uri, text, &prob) catch {
     json.add(diags, lsp_make_diag(arena, &prob))
     return
   }
@@ -1064,6 +1070,27 @@ fn lsp_find_use_path_on_line(rule: *const dcf.Rule, target_line: usize) []const 
   return ""
 }
 
+fn lsp_find_data_use_path_on_line(v: *const dcf.Value, target_line: usize) []const u8 {
+  if v == nil { return "" }
+  if v.use_resolved.len > 0 && (v.line == target_line || v.key_line == target_line) {
+    return v.use_resolved
+  }
+  u := v.uses
+  for u != nil {
+    if u.line == target_line && u.resolved_path.len > 0 { return u.resolved_path }
+    u = u.next
+  }
+  c := v.first
+  for c != nil {
+    if !c.from_use {
+      hit := lsp_find_data_use_path_on_line(c, target_line)
+      if hit.len > 0 { return hit }
+    }
+    c = c.next
+  }
+  return ""
+}
+
 fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   td := json.object_get(params, "textDocument")
   pos := json.object_get(params, "position")
@@ -1084,6 +1111,18 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
       json.add_member(loc, "uri", json.push_string(arena, lsp_path_to_uri(arena, target_path)))
       json.add_member(loc, "range", lsp_make_range(arena, 0, 0, 0, 0))
       return loc
+    }
+    // Clicking on a `use <path>` or `key = use <path>` line jumps to the imported data file.
+    data_prob: dcf.Problem
+    data_root := lsp_parse_data_doc(arena, server, uri, doc.text, &data_prob) catch nil
+    if data_root != nil {
+      use_target := lsp_find_data_use_path_on_line(data_root, line0 + 1)
+      if use_target.len > 0 {
+        loc := json.push_object(arena)
+        json.add_member(loc, "uri", json.push_string(arena, lsp_path_to_uri(arena, use_target)))
+        json.add_member(loc, "range", lsp_make_range(arena, 0, 0, 0, 0))
+        return loc
+      }
     }
     headers: [32]SchemaHeader
     hcount := lsp_discover_schemas(arena, uri, doc.text, headers[..])
@@ -1153,21 +1192,23 @@ fn lsp_value_symbol_kind(k: dcf.Kind) []const u8 {
 fn lsp_build_data_symbols(arena: *mem.Arena, table: *const dcf.Value, out: *json.Value) {
   m := table.first
   for m != nil {
-    l0: usize = 0
-    if m.key_line > 0 { l0 = m.key_line - 1 } else if m.line > 0 { l0 = m.line - 1 }
-    c0: usize = 0
-    if m.key_column > 0 { c0 = m.key_column - 1 } else if m.column > 0 { c0 = m.column - 1 }
-    sym := json.push_object(arena)
-    json.add_member(sym, "name", json.push_string(arena, m.key))
-    json.add_member(sym, "kind", json.push_number(arena, lsp_value_symbol_kind(m.kind)))
-    json.add_member(sym, "range", lsp_make_range(arena, l0, c0, l0, c0 + m.key.len))
-    json.add_member(sym, "selectionRange", lsp_make_range(arena, l0, c0, l0, c0 + m.key.len))
-    if m.kind == dcf.Kind.Table && m.first != nil {
-      children := json.push_array(arena)
-      lsp_build_data_symbols(arena, m, children)
-      json.add_member(sym, "children", children)
+    if !m.from_use {
+      l0: usize = 0
+      if m.key_line > 0 { l0 = m.key_line - 1 } else if m.line > 0 { l0 = m.line - 1 }
+      c0: usize = 0
+      if m.key_column > 0 { c0 = m.key_column - 1 } else if m.column > 0 { c0 = m.column - 1 }
+      sym := json.push_object(arena)
+      json.add_member(sym, "name", json.push_string(arena, m.key))
+      json.add_member(sym, "kind", json.push_number(arena, lsp_value_symbol_kind(m.kind)))
+      json.add_member(sym, "range", lsp_make_range(arena, l0, c0, l0, c0 + m.key.len))
+      json.add_member(sym, "selectionRange", lsp_make_range(arena, l0, c0, l0, c0 + m.key.len))
+      if m.kind == dcf.Kind.Table && m.first != nil && m.use_path.len == 0 {
+        children := json.push_array(arena)
+        lsp_build_data_symbols(arena, m, children)
+        json.add_member(sym, "children", children)
+      }
+      json.add(out, sym)
     }
-    json.add(out, sym)
     m = m.next
   }
 }
@@ -1224,7 +1265,7 @@ fn lsp_handle_document_symbol(arena: *mem.Arena, server: *LspServer, params: *co
     lsp_build_schema_rule_symbols(arena, rules.root.fields, symbols)
     return symbols
   }
-  root := dcf.parse(arena, doc.text, &prob) catch { return symbols }
+  root := lsp_parse_data_doc(arena, server, uri, doc.text, &prob) catch { return symbols }
   lsp_build_data_symbols(arena, root, symbols)
   return symbols
 }
@@ -1237,12 +1278,12 @@ fn lsp_handle_formatting(arena: *mem.Arena, server: *LspServer, params: *const j
   if doc == nil { return edits }
   prob: dcf.Problem
   formatted: []const u8 = ""
+  file_path := normalize_path(arena, uri_to_path(arena, uri))
+  loader := lsp_make_schema_loader(server)
   if lsp_is_schema_uri(uri) {
-    file_path := normalize_path(arena, uri_to_path(arena, uri))
-    loader := lsp_make_schema_loader(server)
     formatted = format_schema_with_loader(arena, doc.text, file_path, &loader, &prob) catch { return edits }
   } else {
-    formatted = format_data(arena, doc.text, &prob) catch { return edits }
+    formatted = format_data_with_loader(arena, doc.text, file_path, &loader, &prob) catch { return edits }
   }
   if bytes.equal(formatted, doc.text) { return edits }
   line_count: usize = 0

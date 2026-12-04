@@ -1,5 +1,22 @@
 # Changes
 
+## 0.4.4
+
+- **Data `use <path>` imports (Dyn + C99):** `.dcf` data files can now import
+  other `.dcf` files via `use path.dcf` at root, inside `{ ... }` table blocks,
+  as a field value (`backup_db = use shared/db.dcf`), or inside lists
+  (`[use routes/health.dcf, use routes/auth.dcf]`).
+- **Overlay/merge semantics:** Member-position `use` merges recursively into the
+  enclosing table (scalars and lists replace in file order), so local scalar,
+  dotted-key, and block definitions cleanly override imported keys while
+  same-file duplicate local keys remain an error. Circular imports and missing
+  files fail loudly.
+- **SDK, formatter & LSP support:** Added `dcf.parse_with_loader` and
+  `dcf.read_with_loader` (Dyn) plus `dcf_parse_with_loader` (C99). `dcf fmt`
+  preserves `use` statements and formats only local overrides; `dcf lsp`
+  resolves data imports live, scopes document symbols to local keys, and
+  supports go-to-definition on data `use` paths.
+
 ## 0.4.3
 
 - **Explicit freeform opt-out (`//@schema off` / `//@schema none`):** Data files

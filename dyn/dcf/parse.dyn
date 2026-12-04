@@ -15,16 +15,194 @@ struct Parser {
   line_start: usize,
   depth: usize,
   problem: *Problem,
+  imp: *ImportContext,
+  current_path: []const u8,
 }
 
-// Parses source into a table holding its members. On failure, problem says
-// where and why, and the call fails with Err.Syntax.
+// Parses source into a table holding its members (without filesystem imports).
+// On failure, problem says where and why, and the call fails with Err.Syntax.
 pub fn parse(arena: *mem.Arena, source: []const u8, problem: *Problem) *const Value!Err {
-  state := Parser{ arena: arena, source: source, line: 1, problem: problem }
-  try begin(&state)
+  return try parse_with_loader(arena, source, "", nil, problem)
+}
+
+// Parses source into a table, resolving `use <path>` data imports via loader.
+pub fn parse_with_loader(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const SchemaLoader, problem: *Problem) *const Value!Err {
+  imp := ImportContext{ loader: loader }
+  return try parse_data_internal(arena, source, base_path, &imp, problem)
+}
+
+fn parse_data_internal(arena: *mem.Arena, source: []const u8, current_path: []const u8, imp: *ImportContext, problem: *Problem) *Value!Err {
+  if current_path.len > 0 {
+    if imp.depth >= MaxDepth {
+      problem.* = Problem{ line: 1, column: 1, message: "data imports are nested too deeply" }
+      fail Err.Syntax
+    }
+    imp.stack[imp.depth] = current_path
+    imp.depth += 1
+  }
+  state := Parser{ arena: arena, source: source, line: 1, problem: problem, imp: imp, current_path: current_path }
+  begin(&state) catch err {
+    if current_path.len > 0 { imp.depth -= 1 }
+    fail err
+  }
   root := node(&state, Kind.Table)
-  try members(&state, root, 0)
+  root.source_path = current_path
+  members(&state, root, 0) catch err {
+    if current_path.len > 0 { imp.depth -= 1 }
+    fail err
+  }
+  if current_path.len > 0 { imp.depth -= 1 }
   return root
+}
+
+fn mark_value_from_use(v: *Value) {
+  v.from_use = true
+  v.dotted = false
+  v.uses = nil
+  v.use_path = ""
+  v.use_resolved = ""
+  child := v.first
+  for child != nil {
+    mark_value_from_use(child)
+    child = child.next
+  }
+}
+
+fn replace_member(table: *Value, existing: *Value, replacement: *Value) {
+  replacement.next = existing.next
+  if table.first == existing {
+    table.first = replacement
+  } else {
+    prev := table.first
+    for prev != nil && prev.next != existing {
+      prev = prev.next
+    }
+    if prev != nil { prev.next = replacement }
+  }
+  if table.last == existing { table.last = replacement }
+}
+
+// Overlays members of src onto dst. Tables merge recursively; scalars and lists replace.
+fn merge_use_into(arena: *mem.Arena, dst: *Value, src: *const Value) {
+  m := src.first
+  for m != nil {
+    existing := member_named(dst, m.key)
+    if existing == nil {
+      added := clone_value(arena, m)
+      added.key = strings.clone(arena, m.key)
+      mark_value_from_use(added)
+      link(dst, added)
+    } else if existing.kind == Kind.Table && m.kind == Kind.Table {
+      merge_use_into(arena, existing, m)
+    } else {
+      replaced := clone_value(arena, m)
+      replaced.key = strings.clone(arena, m.key)
+      mark_value_from_use(replaced)
+      replace_member(dst, existing, replaced)
+    }
+    m = m.next
+  }
+}
+
+// Overlays local table `src` onto an existing imported table `dst`, preserving untouched imported keys.
+fn merge_local_table_into(dst: *Value, src: *Value) {
+  if src.uses != nil {
+    if dst.uses == nil {
+      dst.uses = src.uses
+    } else {
+      tail := dst.uses
+      for tail.next != nil { tail = tail.next }
+      tail.next = src.uses
+    }
+  }
+  m := src.first
+  for m != nil {
+    next_m := m.next
+    m.next = nil
+    existing := member_named(dst, m.key)
+    if existing == nil {
+      link(dst, m)
+    } else if existing.kind == Kind.Table && m.kind == Kind.Table && m.use_path.len == 0 {
+      merge_local_table_into(existing, m)
+      if !m.from_use {
+        existing.from_use = false
+        existing.dotted = m.dotted
+        existing.key_line = m.key_line
+        existing.key_column = m.key_column
+        existing.line = m.line
+        existing.column = m.column
+      }
+    } else {
+      replace_member(dst, existing, m)
+    }
+    m = next_m
+  }
+}
+
+fn at_data_use_member(state: *const Parser) bool {
+  if state.at + 4 > state.source.len { return false }
+  if !bytes.equal(state.source[state.at..state.at + 3], "use") { return false }
+  if state.source[state.at + 3] != ' ' && state.source[state.at + 3] != '\t' { return false }
+  j := state.at + 3
+  for j < state.source.len && (state.source[j] == ' ' || state.source[j] == '\t') { j += 1 }
+  if j >= state.source.len { return false }
+  ch := state.source[j]
+  return ch != '=' && ch != '{' && ch != '.' && ch != '\n' && ch != '\r' && ch != ',' && ch != '}'
+}
+
+fn at_data_use_value(state: *const Parser) bool {
+  if state.at + 4 > state.source.len { return false }
+  if !bytes.equal(state.source[state.at..state.at + 3], "use") { return false }
+  if state.source[state.at + 3] != ' ' && state.source[state.at + 3] != '\t' { return false }
+  j := state.at + 3
+  for j < state.source.len && (state.source[j] == ' ' || state.source[j] == '\t') { j += 1 }
+  if j >= state.source.len { return false }
+  ch := state.source[j]
+  if ch == '/' && j + 1 < state.source.len && state.source[j + 1] == '/' { return false }
+  if ch == '"' { return true }
+  if ch == '.' { return j + 1 >= state.source.len || !digit_byte(state.source[j + 1]) }
+  return bare_key_start(ch) || ch == '/'
+}
+
+fn parse_data_use_path(state: *Parser) []const u8!Err {
+  state.at += 3
+  try skip_space(state)
+  if peek(state) == '"' {
+    path := try quoted(state)
+    if path.len == 0 { try failure(state, "use path cannot be empty") }
+    return path
+  }
+  if word_start(state) {
+    path := try word(state, 0)
+    if path.len == 0 { try failure(state, "use path cannot be empty") }
+    return strings.clone(state.arena, path)
+  }
+  try failure(state, "expected a file path after \"use\"")
+  return ""
+}
+
+fn load_data_import(state: *Parser, import_path: []const u8, use_line: usize, use_col: usize, out_resolved: *[]const u8) *Value!Err {
+  if state.imp == nil || state.imp.loader == nil {
+    try failure_at(state, use_line, use_col, "data imports (use) require a file loader")
+  }
+  res := state.imp.loader.load(state.arena, state.imp.loader.user, state.current_path, import_path)
+  if !res.ok {
+    msg := res.error_message
+    if msg.len == 0 { msg = strings.format(state.arena, "cannot read imported file \"{}\"", import_path) }
+    try failure_at(state, use_line, use_col, msg)
+  }
+  out_resolved.* = res.resolved_path
+  for k in 0..state.imp.depth {
+    if bytes.equal(state.imp.stack[k], res.resolved_path) {
+      try failure_at(state, use_line, use_col, strings.format(state.arena, "circular import of \"{}\"", import_path))
+    }
+  }
+  sub_prob: Problem
+  imported := parse_data_internal(state.arena, res.source, res.resolved_path, state.imp, &sub_prob) catch {
+    try failure_at(state, use_line, use_col, strings.format(state.arena, "in \"{}\": {}", import_path, describe(state.arena, &sub_prob)))
+    return nil
+  }
+  return imported
 }
 
 // Checks that the text is UTF-8 and steps over a byte order mark.
@@ -172,7 +350,25 @@ fn members(state: *Parser, table: *Value, closing: u8) !Err {
       return
     }
     if peek(state) == ',' { try failure(state, "expected a key") }
-    try member(state, table)
+    if at_data_use_member(state) {
+      use_line := state.line
+      use_col := column_of(state, state.at)
+      raw_path := try parse_data_use_path(state)
+      resolved: []const u8 = ""
+      imported := try load_data_import(state, raw_path, use_line, use_col, &resolved)
+      decl := mem.push<UseDecl>(state.arena)
+      decl.* = UseDecl{ path: raw_path, resolved_path: resolved, line: use_line, column: use_col }
+      if table.uses == nil {
+        table.uses = decl
+      } else {
+        tail := table.uses
+        for tail.next != nil { tail = tail.next }
+        tail.next = decl
+      }
+      merge_use_into(state.arena, table, imported)
+    } else {
+      try member(state, table)
+    }
     separated := try separator(state)
     if ended(state) || (closing != 0 && peek(state) == closing) { continue }
     if !separated { try failure(state, "expected a new line or \",\" after the member") }
@@ -279,9 +475,30 @@ fn dotted_table(state: *Parser, table: *Value, key: []const u8, column: usize, k
     link(table, child)
     return child
   }
-  if existing.kind == Kind.Table && existing.dotted {
+  if existing.kind == Kind.Table && (existing.dotted || existing.from_use) {
     try enter(state)
+    if existing.from_use {
+      existing.from_use = false
+      existing.dotted = true
+      existing.line = key_line
+      existing.column = column
+      existing.key_line = key_line
+      existing.key_column = column
+    }
     return existing
+  }
+  if existing.from_use {
+    try enter(state)
+    child := mem.push<Value>(state.arena)
+    child.kind = Kind.Table
+    child.dotted = true
+    child.key = key
+    child.line = key_line
+    child.column = column
+    child.key_line = key_line
+    child.key_column = column
+    replace_member(table, existing, child)
+    return child
   }
   if existing.kind == Kind.Table {
     try failure_at(state, key_line, key_column,
@@ -306,7 +523,7 @@ fn member(state: *Parser, table: *Value) !Err {
     key = try key_segment(state)
   }
   existing := member_named(target, key)
-  if existing != nil {
+  if existing != nil && !existing.from_use {
     message := strings.format(state.arena, "key \"{}\" appears twice", key)
     if existing.kind == Kind.Table && existing.dotted {
       message = strings.format(state.arena, "\"{}\" already has members from dotted keys on line {}", key, existing.key_line)
@@ -332,7 +549,21 @@ fn member(state: *Parser, table: *Value) !Err {
   value.key = key
   value.key_line = key_line
   value.key_column = segment_column
-  link(target, value)
+  if existing != nil {
+    if existing.kind == Kind.Table && value.kind == Kind.Table && value.use_path.len == 0 {
+      merge_local_table_into(existing, value)
+      existing.from_use = false
+      existing.dotted = false
+      existing.key_line = key_line
+      existing.key_column = segment_column
+      existing.line = value.line
+      existing.column = value.column
+    } else {
+      replace_member(target, existing, value)
+    }
+  } else {
+    link(target, value)
+  }
 }
 
 fn parse_value(state: *Parser) *Value!Err {
@@ -346,6 +577,19 @@ fn parse_value(state: *Parser) *Value!Err {
     try members(state, value, '}')
     state.depth -= 1
     return value
+  }
+  if at_data_use_value(state) {
+    use_line := state.line
+    use_col := column_of(state, state.at)
+    raw_path := try parse_data_use_path(state)
+    resolved: []const u8 = ""
+    imported := try load_data_import(state, raw_path, use_line, use_col, &resolved)
+    imported.use_path = raw_path
+    imported.use_resolved = resolved
+    imported.line = use_line
+    imported.column = use_col
+    imported.from_use = false
+    return imported
   }
   return try scalar(state, 0)
 }

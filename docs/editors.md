@@ -10,7 +10,7 @@ Point any editor's LSP client at `dcf lsp` (stdio) to get:
 - **Multi-error live diagnostics:** Reports every schema violation via `dcf.check_all`, plus live revalidation when an imported or referenced schema changes.
 - **Hover docs:** Shows field types, defaults, bounds, formats, and `///` doc comments (including across dotted keys, tagged table unions, and `use`-imported schemas).
 - **Schema-aware completion:** Autocompletes keys, choices, booleans, and tagged-union variant fields, flagging `@deprecated` fields with LSP deprecation tags.
-- **Go to definition:** Jump from keys to their schema rule, from `type` alias uses to their declaration, and across `//@schema` and `use` file paths.
+- **Go to definition:** Jump from keys to their schema rule, from `type` alias uses to their declaration, and across `//@schema` and both data and schema `use` file paths.
 - **Quick-fix code actions:** One-click fixes to quote invalid bare words and insert missing required schema keys with valid placeholders.
 - **Document symbols & formatting:** Outline view (`documentSymbol`) and lossless comment-preserving formatting (`formatting`).
 

@@ -217,7 +217,7 @@ fn home(o: *Out, site: *const Site) {
   // Band 1: Hero with version pill, one-line mise install, and dual-tabbed app.dcf / app.schema.dcf showcase
   raw(o, "<section class=\"band band-hero\">\n<div class=\"band-inner hero\">\n<div class=\"pitch\">\n<a class=\"release-pill\" href=\"changes.html\"><span class=\"dot\" aria-hidden=\"true\"></span><span>v")
   text(o, site.version)
-  raw(o, "</span><span class=\"sep\" aria-hidden=\"true\">&#183;</span><span>Freeform configs &amp; any type &#8594;</span></a>\n<h1>DCF</h1>\n<p class=\"lead\">")
+  raw(o, "</span><span class=\"sep\" aria-hidden=\"true\">&#183;</span><span>Data use imports &amp; overlays &#8594;</span></a>\n<h1>DCF</h1>\n<p class=\"lead\">")
   text(o, Tagline)
   raw(o, "</p>\n<p class=\"actions\"><a class=\"button primary\" href=\"docs/getting-started.html\">Get Started</a><a class=\"button\" href=\"spec.html\">Read the Spec</a><a class=\"button\" href=\"docs/cli.html\">CLI Reference</a></p>\n")
   raw(o, "<div class=\"hero-install\">\n<div class=\"install-box\"><span class=\"prompt\" aria-hidden=\"true\">$</span><code id=\"dcf-install-cmd\">mise use -g github:17robots/dcf@")

@@ -86,6 +86,31 @@ origins = [
 ]
 ```
 
+## Data `use` imports
+
+Split or layer `.dcf` data files with `use <path>` (bare word or quoted string, resolved relative to the current file):
+
+```dcf
+// prod.dcf
+use base.dcf
+
+// Local keys override imported keys (nested tables merge recursively)
+port = 443
+database.host = prod-db.internal
+
+// Import a file directly as a table value or list item
+backup_db = use shared/db.dcf
+routes = [
+  use routes/health.dcf
+  use routes/auth.dcf
+]
+```
+
+- **At root or inside `{ ... }`:** Splices the imported file using overlay semantics — later imports and local keys override earlier imported values, while duplicate local keys in the same file still error.
+- **As a value (`key = use path.dcf` or `[use path.dcf]`):** Evaluates directly to the imported file's root table.
+- **Formatting & LSP:** `dcf fmt` preserves `use` statements and keeps only your local overrides; `dcf lsp` resolves imports live and supports go-to-definition on every `use` path.
+- `use = true` and `mode = use` still work as normal keys and bare words.
+
 ## Overlay merging
 
 Pass multiple data files to `dcf check` or `dcf json` to merge overlays left to right:

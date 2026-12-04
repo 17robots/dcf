@@ -9,7 +9,7 @@ DCF (Dyn Configuration Format) is a small, human-friendly configuration format w
 Prebuilt native binaries for Linux (x86-64 & ARM64), macOS (ARM64), and Windows (x86-64) are published on [GitHub Releases](https://github.com/17robots/dcf/releases):
 
 ```sh
-mise use -g github:17robots/dcf@0.4.3
+mise use -g github:17robots/dcf@0.4.4
 dcf version
 ```
 

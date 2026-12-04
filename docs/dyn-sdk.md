@@ -11,7 +11,7 @@ name = "myapp"
 version = "0.1.0"
 
 dependencies {
-  dcf { git = "https://github.com/17robots/dcf.git", tag = "v0.4.3" }
+  dcf { git = "https://github.com/17robots/dcf.git", tag = "v0.4.4" }
 }
 ```
 
@@ -97,7 +97,10 @@ fn main() i32 {
 
 - **Collect all errors:** `dcf.check_all(arena, doc, rules)` returns every schema violation in one pass instead of stopping at the first error.
 - **Merge overlays:** `dcf.merge(arena, base_doc, overlay_doc)` recursively merges tables left to right.
+- **Data `use` imports (0.4.4+):**
+  - `dcf.parse_with_loader(arena, source, base_path, &loader, &problem)` parses data files resolving `use <path>` overlay and value imports via your callback.
+  - `dcf.read_with_loader(arena, source, base_path, &loader, rules, &settings, &problem)` parses with data imports, validates against an optional schema, and decodes directly into your struct.
 - **Schema `use` imports & merging (0.4.2+):**
-  - `dcf.schema_with_loader(arena, source, loader, ctx, &problem)` resolves `use <path>` directives via your callback (filesystem or in-memory).
-  - `dcf.merge_schemas(arena, schemas, &problem)` merges multiple schemas in order, rejecting conflicting keys or aliases.
+  - `dcf.schema_with_loader(arena, source, base_path, &loader, &problem)` resolves `use <path>` directives via your callback (filesystem or in-memory).
+  - `dcf.merge_schemas(arena, base, extra, &problem)` merges schemas in order, rejecting conflicting keys or aliases.
 - **Direct tree inspection:** Use `dcf.parse`, `dcf.resolve`, `dcf.get`, and `dcf.at` whenever you want dynamic tree access without defining a struct.

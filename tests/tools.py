@@ -934,6 +934,165 @@ def test_freeform_and_any():
     print("PASS freeform (//@schema off/none + any type across dcf, dcf-c, fmt, init, json-schema, lsp)")
 
 
+def test_data_use_imports():
+    with tempfile.TemporaryDirectory(prefix="dcf-data-use-") as tmp:
+        d = Path(tmp)
+        (d / "shared").mkdir()
+        (d / "routes").mkdir()
+        (d / "dir with space").mkdir()
+
+        (d / "shared" / "db.dcf").write_text(
+            "host = localhost\n"
+            "port = 5432\n"
+            "pool = 8\n",
+            encoding="utf-8",
+        )
+        (d / "routes" / "health.dcf").write_text("method = GET\npath = /health\n", encoding="utf-8")
+        (d / "routes" / "auth.dcf").write_text("method = POST\npath = /login\n", encoding="utf-8")
+        (d / "dir with space" / "extra.dcf").write_text("region = us-east-1\n", encoding="utf-8")
+        (d / "base.dcf").write_text(
+            "name = chirp\n"
+            "port = 8080\n"
+            "database {\n"
+            "  use shared/db.dcf\n"
+            "}\n"
+            "cache {\n"
+            "  enabled = true\n"
+            "  ttl = 5m\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (d / "prod.schema.dcf").write_text(
+            "name: string\n"
+            "port: u16 min 1\n"
+            "region: string\n"
+            "database: { host: string, port: u16, pool: u16 }\n"
+            "backup_db: { host: string, port: u16, pool: u16 }\n"
+            "cache: { enabled: bool, ttl: duration }\n"
+            "routes: [{ method: GET | POST, path: string }]\n"
+            "use: bool\n"
+            "mode: string\n"
+            "modes: [string]\n",
+            encoding="utf-8",
+        )
+        prod = d / "prod.dcf"
+        prod.write_text(
+            "//@schema prod.schema.dcf\n"
+            "use base.dcf\n"
+            'use "dir with space/extra.dcf"\n'
+            "\n"
+            "port = 443\n"
+            "database.host = prod-db.internal\n"
+            "cache {\n"
+            "  ttl = 30m\n"
+            "}\n"
+            "backup_db = use shared/db.dcf\n"
+            "routes = [\n"
+            "  use routes/health.dcf\n"
+            "  use routes/auth.dcf\n"
+            "]\n"
+            "use = true\n"
+            "mode = use\n"
+            "modes = [use, skip]\n",
+            encoding="utf-8",
+        )
+
+        # 1. Both dcf and dcf-c check + json must agree identically on merged values
+        outputs = []
+        for tool in (DCF, DCF_C):
+            r = run(tool, "check", str(prod))
+            assert r.returncode == 0, f"{tool} check prod.dcf failed:\n{r.stderr}"
+            rj = run(tool, "json", str(prod))
+            assert rj.returncode == 0, f"{tool} json prod.dcf failed:\n{rj.stderr}"
+            obj = json.loads(rj.stdout)
+            assert obj["name"] == "chirp"
+            assert obj["port"] == 443
+            assert obj["region"] == "us-east-1"
+            assert obj["database"] == {"host": "prod-db.internal", "port": 5432, "pool": 8}
+            assert obj["backup_db"] == {"host": "localhost", "port": 5432, "pool": 8}
+            assert obj["cache"]["enabled"] is True and obj["cache"]["ttl"] == 30 * 60 * 1_000_000_000
+            assert obj["routes"] == [{"method": "GET", "path": "/health"}, {"method": "POST", "path": "/login"}]
+            assert obj["use"] is True and obj["mode"] == "use" and obj["modes"] == ["use", "skip"]
+            outputs.append(obj)
+        assert outputs[0] == outputs[1]
+
+        # 2. Same-file duplicate local key must still error (even when overriding an imported key)
+        dup_local = d / "dup_local.dcf"
+        dup_local.write_text("use base.dcf\nport = 1\nport = 2\n", encoding="utf-8")
+        for tool in (DCF, DCF_C):
+            r = run(tool, "check", str(dup_local))
+            assert r.returncode != 0, f"{tool} should reject duplicate local key after use"
+
+        # 3. Missing file & circular import errors
+        missing = d / "missing.dcf"
+        missing.write_text("use nope.dcf\n", encoding="utf-8")
+        (d / "cyc_a.dcf").write_text("use cyc_b.dcf\na = 1\n", encoding="utf-8")
+        (d / "cyc_b.dcf").write_text("use cyc_a.dcf\nb = 2\n", encoding="utf-8")
+        for tool in (DCF, DCF_C):
+            rm = run(tool, "check", str(missing))
+            assert rm.returncode != 0, f"{tool} should error on missing data use"
+            rc = run(tool, "check", str(d / "cyc_a.dcf"))
+            assert rc.returncode != 0 and "circular" in rc.stderr, f"{tool} should report circular import:\n{rc.stderr}"
+
+        # 4. `dcf fmt` preserves `use`, keeps only local overrides, and is idempotent
+        rf = run(DCF, "fmt", str(prod))
+        assert rf.returncode == 0, rf.stderr
+        assert "use base.dcf\n" in rf.stdout, rf.stdout
+        assert 'use "dir with space/extra.dcf"\n' in rf.stdout, rf.stdout
+        assert "backup_db = use shared/db.dcf\n" in rf.stdout, rf.stdout
+        assert "  use routes/health.dcf\n" in rf.stdout, rf.stdout
+        assert "name = chirp" not in rf.stdout, f"fmt should not inline imported keys:\n{rf.stdout}"
+        assert "enabled = true" not in rf.stdout, f"fmt should not inline untouched imported nested keys:\n{rf.stdout}"
+        prod_fmt = d / "prod_fmt.dcf"
+        prod_fmt.write_text(rf.stdout, encoding="utf-8")
+        assert run(DCF, "fmt", "--check", str(prod_fmt)).returncode == 0, f"data use fmt not idempotent:\n{rf.stdout}"
+        assert json.loads(run(DCF, "json", str(prod_fmt)).stdout) == outputs[0]
+
+        # 5. LSP: 0 diagnostics with schema + go-to-definition on root & value `use` + local-only document symbols
+        proc = subprocess.Popen([DCF, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
+            _ = recv_lsp(proc)
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
+
+            prod_text = prod.read_text(encoding="utf-8")
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": prod.as_uri(), "languageId": "dcf", "version": 1, "text": prod_text}}})
+            pub = recv_lsp(proc)
+            assert pub["params"]["diagnostics"] == [], pub
+
+            # Definition on `use base.dcf` (line 1)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition",
+                            "params": {"textDocument": {"uri": prod.as_uri()}, "position": {"line": 1, "character": 6}}})
+            def_base = recv_lsp(proc)
+            assert def_base["result"]["uri"] == (d / "base.dcf").as_uri(), def_base
+
+            # Definition on `backup_db = use shared/db.dcf` (line 9)
+            backup_line = next(i for i, ln in enumerate(prod_text.splitlines()) if ln.startswith("backup_db"))
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 3, "method": "textDocument/definition",
+                            "params": {"textDocument": {"uri": prod.as_uri()}, "position": {"line": backup_line, "character": 16}}})
+            def_db = recv_lsp(proc)
+            assert def_db["result"]["uri"] == (d / "shared" / "db.dcf").as_uri(), def_db
+
+            # Document symbols should not include untouched imported `name` or `region`
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 4, "method": "textDocument/documentSymbol",
+                            "params": {"textDocument": {"uri": prod.as_uri()}}})
+            syms = recv_lsp(proc)
+            sym_names = {s["name"] for s in syms["result"]}
+            assert "port" in sym_names and "backup_db" in sym_names and "name" not in sym_names, sym_names
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": None})
+            _ = recv_lsp(proc)
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+        finally:
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    print("PASS data use imports (dcf + dcf-c + overlay overrides + value/list use + fmt + lsp)")
+
+
 test_merge_and_resolve()
 test_fmt()
 test_init()
@@ -943,3 +1102,4 @@ test_lsp()
 test_hardening()
 test_schema_imports_and_multi_schema()
 test_freeform_and_any()
+test_data_use_imports()

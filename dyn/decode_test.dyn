@@ -470,3 +470,69 @@ fn test_any_and_raw_value_decode() {
   testing.expect(dcf.int64(dcf.get(cfg.extra, "count")) == 3, "extra.count decoded")
   testing.expect(cfg.metadata != nil && cfg.metadata.kind == dcf.Kind.Table && cfg.metadata.count == 0, "any default decoded")
 }
+
+fn mem_data_loader(arena: *mem.Arena, user: rawptr, from_path: []const u8, import_path: []const u8) dcf.SchemaLoadResult {
+  _ = arena
+  _ = user
+  _ = from_path
+  if bytes.equal(import_path, "base.dcf") {
+    return dcf.SchemaLoadResult{
+      source: "name = base_app\nport = 8080\ndatabase { host = localhost, path = base.db }\n",
+      resolved_path: "base.dcf",
+      ok: true,
+    }
+  }
+  if bytes.equal(import_path, "db.dcf") {
+    return dcf.SchemaLoadResult{
+      source: "host = db.internal\npath = prod.db\n",
+      resolved_path: "db.dcf",
+      ok: true,
+    }
+  }
+  if bytes.equal(import_path, "cyc_a.dcf") {
+    return dcf.SchemaLoadResult{ source: "use cyc_b.dcf\n", resolved_path: "cyc_a.dcf", ok: true }
+  }
+  if bytes.equal(import_path, "cyc_b.dcf") {
+    return dcf.SchemaLoadResult{ source: "use cyc_a.dcf\n", resolved_path: "cyc_b.dcf", ok: true }
+  }
+  return dcf.SchemaLoadResult{ ok: false, error_message: "missing test data file" }
+}
+
+struct UseDb {
+  host: []const u8,
+  path: []const u8,
+}
+
+struct UseSettings {
+  name: []const u8,
+  port: u16,
+  database: UseDb,
+  backup: UseDb,
+}
+
+fn test_data_use_imports() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+  loader := dcf.SchemaLoader{ load: mem_data_loader, user: nil }
+
+  src := "use base.dcf\nport = 443\ndatabase.path = override.db\nbackup = use db.dcf\n"
+  s := UseSettings{}
+  dcf.read_with_loader(arena, src, "prod.dcf", &loader, nil, &s, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  testing.expect(bytes.equal(s.name, "base_app"), "inherited name from use")
+  testing.expect(s.port == 443, "overridden port")
+  testing.expect(bytes.equal(s.database.host, "localhost"), "preserved nested table key")
+  testing.expect(bytes.equal(s.database.path, "override.db"), "overridden dotted key")
+  testing.expect(bytes.equal(s.backup.host, "db.internal"), "value-position use decoded")
+
+  // Circular import fails cleanly.
+  cyc := dcf.parse_with_loader(arena, "use cyc_a.dcf\n", "root.dcf", &loader, &problem) catch nil
+  testing.expect(cyc == nil, "circular data use fails")
+
+  // Without a loader, `use` fails cleanly.
+  noload := dcf.parse(arena, "use base.dcf\n", &problem) catch nil
+  testing.expect(noload == nil, "data use without loader fails")
+}

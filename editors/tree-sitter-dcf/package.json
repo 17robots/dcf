@@ -1,6 +1,6 @@
 {
   "name": "tree-sitter-dcf",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Tree-sitter grammar for DCF 0.3 configuration and schema files",
   "license": "MIT",
   "main": "bindings/node",

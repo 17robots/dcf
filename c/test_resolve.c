@@ -52,6 +52,10 @@ static int test_c_loader(void *user, const char *from_path, const char *import_p
   else if (strcmp(import_path, "app.schema.dcf") == 0) src = "use types.schema.dcf\nhost: string = localhost\nport: Port = 8080\n";
   else if (strcmp(import_path, "cycle_a.schema.dcf") == 0) src = "use cycle_b.schema.dcf\n";
   else if (strcmp(import_path, "cycle_b.schema.dcf") == 0) src = "use cycle_a.schema.dcf\n";
+  else if (strcmp(import_path, "data_base.dcf") == 0) src = "name = base_app\nport = 8080\ndb { host = local.db, port = 5432 }\n";
+  else if (strcmp(import_path, "data_db.dcf") == 0) src = "host = replica.db\nport = 5432\n";
+  else if (strcmp(import_path, "data_cyc_a.dcf") == 0) src = "use data_cyc_b.dcf\n";
+  else if (strcmp(import_path, "data_cyc_b.dcf") == 0) src = "use data_cyc_a.dcf\n";
   if (!src) {
     snprintf(err_buf, err_cap, "missing %s", import_path);
     return 0;
@@ -167,6 +171,27 @@ int main(void) {
   assert(dcf_schema_parse("x: any min 1\n", 13, &bad_any, &problem) == DCF_SCHEMA);
   assert(dcf_schema_parse("type any = string\n", 18, &bad_any, &problem) == DCF_SCHEMA);
 
-  puts("PASS dcf_resolve, dcf_merge, dcf_check_all, union resolve, schema use imports, schema merge, and any");
+  /* Data `use <path>` imports with overlay overrides, value-position use, and cycle detection. */
+  dcf_document *use_doc = NULL;
+  const char *use_data =
+    "use data_base.dcf\n"
+    "port = 443\n"
+    "db.host = prod.db\n"
+    "backup = use data_db.dcf\n";
+  assert(dcf_parse_with_loader(use_data, strlen(use_data), "prod.dcf", test_c_loader, NULL, &use_doc, &problem) == DCF_OK);
+  assert(strcmp(dcf_string(dcf_get(dcf_root(use_doc), "name"), NULL), "base_app") == 0);
+  assert(dcf_uint64(dcf_get(dcf_root(use_doc), "port")) == 443);
+  assert(strcmp(dcf_string(dcf_get(dcf_get(dcf_root(use_doc), "db"), "host"), NULL), "prod.db") == 0);
+  assert(dcf_uint64(dcf_get(dcf_get(dcf_root(use_doc), "db"), "port")) == 5432);
+  assert(strcmp(dcf_string(dcf_get(dcf_get(dcf_root(use_doc), "backup"), "host"), NULL), "replica.db") == 0);
+  dcf_free(use_doc);
+
+  dcf_document *bad_use = NULL;
+  assert(dcf_parse_with_loader("use data_cyc_a.dcf\n", 19, "root.dcf", test_c_loader, NULL, &bad_use, &problem) == DCF_SYNTAX);
+  assert(bad_use == NULL);
+  assert(dcf_parse("use data_base.dcf\n", 18, &bad_use, &problem) == DCF_SYNTAX);
+  assert(bad_use == NULL);
+
+  puts("PASS dcf_resolve, dcf_merge, dcf_check_all, union resolve, schema use imports, schema merge, any, and data use");
   return 0;
 }

@@ -29,6 +29,13 @@ pub fn read<T>(arena: *mem.Arena, source: []const u8, rules: *const Schema, targ
   try decode(arena, document, rules, target, problem)
 }
 
+// Like read, resolving `use <path>` data imports via loader.
+pub fn read_with_loader<T>(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const SchemaLoader, rules: *const Schema, target: *T, problem: *Problem) !Err {
+  document := try parse_with_loader(arena, source, base_path, loader, problem)
+  if rules != nil { try check(arena, document, rules, problem) }
+  try decode(arena, document, rules, target, problem)
+}
+
 // Fills target from value, a table, by field name. Strings borrow the parse
 // arena; lists, maps and optional pointers allocate on arena. A field whose
 // key is absent keeps its value, or takes the schema's default. Without a

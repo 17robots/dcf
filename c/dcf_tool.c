@@ -1061,7 +1061,11 @@ int main(int argc, char **argv) {
       return 1;
     }
     dcf_document *layer = NULL;
-    if (dcf_parse(text, length, &layer, &problem) != DCF_OK) {
+    char *norm_path = strcmp(files[i], "-") == 0 ? NULL : normalize_path_c(files[i]);
+    dcf_status parse_st = dcf_parse_with_loader(text, length, norm_path ? norm_path : "",
+                                                c_schema_loader, NULL, &layer, &problem);
+    free(norm_path);
+    if (parse_st != DCF_OK) {
       free(text);
       free(first_text);
       dcf_free(document);

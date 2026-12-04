@@ -237,10 +237,18 @@ fn fmt_emit_trailing_comments(f: *Formatter, after_line: usize, skip_docs: bool)
 fn fmt_last_line_of(v: *const dcf.Value) usize {
   best := v.line
   if v.key_line > best { best = v.key_line }
+  if v.use_path.len > 0 { return best }
+  u := v.uses
+  for u != nil {
+    if u.line > best { best = u.line }
+    u = u.next
+  }
   child := v.first
   for child != nil {
-    sub := fmt_last_line_of(child)
-    if sub > best { best = sub }
+    if !child.from_use {
+      sub := fmt_last_line_of(child)
+      if sub > best { best = sub }
+    }
     child = child.next
   }
   return best
@@ -313,11 +321,13 @@ fn is_scalar_kind(k: dcf.Kind) bool {
 }
 
 fn can_inline_table(v: *const dcf.Value) bool {
+  if v.uses != nil || v.use_path.len > 0 { return false }
   if v.count == 0 { return true }
   if v.count > 4 { return false }
   total: usize = 0
   m := v.first
   for m != nil {
+    if m.from_use || m.use_path.len > 0 { return false }
     if !is_scalar_kind(m.kind) { return false }
     if m.kind == dcf.Kind.String && bytes.contains(m.text, "\n") { return false }
     total += m.key.len + m.text.len + 6
@@ -373,7 +383,22 @@ fn fmt_block_string(f: *Formatter, text: []const u8, indent: usize) {
   fmt_put(f, "\"\"\"")
 }
 
+fn fmt_table_has_own(table: *const dcf.Value) bool {
+  if table.uses != nil { return true }
+  m := table.first
+  for m != nil {
+    if !m.from_use { return true }
+    m = m.next
+  }
+  return false
+}
+
 fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize) {
+  if v.use_path.len > 0 {
+    fmt_put(f, "use ")
+    fmt_use_path(f, v.use_path)
+    return
+  }
   case v.kind {
     dcf.Kind.String => {
       safe_block := bytes.contains(v.text, "\n") && !bytes.contains(v.text, "\"\"\"") &&
@@ -427,7 +452,7 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize) {
       fmt_put(f, "]")
     }
     dcf.Kind.Table => {
-      if v.count == 0 {
+      if !fmt_table_has_own(v) {
         fmt_put(f, "{}")
         return
       }
@@ -454,14 +479,44 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize) {
 }
 
 fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top: bool) {
-  m := table.first
   first := true
+  has_uses := table.uses != nil
+  u := table.uses
+  for u != nil {
+    fmt_emit_comments(f, u.line, indent, first, top, false)
+    fmt_indent(f, indent)
+    fmt_put(f, "use ")
+    fmt_use_path(f, u.path)
+    ic := fmt_inline_comment(f, u.line)
+    if ic.len > 0 {
+      fmt_put(f, " ")
+      fmt_put(f, ic)
+    }
+    fmt_put(f, "\n")
+    first = false
+    u = u.next
+  }
+  has_own_members := false
+  chk := table.first
+  for chk != nil {
+    if !chk.from_use {
+      has_own_members = true
+      break
+    }
+    chk = chk.next
+  }
+  if top && has_uses && has_own_members { fmt_put(f, "\n") }
+  m := table.first
   for m != nil {
+    if m.from_use {
+      m = m.next
+      continue
+    }
     fmt_emit_comments(f, m.key_line, indent, first, top, false)
     fmt_indent(f, indent)
     fmt_put(f, key_text(f.arena, m.key))
-    if m.kind == dcf.Kind.Table {
-      if m.count == 0 {
+    if m.kind == dcf.Kind.Table && m.use_path.len == 0 {
+      if !fmt_table_has_own(m) {
         close_empty: usize = 0
         if fmt_block_tail_range(f, m.key_line, m.key_line, false, &close_empty) != 0 {
           fmt_put(f, " {\n")
@@ -487,7 +542,7 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
     } else {
       fmt_put(f, " = ")
       fmt_value(f, m, indent)
-      if is_scalar_kind(m.kind) || (m.kind == dcf.Kind.List && can_inline_list(f, m)) {
+      if m.use_path.len > 0 || is_scalar_kind(m.kind) || (m.kind == dcf.Kind.List && can_inline_list(f, m)) {
         ic := fmt_inline_comment(f, m.key_line)
         if ic.len > 0 {
           fmt_put(f, " ")
@@ -502,9 +557,13 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
 }
 
 pub fn format_data(arena: *mem.Arena, source: []const u8, problem: *dcf.Problem) []const u8!dcf.Err {
-  root := try dcf.parse(arena, source, problem)
+  return try format_data_with_loader(arena, source, "", nil, problem)
+}
+
+pub fn format_data_with_loader(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const dcf.SchemaLoader, problem: *dcf.Problem) []const u8!dcf.Err {
+  root := try dcf.parse_with_loader(arena, source, base_path, loader, problem)
   f := Formatter{ arena: arena, source: source, starts: line_starts(arena, source) }
-  if root.first == nil {
+  if !fmt_table_has_own(root) {
     last := f.starts.len
     for last >= 1 && fmt_line_text(&f, last).len == 0 {
       last -= 1

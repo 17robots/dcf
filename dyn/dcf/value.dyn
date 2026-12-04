@@ -29,6 +29,11 @@ pub struct Value {
   key_line: usize,
   key_column: usize,
   dotted: bool,
+  from_use: bool,
+  use_path: []const u8,
+  use_resolved: []const u8,
+  source_path: []const u8,
+  uses: *UseDecl,
 }
 
 // The value of a key that is absent, or of a list position past the end.

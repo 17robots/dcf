@@ -35,18 +35,18 @@ int main(void) {
       dcf_resolve(doc, schema, &problem) != DCF_OK) {
     fprintf(stderr, "config:%u:%u: %s: %s\n",
             problem.line, problem.column, problem.path, problem.message);
-    dcf_document_free(doc);
+    dcf_free(doc);
     dcf_schema_free(schema);
     return 1;
   }
 
   const dcf_value *root = dcf_root(doc);
   printf("name=%s port=%llu timeout_ns=%llu\n",
-         dcf_string(dcf_get(root, "name")),
+         dcf_string(dcf_get(root, "name"), NULL),
          (unsigned long long)dcf_uint64(dcf_get(root, "port")),
-         (unsigned long long)dcf_uint64(dcf_get(root, "timeout")));
+         (unsigned long long)dcf_duration_ns(dcf_get(root, "timeout")));
 
-  dcf_document_free(doc);
+  dcf_free(doc);
   dcf_schema_free(schema);
   return 0;
 }
@@ -62,16 +62,17 @@ cc -std=c99 -Wall -Wextra -Wpedantic -O2 main.c -lm -o app
 
 | Function | Purpose |
 | --- | --- |
-| `dcf_parse(text, len, &doc, &problem)` | Parse a DCF data document |
+| `dcf_parse(text, len, &doc, &problem)` | Parse a standalone DCF data document |
+| `dcf_parse_with_loader(text, len, base_path, loader, ctx, &doc, &problem)` | Parse a data document resolving `use <path>` imports (0.4.4+) |
 | `dcf_schema_parse(text, len, &schema, &problem)` | Parse a standalone `.schema.dcf` document |
-| `dcf_schema_parse_with_loader(text, len, loader, ctx, &schema, &problem)` | Parse a schema resolving `use <path>` imports (0.4.2+) |
-| `dcf_schema_merge(schemas, count, &merged, &problem)` | Merge multiple schemas with conflict checking (0.4.2+) |
-| `dcf_merge(base, overlay, &merged, &problem)` | Merge overlay data document onto base |
+| `dcf_schema_parse_with_loader(text, len, base_path, loader, ctx, &schema, &problem)` | Parse a schema resolving `use <path>` imports (0.4.2+) |
+| `dcf_schema_merge(base, extra, &merged, &problem)` | Merge two schemas with conflict checking (0.4.2+) |
+| `dcf_merge(base, overlay)` | Merge overlay data table onto base in place |
 | `dcf_resolve(doc, schema, &problem)` | Validate against schema and materialize default values |
-| `dcf_check_all(doc, schema, problems, capacity, &total)` | Collect every schema violation in one pass |
+| `dcf_check_all(root, schema, on_problem, ctx)` | Collect every schema violation in one pass |
 | `dcf_get(table, key)` / `dcf_at(list, idx)` | Traverse tables and lists |
-| `dcf_string` / `dcf_bool` / `dcf_int64` / `dcf_uint64` / `dcf_double` | Typed value accessors |
-| `dcf_document_free(doc)` / `dcf_schema_free(schema)` | Free all memory owned by a document or schema |
+| `dcf_string` / `dcf_bool` / `dcf_int64` / `dcf_uint64` / `dcf_float64` / `dcf_duration_ns` / `dcf_size_bytes` | Typed value accessors |
+| `dcf_free(doc)` / `dcf_schema_free(schema)` | Free all memory owned by a document or schema |
 
 ## Memory and safety
 

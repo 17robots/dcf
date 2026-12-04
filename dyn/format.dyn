@@ -485,7 +485,7 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
   for u != nil {
     fmt_emit_comments(f, u.line, indent, first, top, false)
     fmt_indent(f, indent)
-    fmt_put(f, "use ")
+    if u.is_extend { fmt_put(f, "extend ") } else { fmt_put(f, "use ") }
     fmt_use_path(f, u.path)
     ic := fmt_inline_comment(f, u.line)
     if ic.len > 0 {
@@ -561,7 +561,7 @@ pub fn format_data(arena: *mem.Arena, source: []const u8, problem: *dcf.Problem)
 }
 
 pub fn format_data_with_loader(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const dcf.SchemaLoader, problem: *dcf.Problem) []const u8!dcf.Err {
-  root := try dcf.parse_with_loader(arena, source, base_path, loader, problem)
+  root := try dcf.parse_tree_with_loader(arena, source, base_path, loader, problem)
   f := Formatter{ arena: arena, source: source, starts: line_starts(arena, source) }
   if !fmt_table_has_own(root) {
     last := f.starts.len
@@ -614,7 +614,7 @@ fn fmt_use_path(f: *Formatter, path: []const u8) {
 fn fmt_use_decl(f: *Formatter, u: *const dcf.UseDecl, indent: usize, first: bool, top: bool) {
   fmt_emit_comments(f, u.line, indent, first, top, true)
   fmt_indent(f, indent)
-  fmt_put(f, "use ")
+  if u.is_extend { fmt_put(f, "extend ") } else { fmt_put(f, "use ") }
   fmt_use_path(f, u.path)
   ic := fmt_inline_comment(f, u.line)
   if ic.len > 0 {

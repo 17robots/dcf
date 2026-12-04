@@ -104,9 +104,9 @@ storage: LocalStorage | S3Storage
 
 DCF automatically validates the matching variant based on `kind`, powers variant-aware `dcf lsp` completion, and exports a JSON Schema `oneOf`.
 
-## Schema `use` imports (DCF 0.4.2+)
+## Schema `use` and `extend` imports
 
-Split large schemas across files with `use <path>`. Imported paths resolve relative to the current schema file (circular imports, missing files, and key/alias conflicts are hard errors):
+Split schemas across files with **`use <path>`** (strict composition — key/alias conflicts are hard errors) or inherit and override a base schema with **`extend <path>`** (at root or inside any `{ ... }` table block):
 
 ```dcf
 // common.schema.dcf
@@ -123,15 +123,23 @@ port: Port = 5432
 
 ```dcf
 // app.schema.dcf
-// 1. Splice fields and type aliases at root:
+// 1. Strict composition (conflicts error):
 use common.schema.dcf
 
-// 2. Use an imported schema directly as a field type:
-database: use db.schema.dcf
+// 2. Extend a base schema and override defaults or add fields inside a block:
+database: {
+  extend db.schema.dcf
+  port: Port = 5433
+  pool_size: u16 = 16
+  tls?: use tls.schema.dcf
+}
 
-// 3. Or compose inside table blocks / unions:
+// 3. Or use an imported schema directly as a field type / union:
+// backup_db: use db.schema.dcf
 // storage: use local.schema.dcf | use s3.schema.dcf
 ```
+
+`use` and `extend` follow the exact same rules in both `.dcf` data files and `.schema.dcf` schema files: `use` is strict composition, and `extend` is explicit inheritance/override.
 
 ## Multiple `//@schema` merging (DCF 0.4.2+)
 

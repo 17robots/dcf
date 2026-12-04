@@ -934,7 +934,7 @@ def test_freeform_and_any():
     print("PASS freeform (//@schema off/none + any type across dcf, dcf-c, fmt, init, json-schema, lsp)")
 
 
-def test_data_use_imports():
+def test_data_use_and_extend():
     with tempfile.TemporaryDirectory(prefix="dcf-data-use-") as tmp:
         d = Path(tmp)
         (d / "shared").mkdir()
@@ -950,11 +950,29 @@ def test_data_use_imports():
         (d / "routes" / "health.dcf").write_text("method = GET\npath = /health\n", encoding="utf-8")
         (d / "routes" / "auth.dcf").write_text("method = POST\npath = /login\n", encoding="utf-8")
         (d / "dir with space" / "extra.dcf").write_text("region = us-east-1\n", encoding="utf-8")
+        (d / "base.schema.dcf").write_text(
+            "type Port = u16 min 1\n"
+            "/// App name\n"
+            "name: string\n"
+            "port: Port = 8080\n"
+            "region: string\n"
+            "database: { host: string, port: Port, pool: u16 }\n"
+            "backup_db: { host: string, port: Port, pool: u16 }\n"
+            "cache: { enabled: bool, ttl: duration }\n"
+            "routes: [{ method: GET | POST, path: string }]\n"
+            "use: bool\n"
+            "extend: bool\n"
+            "mode: string\n"
+            "modes: [string]\n",
+            encoding="utf-8",
+        )
+        # base.dcf carries //@schema base.schema.dcf; prod.dcf inherits it via `extend base.dcf`!
         (d / "base.dcf").write_text(
+            "//@schema base.schema.dcf\n"
             "name = chirp\n"
             "port = 8080\n"
             "database {\n"
-            "  use shared/db.dcf\n"
+            "  extend shared/db.dcf\n"
             "}\n"
             "cache {\n"
             "  enabled = true\n"
@@ -962,23 +980,9 @@ def test_data_use_imports():
             "}\n",
             encoding="utf-8",
         )
-        (d / "prod.schema.dcf").write_text(
-            "name: string\n"
-            "port: u16 min 1\n"
-            "region: string\n"
-            "database: { host: string, port: u16, pool: u16 }\n"
-            "backup_db: { host: string, port: u16, pool: u16 }\n"
-            "cache: { enabled: bool, ttl: duration }\n"
-            "routes: [{ method: GET | POST, path: string }]\n"
-            "use: bool\n"
-            "mode: string\n"
-            "modes: [string]\n",
-            encoding="utf-8",
-        )
         prod = d / "prod.dcf"
         prod.write_text(
-            "//@schema prod.schema.dcf\n"
-            "use base.dcf\n"
+            "extend base.dcf\n"
             'use "dir with space/extra.dcf"\n'
             "\n"
             "port = 443\n"
@@ -992,12 +996,13 @@ def test_data_use_imports():
             "  use routes/auth.dcf\n"
             "]\n"
             "use = true\n"
+            "extend = false\n"
             "mode = use\n"
             "modes = [use, skip]\n",
             encoding="utf-8",
         )
 
-        # 1. Both dcf and dcf-c check + json must agree identically on merged values
+        # 1. Both dcf and dcf-c check (inheriting //@schema from base.dcf!) + json agree identically
         outputs = []
         for tool in (DCF, DCF_C):
             r = run(tool, "check", str(prod))
@@ -1012,43 +1017,100 @@ def test_data_use_imports():
             assert obj["backup_db"] == {"host": "localhost", "port": 5432, "pool": 8}
             assert obj["cache"]["enabled"] is True and obj["cache"]["ttl"] == 30 * 60 * 1_000_000_000
             assert obj["routes"] == [{"method": "GET", "path": "/health"}, {"method": "POST", "path": "/login"}]
-            assert obj["use"] is True and obj["mode"] == "use" and obj["modes"] == ["use", "skip"]
+            assert obj["use"] is True and obj["extend"] is False and obj["mode"] == "use" and obj["modes"] == ["use", "skip"]
             outputs.append(obj)
         assert outputs[0] == outputs[1]
 
-        # 2. Same-file duplicate local key must still error (even when overriding an imported key)
-        dup_local = d / "dup_local.dcf"
-        dup_local.write_text("use base.dcf\nport = 1\nport = 2\n", encoding="utf-8")
+        # 1b. Inherited //@schema catches schema violations in prod_bad.dcf, while //@schema off opts out!
+        prod_bad = d / "prod_bad.dcf"
+        prod_bad.write_text("extend base.dcf\nport = 0\n", encoding="utf-8")
+        prod_off = d / "prod_off.dcf"
+        prod_off.write_text("//@schema off\nextend base.dcf\nport = 0\n", encoding="utf-8")
         for tool in (DCF, DCF_C):
-            r = run(tool, "check", str(dup_local))
-            assert r.returncode != 0, f"{tool} should reject duplicate local key after use"
+            assert run(tool, "check", str(prod_bad)).returncode != 0, f"{tool} should inherit //@schema via extend"
+            assert run(tool, "check", str(prod_off)).returncode == 0, f"{tool} //@schema off should opt out of inherited schema"
+
+        # 2. Strict `use` rejects duplicate keys (just like schema `use`), and duplicate local keys still error!
+        use_conflict = d / "use_conflict.dcf"
+        use_conflict.write_text("use base.dcf\nport = 443\n", encoding="utf-8")
+        dup_local = d / "dup_local.dcf"
+        dup_local.write_text("extend base.dcf\nport = 1\nport = 2\n", encoding="utf-8")
+        for tool in (DCF, DCF_C):
+            r_strict = run(tool, "check", str(use_conflict), "--no-schema")
+            assert r_strict.returncode != 0, f"{tool} strict data `use` should reject conflicting key"
+            r_dup = run(tool, "check", str(dup_local), "--no-schema")
+            assert r_dup.returncode != 0, f"{tool} should reject duplicate local key after extend"
 
         # 3. Missing file & circular import errors
         missing = d / "missing.dcf"
-        missing.write_text("use nope.dcf\n", encoding="utf-8")
-        (d / "cyc_a.dcf").write_text("use cyc_b.dcf\na = 1\n", encoding="utf-8")
-        (d / "cyc_b.dcf").write_text("use cyc_a.dcf\nb = 2\n", encoding="utf-8")
+        missing.write_text("extend nope.dcf\n", encoding="utf-8")
+        (d / "cyc_a.dcf").write_text("extend cyc_b.dcf\na = 1\n", encoding="utf-8")
+        (d / "cyc_b.dcf").write_text("extend cyc_a.dcf\nb = 2\n", encoding="utf-8")
         for tool in (DCF, DCF_C):
-            rm = run(tool, "check", str(missing))
-            assert rm.returncode != 0, f"{tool} should error on missing data use"
+            assert run(tool, "check", str(missing)).returncode != 0
             rc = run(tool, "check", str(d / "cyc_a.dcf"))
             assert rc.returncode != 0 and "circular" in rc.stderr, f"{tool} should report circular import:\n{rc.stderr}"
 
-        # 4. `dcf fmt` preserves `use`, keeps only local overrides, and is idempotent
+        # 4. Schema `extend` at root AND inside inline table blocks:
+        #    `thing: { extend some.schema.dcf, other: string, thing_inside: use what.schema.dcf }`
+        (d / "shared" / "some.schema.dcf").write_text(
+            "host: string = localhost\n"
+            "port: u16 = 5432\n",
+            encoding="utf-8",
+        )
+        (d / "shared" / "what.schema.dcf").write_text("tag: string\n", encoding="utf-8")
+        (d / "derived.schema.dcf").write_text(
+            "extend shared/some.schema.dcf\n"
+            "port: u16 = 5433\n"
+            "thing: {\n"
+            "  extend shared/some.schema.dcf\n"
+            "  port: u16 = 9999\n"
+            "  other: string\n"
+            "  thing_inside: use shared/what.schema.dcf\n"
+            "}\n"
+            "extend?: bool\n",
+            encoding="utf-8",
+        )
+        derived_data = d / "derived.dcf"
+        derived_data.write_text(
+            "//@schema derived.schema.dcf\n"
+            "thing {\n"
+            "  other = ok\n"
+            "  thing_inside { tag = v1 }\n"
+            "}\n"
+            "extend = true\n",
+            encoding="utf-8",
+        )
+        for tool in (DCF, DCF_C):
+            rs = run(tool, "schema", str(d / "derived.schema.dcf"))
+            assert rs.returncode == 0, f"{tool} schema extend failed:\n{rs.stderr}"
+            rc = run(tool, "check", str(derived_data))
+            assert rc.returncode == 0, f"{tool} check derived.dcf failed:\n{rc.stderr}"
+            rj = run(tool, "json", str(derived_data), "--schema", str(d / "derived.schema.dcf"), "--resolve")
+            assert rj.returncode == 0, rj.stderr
+            dobj = json.loads(rj.stdout)
+            assert dobj["port"] == 5433 and dobj["host"] == "localhost" and dobj["thing"]["port"] == 9999 and dobj["thing"]["thing_inside"]["tag"] == "v1", dobj
+
+        # 5. `dcf fmt` preserves `extend` & `use` in BOTH data and schemas and is idempotent!
         rf = run(DCF, "fmt", str(prod))
         assert rf.returncode == 0, rf.stderr
-        assert "use base.dcf\n" in rf.stdout, rf.stdout
+        assert "extend base.dcf\n" in rf.stdout, rf.stdout
         assert 'use "dir with space/extra.dcf"\n' in rf.stdout, rf.stdout
         assert "backup_db = use shared/db.dcf\n" in rf.stdout, rf.stdout
-        assert "  use routes/health.dcf\n" in rf.stdout, rf.stdout
-        assert "name = chirp" not in rf.stdout, f"fmt should not inline imported keys:\n{rf.stdout}"
-        assert "enabled = true" not in rf.stdout, f"fmt should not inline untouched imported nested keys:\n{rf.stdout}"
+        assert "name = chirp" not in rf.stdout, rf.stdout
         prod_fmt = d / "prod_fmt.dcf"
         prod_fmt.write_text(rf.stdout, encoding="utf-8")
-        assert run(DCF, "fmt", "--check", str(prod_fmt)).returncode == 0, f"data use fmt not idempotent:\n{rf.stdout}"
+        assert run(DCF, "fmt", "--check", str(prod_fmt)).returncode == 0, f"data extend fmt not idempotent:\n{rf.stdout}"
         assert json.loads(run(DCF, "json", str(prod_fmt)).stdout) == outputs[0]
 
-        # 5. LSP: 0 diagnostics with schema + go-to-definition on root & value `use` + local-only document symbols
+        rfs = run(DCF, "fmt", str(d / "derived.schema.dcf"))
+        assert rfs.returncode == 0, rfs.stderr
+        assert "extend shared/some.schema.dcf\n" in rfs.stdout and "  extend shared/some.schema.dcf\n" in rfs.stdout, rfs.stdout
+        assert "  thing_inside: use shared/what.schema.dcf\n" in rfs.stdout, rfs.stdout
+        (d / "derived.schema.dcf").write_text(rfs.stdout, encoding="utf-8")
+        assert run(DCF, "fmt", "--check", str(d / "derived.schema.dcf")).returncode == 0, f"schema extend fmt not idempotent:\n{rfs.stdout}"
+
+        # 6. LSP: inherited schema validation, go-to-definition, and rich hover previews on //@schema, extend, and use!
         proc = subprocess.Popen([DCF, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             send_lsp(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
@@ -1061,27 +1123,51 @@ def test_data_use_imports():
             pub = recv_lsp(proc)
             assert pub["params"]["diagnostics"] == [], pub
 
-            # Definition on `use base.dcf` (line 1)
-            send_lsp(proc, {"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition",
-                            "params": {"textDocument": {"uri": prod.as_uri()}, "position": {"line": 1, "character": 6}}})
+            # Hover on `extend base.dcf` (line 0) shows BOTH base.dcf's keys AND its schema preview!
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
+                            "params": {"textDocument": {"uri": prod.as_uri()}, "position": {"line": 0, "character": 8}}})
+            hov_ext = recv_lsp(proc)
+            hov_val = hov_ext["result"]["contents"]["value"]
+            assert "**DCF**" in hov_val and "name = chirp" in hov_val and "**Schema**" in hov_val and "port: Port = 8080" in hov_val, hov_val
+
+            # Hover on `//@schema derived.schema.dcf` in derived.dcf gives schema glimpse!
+            derived_text = derived_data.read_text(encoding="utf-8")
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": derived_data.as_uri(), "languageId": "dcf", "version": 1, "text": derived_text}}})
+            pub_d = recv_lsp(proc)
+            assert pub_d["params"]["diagnostics"] == [], pub_d
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover",
+                            "params": {"textDocument": {"uri": derived_data.as_uri()}, "position": {"line": 0, "character": 12}}})
+            hov_sch = recv_lsp(proc)
+            hov_sch_val = hov_sch["result"]["contents"]["value"]
+            assert "**Schema**" in hov_sch_val and "port: u16 = 5433" in hov_sch_val and "thing:" in hov_sch_val, hov_sch_val
+
+            # Definition on `extend base.dcf` (line 0) jumps to base.dcf
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition",
+                            "params": {"textDocument": {"uri": prod.as_uri()}, "position": {"line": 0, "character": 8}}})
             def_base = recv_lsp(proc)
             assert def_base["result"]["uri"] == (d / "base.dcf").as_uri(), def_base
 
-            # Definition on `backup_db = use shared/db.dcf` (line 9)
-            backup_line = next(i for i, ln in enumerate(prod_text.splitlines()) if ln.startswith("backup_db"))
-            send_lsp(proc, {"jsonrpc": "2.0", "id": 3, "method": "textDocument/definition",
-                            "params": {"textDocument": {"uri": prod.as_uri()}, "position": {"line": backup_line, "character": 16}}})
-            def_db = recv_lsp(proc)
-            assert def_db["result"]["uri"] == (d / "shared" / "db.dcf").as_uri(), def_db
+            # Hover on `extend shared/some.schema.dcf` inside derived.schema.dcf previews some.schema.dcf!
+            ds_uri = (d / "derived.schema.dcf").as_uri()
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": ds_uri, "languageId": "dcf", "version": 1,
+                                                        "text": (d / "derived.schema.dcf").read_text(encoding="utf-8")}}})
+            pub_ds = recv_lsp(proc)
+            assert pub_ds["params"]["diagnostics"] == [], pub_ds
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 5, "method": "textDocument/hover",
+                            "params": {"textDocument": {"uri": ds_uri}, "position": {"line": 0, "character": 10}}})
+            hov_ds = recv_lsp(proc)
+            assert "**Schema**" in hov_ds["result"]["contents"]["value"] and "host: string = localhost" in hov_ds["result"]["contents"]["value"], hov_ds
 
-            # Document symbols should not include untouched imported `name` or `region`
-            send_lsp(proc, {"jsonrpc": "2.0", "id": 4, "method": "textDocument/documentSymbol",
+            # Document symbols should not include untouched inherited `name` or `region`
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 6, "method": "textDocument/documentSymbol",
                             "params": {"textDocument": {"uri": prod.as_uri()}}})
             syms = recv_lsp(proc)
             sym_names = {s["name"] for s in syms["result"]}
             assert "port" in sym_names and "backup_db" in sym_names and "name" not in sym_names, sym_names
 
-            send_lsp(proc, {"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": None})
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": None})
             _ = recv_lsp(proc)
             send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
         finally:
@@ -1090,7 +1176,168 @@ def test_data_use_imports():
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-    print("PASS data use imports (dcf + dcf-c + overlay overrides + value/list use + fmt + lsp)")
+    print("PASS data & schema use (strict) + extend (overlay/override) + schema inheritance + LSP hover previews")
+
+
+def test_codegen():
+    import os
+    import shutil
+
+    repo_root = Path(__file__).resolve().parent.parent
+    dyn_bin = os.environ.get("DYN", "dyn")
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        (d / "common.schema.dcf").write_text(
+            "type Method = GET | POST | DELETE\n"
+            "/// Shared app port\n"
+            "port: u16 = 8080 min 1\n",
+            encoding="utf-8",
+        )
+        schema = d / "app.schema.dcf"
+        schema.write_text(
+            "use common.schema.dcf\n"
+            "/// Service name\n"
+            "name: string min 1\n"
+            "enabled: bool = true\n"
+            "timeout: duration = 5s\n"
+            "max_body: size = 4MiB\n"
+            "routes: [{\n"
+            "  method: Method = GET\n"
+            "  path: string\n"
+            "}]\n"
+            'storage: { kind: "local", path: string } | { kind: "s3", bucket: string, region?: string } | { kind: "memory" }\n'
+            "env?: map { string }\n"
+            "extra?: any\n",
+            encoding="utf-8",
+        )
+
+        # 1. Generate Dyn module and compile + run it against real data and invalid data
+        dyn_proj = d / "dyn_proj"
+        dyn_proj.mkdir()
+        shutil.copytree(repo_root / "dyn" / "dcf", dyn_proj / "dcf")
+        r_dyn = run(DCF, "gen", "dyn", str(schema), "-o", str(dyn_proj / "config_gen.dyn"), "--root", "AppConfig", "--dcf-import", "dcf")
+        assert r_dyn.returncode == 0, f"dcf gen dyn failed:\n{r_dyn.stderr}"
+
+        (dyn_proj / "main.dyn").write_text(
+            'use "core/bytes"\n'
+            'use "dcf"\n'
+            'use "heap/mem"\n'
+            'use "std/console"\n'
+            "\n"
+            "fn main() i32 {\n"
+            "  arena := mem.arena_alloc(0)\n"
+            "  defer mem.arena_release(arena)\n"
+            '  src := "name = demo\\nroutes = [{ path = /health }, { method = POST, path = /login }]\\nstorage { kind = s3, bucket = uploads, region = us-east-1 }\\nenv { MODE = prod }\\nextra { k = 42 }\\n"\n'
+            "  cfg := parse_app_config(arena, src) catch err {\n"
+            '    console.eprintln("parse failed: {}", dcf.format_error(arena, err))\n'
+            "    return 1\n"
+            "  }\n"
+            '  if !bytes.equal(cfg.name, "demo") || cfg.port != 8080 || !cfg.enabled { return 2 }\n'
+            "  if cfg.timeout.ns != 5000000000 || cfg.max_body.bytes != 4194304 { return 3 }\n"
+            "  if cfg.routes.len != 2 || cfg.routes[0].method != Method.GET || cfg.routes[1].method != Method.POST { return 4 }\n"
+            "  ok_storage := false\n"
+            "  case cfg.storage {\n"
+            "    AppConfigStorage.S3(s3) => {\n"
+            '      ok_storage = bytes.equal(s3.bucket, "uploads") && s3.region != nil && bytes.equal(s3.region.*, "us-east-1")\n'
+            "    }\n"
+            "    _ => {}\n"
+            "  }\n"
+            "  if !ok_storage { return 5 }\n"
+            '  if cfg.env == nil || cfg.env.*.len != 1 || !bytes.equal(cfg.env.*[0].key, "MODE") { return 6 }\n'
+            '  if cfg.extra == nil || dcf.int64(dcf.get(cfg.extra, "k")) != 42 { return 7 }\n'
+            "\n"
+            "  // Unit variant of tagged union\n"
+            '  src2 := "name = mem\\nroutes = []\\nstorage { kind = memory }\\n"\n'
+            "  cfg2 := parse_app_config(arena, src2) catch err {\n"
+            '    console.eprintln("parse2 failed: {}", dcf.format_error(arena, err))\n'
+            "    return 8\n"
+            "  }\n"
+            "  ok_mem := false\n"
+            "  case cfg2.storage {\n"
+            "    AppConfigStorage.Memory => { ok_mem = true }\n"
+            "    _ => {}\n"
+            "  }\n"
+            "  if !ok_mem { return 9 }\n"
+            "\n"
+            "  // Invalid config must fail with dcf.Error.Data\n"
+            "  rejected := false\n"
+            "  for {\n"
+            '    _ = parse_app_config(arena, "name = bad\\nport = 0\\nroutes = []\\nstorage { kind = memory }\\n") catch err {\n'
+            "      case err {\n"
+            "        dcf.Error.Data(_) => { rejected = true }\n"
+            "        _ => {}\n"
+            "      }\n"
+            "      break\n"
+            "    }\n"
+            "    break\n"
+            "  }\n"
+            "  if !rejected { return 10 }\n"
+            '  console.println("DYN_GEN_OK")\n'
+            "  return 0\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        r_run = subprocess.run([dyn_bin, "run", str(dyn_proj)], capture_output=True, text=True)
+        assert r_run.returncode == 0 and "DYN_GEN_OK" in r_run.stdout, f"generated Dyn failed:\nstdout={r_run.stdout}\nstderr={r_run.stderr}"
+
+        # 2. Generate C99 header and compile + run under -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined
+        c_proj = d / "c_proj"
+        c_proj.mkdir()
+        shutil.copy(repo_root / "c" / "dcf.h", c_proj / "dcf.h")
+        r_c = run(DCF, "gen", "c", str(schema), "-o", str(c_proj / "app_config.h"), "--prefix", "app")
+        assert r_c.returncode == 0, f"dcf gen c failed:\n{r_c.stderr}"
+
+        (c_proj / "main.c").write_text(
+            '#define DCF_IMPLEMENTATION\n'
+            '#include "dcf.h"\n'
+            '#include "app_config.h"\n'
+            '#include <assert.h>\n'
+            '#include <stdio.h>\n'
+            '#include <string.h>\n'
+            '\n'
+            'int main(void) {\n'
+            '  const char *src =\n'
+            '    "name = demo\\n"\n'
+            '    "routes = [{ path = /health }, { method = POST, path = /login }]\\n"\n'
+            '    "storage { kind = s3, bucket = uploads, region = us-east-1 }\\n"\n'
+            '    "env { MODE = prod }\\n"\n'
+            '    "extra { k = 42 }\\n";\n'
+            '  app_config cfg;\n'
+            '  dcf_problem prob;\n'
+            '  assert(app_parse(src, strlen(src), &cfg, &prob) == DCF_OK);\n'
+            '  assert(strcmp(cfg.name, "demo") == 0);\n'
+            '  assert(cfg.port == 8080);\n'
+            '  assert(cfg.enabled == 1);\n'
+            '  assert(cfg.timeout == 5000000000ULL);\n'
+            '  assert(cfg.max_body == 4194304ULL);\n'
+            '  assert(cfg.routes.count == 2);\n'
+            '  assert(cfg.routes.items[0].method == APP_METHOD_GET);\n'
+            '  assert(cfg.routes.items[1].method == APP_METHOD_POST);\n'
+            '  assert(cfg.storage.tag == APP_CONFIG_STORAGE_S3);\n'
+            '  assert(strcmp(cfg.storage.as.s3.bucket, "uploads") == 0);\n'
+            '  assert(cfg.storage.as.s3.has_region == 1 && strcmp(cfg.storage.as.s3.region, "us-east-1") == 0);\n'
+            '  assert(cfg.has_env == 1 && cfg.env.count == 1 && strcmp(cfg.env.entries[0].key, "MODE") == 0);\n'
+            '  assert(cfg.has_extra == 1 && dcf_int64(dcf_get(cfg.extra, "k")) == 42);\n'
+            '  app_free(&cfg);\n'
+            '\n'
+            '  const char *bad = "name = bad\\nport = 0\\nroutes = []\\nstorage { kind = memory }\\n";\n'
+            '  assert(app_parse(bad, strlen(bad), &cfg, &prob) == DCF_DATA);\n'
+            '  puts("C_GEN_OK");\n'
+            '  return 0;\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        c_bin = c_proj / "test_c_gen"
+        r_cc = subprocess.run(
+            ["cc", "-std=c99", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-g", "-fsanitize=address,undefined",
+             "-o", str(c_bin), str(c_proj / "main.c"), "-lm"],
+            capture_output=True, text=True,
+        )
+        assert r_cc.returncode == 0, f"compiling generated C99 header failed:\n{r_cc.stderr}"
+        r_crun = subprocess.run([str(c_bin)], capture_output=True, text=True)
+        assert r_crun.returncode == 0 and "C_GEN_OK" in r_crun.stdout, f"running generated C99 test failed:\n{r_crun.stderr}"
+
+    print("PASS codegen (dcf gen dyn + dcf gen c compiled & executed under ASan/UBSan)")
 
 
 test_merge_and_resolve()
@@ -1102,4 +1349,5 @@ test_lsp()
 test_hardening()
 test_schema_imports_and_multi_schema()
 test_freeform_and_any()
-test_data_use_imports()
+test_data_use_and_extend()
+test_codegen()

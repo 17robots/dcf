@@ -171,10 +171,10 @@ int main(void) {
   assert(dcf_schema_parse("x: any min 1\n", 13, &bad_any, &problem) == DCF_SCHEMA);
   assert(dcf_schema_parse("type any = string\n", 18, &bad_any, &problem) == DCF_SCHEMA);
 
-  /* Data `use <path>` imports with overlay overrides, value-position use, and cycle detection. */
+  /* Data `extend <path>` (overlay) vs strict `use <path>`, value-position use, and cycle detection. */
   dcf_document *use_doc = NULL;
   const char *use_data =
-    "use data_base.dcf\n"
+    "extend data_base.dcf\n"
     "port = 443\n"
     "db.host = prod.db\n"
     "backup = use data_db.dcf\n";
@@ -187,11 +187,65 @@ int main(void) {
   dcf_free(use_doc);
 
   dcf_document *bad_use = NULL;
+  assert(dcf_parse_with_loader("use data_base.dcf\nport = 443\n", 29, "prod.dcf", test_c_loader, NULL, &bad_use, &problem) == DCF_SYNTAX);
+  assert(bad_use == NULL);
   assert(dcf_parse_with_loader("use data_cyc_a.dcf\n", 19, "root.dcf", test_c_loader, NULL, &bad_use, &problem) == DCF_SYNTAX);
   assert(bad_use == NULL);
   assert(dcf_parse("use data_base.dcf\n", 18, &bad_use, &problem) == DCF_SYNTAX);
   assert(bad_use == NULL);
 
-  puts("PASS dcf_resolve, dcf_merge, dcf_check_all, union resolve, schema use imports, schema merge, any, and data use");
+  /* Schema `extend` overrides defaults & rules at root and inside inline table blocks. */
+  const char *ext_sch_src =
+    "extend app.schema.dcf\n"
+    "port: Port = 9999\n"
+    "inner: { extend app.schema.dcf, port: Port = 7777, label: string }\n";
+  dcf_schema *ext_sch = NULL;
+  assert(dcf_schema_parse_with_loader(ext_sch_src, strlen(ext_sch_src), "derived.schema.dcf", test_c_loader, NULL, &ext_sch, &problem) == DCF_OK);
+  dcf_document *ext_doc = NULL;
+  assert(dcf_parse("inner { label = ok }\n", 21, &ext_doc, &problem) == DCF_OK);
+  assert(dcf_resolve(ext_doc, ext_sch, &problem) == DCF_OK);
+  assert(dcf_uint64(dcf_get(dcf_root(ext_doc), "port")) == 9999);
+  assert(dcf_uint64(dcf_get(dcf_get(dcf_root(ext_doc), "inner"), "port")) == 7777);
+  dcf_free(ext_doc);
+  dcf_schema_free(ext_sch);
+
+  /* dcf_write serializer round-trip test. */
+  const char *write_src =
+    "name = \"hello world\"\n"
+    "port = 8080\n"
+    "neg = -9223372036854775808\n"
+    "big = 18446744073709551615\n"
+    "ratio = 3.5\n"
+    "enabled = true\n"
+    "timeout = 250ms\n"
+    "max_body = 10MiB\n"
+    "tags = [alpha, \"with space\"]\n"
+    "db {\n"
+    "  host = \"127.0.0.1\"\n"
+    "  port = 5432\n"
+    "}\n";
+  dcf_document *wdoc1 = NULL;
+  assert(dcf_parse(write_src, strlen(write_src), &wdoc1, &problem) == DCF_OK);
+  char *written = NULL;
+  size_t written_len = 0;
+  assert(dcf_write(dcf_root(wdoc1), &written, &written_len) == DCF_OK);
+  assert(written != NULL && written_len == strlen(written));
+  dcf_document *wdoc2 = NULL;
+  assert(dcf_parse(written, written_len, &wdoc2, &problem) == DCF_OK);
+  assert(strcmp(dcf_string(dcf_get(dcf_root(wdoc2), "name"), NULL), "hello world") == 0);
+  assert(dcf_uint64(dcf_get(dcf_root(wdoc2), "port")) == 8080);
+  assert(dcf_int64(dcf_get(dcf_root(wdoc2), "neg")) == INT64_MIN);
+  assert(dcf_uint64(dcf_get(dcf_root(wdoc2), "big")) == UINT64_MAX);
+  assert(dcf_float64(dcf_get(dcf_root(wdoc2), "ratio")) == 3.5);
+  assert(dcf_bool(dcf_get(dcf_root(wdoc2), "enabled")) == 1);
+  assert(dcf_duration_ns(dcf_get(dcf_root(wdoc2), "timeout")) == 250000000ULL);
+  assert(dcf_size_bytes(dcf_get(dcf_root(wdoc2), "max_body")) == 10485760ULL);
+  assert(strcmp(dcf_string(dcf_at(dcf_get(dcf_root(wdoc2), "tags"), 1), NULL), "with space") == 0);
+  assert(strcmp(dcf_string(dcf_get(dcf_get(dcf_root(wdoc2), "db"), "host"), NULL), "127.0.0.1") == 0);
+  free(written);
+  dcf_free(wdoc1);
+  dcf_free(wdoc2);
+
+  puts("PASS dcf_resolve, dcf_merge, dcf_check_all, union resolve, schema use imports, schema merge, any, data use, and dcf_write");
   return 0;
 }

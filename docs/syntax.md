@@ -86,15 +86,16 @@ origins = [
 ]
 ```
 
-## Data `use` imports
+## Data `use` and `extend` imports
 
-Split or layer `.dcf` data files with `use <path>` (bare word or quoted string, resolved relative to the current file):
+Compose disjoint `.dcf` files with **`use <path>`** (strict — duplicate keys error) or inherit and override a base file with **`extend <path>`** (overlay — local keys override base keys):
 
 ```dcf
 // prod.dcf
-use base.dcf
+extend base.dcf              // inherits keys AND //@schema from base.dcf
+use shared/region.dcf        // strict composition (conflicts error)
 
-// Local keys override imported keys (nested tables merge recursively)
+// Local keys override extended keys (nested tables merge recursively)
 port = 443
 database.host = prod-db.internal
 
@@ -106,10 +107,10 @@ routes = [
 ]
 ```
 
-- **At root or inside `{ ... }`:** Splices the imported file using overlay semantics — later imports and local keys override earlier imported values, while duplicate local keys in the same file still error.
-- **As a value (`key = use path.dcf` or `[use path.dcf]`):** Evaluates directly to the imported file's root table.
-- **Formatting & LSP:** `dcf fmt` preserves `use` statements and keeps only your local overrides; `dcf lsp` resolves imports live and supports go-to-definition on every `use` path.
-- `use = true` and `mode = use` still work as normal keys and bare words.
+- **`use <path>` (strict):** Splices disjoint keys at root or inside `{ ... }`, or evaluates to a table value (`key = use path.dcf`, `[use path.dcf]`). Conflicting keys fail loudly.
+- **`extend <path>` (overlay):** Uses the target file as a base at root or inside `{ ... }`, letting local scalar, dotted-key, and block keys override it (duplicate local keys in the same file still error). `dcf check` and `dcf lsp` also inherit `//@schema` directives from extended base files unless the child file declares its own `//@schema` or `//@schema off`.
+- **Formatting & LSP:** `dcf fmt` preserves `use` and `extend` statements and keeps only your local overrides; `dcf lsp` shows a hover glimpse of imported files and their schemas and supports go-to-definition on every `use`/`extend` path.
+- `use = true`, `extend = false`, and `mode = use` still work as normal keys and bare words.
 
 ## Overlay merging
 

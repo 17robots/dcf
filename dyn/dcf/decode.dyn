@@ -21,17 +21,61 @@ pub struct MapEntry<T> {
   value: T,
 }
 
+// Parses DCF text directly into a Dyn value of type T (no schema required).
+// Absent keys keep T's struct field defaults (or zero values).
+pub fn parse<T>(arena: *mem.Arena, source: []const u8) T!Error {
+  return try parse_with_schema<T>(arena, source, nil)
+}
+
+// Parses DCF text, validates it against rules (when non-nil), applies schema
+// defaults, and returns a populated T.
+pub fn parse_with_schema<T>(arena: *mem.Arena, source: []const u8, rules: *const Schema) T!Error {
+  problem: Problem
+  target: T
+  read(arena, source, rules, &target, &problem) catch err {
+    fail wrap_err(err, problem)
+  }
+  return target
+}
+
+// Parses DCF text resolving `use <path>` data imports via loader, validates
+// against rules (when non-nil), and returns a populated T.
+pub fn parse_with_loader<T>(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const SchemaLoader, rules: *const Schema) T!Error {
+  problem: Problem
+  target: T
+  read_with_loader(arena, source, base_path, loader, rules, &target, &problem) catch err {
+    fail wrap_err(err, problem)
+  }
+  return target
+}
+
+// Decodes an already-parsed (or merged) *const Value into T, validating against
+// rules when non-nil.
+pub fn decode_value<T>(arena: *mem.Arena, value: *const Value, rules: *const Schema) T!Error {
+  problem: Problem
+  target: T
+  if rules != nil {
+    check(arena, value, rules, &problem) catch err {
+      fail wrap_err(err, problem)
+    }
+  }
+  decode(arena, value, rules, &target, &problem) catch err {
+    fail wrap_err(err, problem)
+  }
+  return target
+}
+
 // Parses source, checks it against rules when rules is not nil, and fills
 // target. See decode.
 pub fn read<T>(arena: *mem.Arena, source: []const u8, rules: *const Schema, target: *T, problem: *Problem) !Err {
-  document := try parse(arena, source, problem)
+  document := try parse_tree(arena, source, problem)
   if rules != nil { try check(arena, document, rules, problem) }
   try decode(arena, document, rules, target, problem)
 }
 
 // Like read, resolving `use <path>` data imports via loader.
 pub fn read_with_loader<T>(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const SchemaLoader, rules: *const Schema, target: *T, problem: *Problem) !Err {
-  document := try parse_with_loader(arena, source, base_path, loader, problem)
+  document := try parse_tree_with_loader(arena, source, base_path, loader, problem)
   if rules != nil { try check(arena, document, rules, problem) }
   try decode(arena, document, rules, target, problem)
 }

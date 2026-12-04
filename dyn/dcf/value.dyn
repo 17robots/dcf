@@ -30,6 +30,7 @@ pub struct Value {
   key_column: usize,
   dotted: bool,
   from_use: bool,
+  overridable: bool,
   use_path: []const u8,
   use_resolved: []const u8,
   source_path: []const u8,
@@ -53,6 +54,37 @@ pub struct Problem {
 // Syntax: the text is not DCF. Schema: the schema is wrong, or does not fit
 // the program's types. Data: the data breaks the schema or the types.
 pub enum Err { Syntax, Schema, Data }
+
+// Rich error carrying the Problem directly, used by parse<T>, parse_value,
+// parse_schema, decode_value<T>, encode<T>, and schema_of<T>.
+pub enum Error {
+  Syntax(Problem),
+  Schema(Problem),
+  Data(Problem),
+}
+
+fn wrap_err(err: Err, problem: Problem) Error {
+  case err {
+    Err.Syntax => return Error.Syntax(problem)
+    Err.Schema => return Error.Schema(problem)
+    Err.Data => return Error.Data(problem)
+  }
+}
+
+// Extracts the Problem carried by an Error.
+pub fn error_problem(err: Error) Problem {
+  case err {
+    Error.Syntax(p) => return p
+    Error.Schema(p) => return p
+    Error.Data(p) => return p
+  }
+}
+
+// Formats an Error as "line:column: path: message" (or without path).
+pub fn format_error(arena: *mem.Arena, err: Error) []const u8 {
+  p := error_problem(err)
+  return describe(arena, &p)
+}
 
 // "line:column: path: message", or without the path when there is none.
 pub fn describe(arena: *mem.Arena, problem: *const Problem) []const u8 {

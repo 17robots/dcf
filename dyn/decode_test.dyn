@@ -151,14 +151,14 @@ fn test_dotted_keys() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   problem: dcf.Problem
-  root := dcf.parse(arena, "a.b = 1\nc = 2\na.d = x\n", &problem) catch {
+  root := dcf.parse_tree(arena, "a.b = 1\nc = 2\na.d = x\n", &problem) catch {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
   a := dcf.get(root, "a")
   testing.expect(dcf.length(root) == 2 && dcf.length(a) == 2, "two tables, two members")
   testing.expect(bytes.equal(dcf.text(dcf.get(a, "d")), "x"), "bare word")
-  _ = dcf.parse(arena, "a { b = 1 }\na.c = 2\n", &problem) catch {
+  _ = dcf.parse_tree(arena, "a { b = 1 }\na.c = 2\n", &problem) catch {
     testing.expect(problem.line == 2 && problem.column == 1, "a block and a dotted key")
     return
   }
@@ -182,7 +182,7 @@ fn test_v03_constraints() {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
-  ok_doc := dcf.parse(arena, "tags = [ok, four]\nenv { a = ok }\n", &problem) catch {
+  ok_doc := dcf.parse_tree(arena, "tags = [ok, four]\nenv { a = ok }\n", &problem) catch {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
@@ -190,7 +190,7 @@ fn test_v03_constraints() {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
-  bad_doc := dcf.parse(arena, "tags = [ok, toolong]\n", &problem) catch {
+  bad_doc := dcf.parse_tree(arena, "tags = [ok, toolong]\n", &problem) catch {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
@@ -200,7 +200,7 @@ fn test_v03_constraints() {
   }
   testing.expect(failed, "item exceeds max")
   testing.expect(bytes.equal(problem.path, "tags[1]"), "item error path")
-  bad_map := dcf.parse(arena, "tags = [ok]\nenv { k = toolong }\n", &problem) catch {
+  bad_map := dcf.parse_tree(arena, "tags = [ok]\nenv { k = toolong }\n", &problem) catch {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
@@ -220,11 +220,11 @@ fn test_merge_and_resolve() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   problem: dcf.Problem
-  base := dcf.parse(arena, "name = app\ndb { host = localhost, port = 5432 }\ntags = [a, b]\n", &problem) catch {
+  base := dcf.parse_tree(arena, "name = app\ndb { host = localhost, port = 5432 }\ntags = [a, b]\n", &problem) catch {
     testing.expect(false, "base parses")
     return
   }
-  overlay := dcf.parse(arena, "db { port = 6432 }\ntags = [prod]\ntimeout = 15s\n", &problem) catch {
+  overlay := dcf.parse_tree(arena, "db { port = 6432 }\ntags = [prod]\ntimeout = 15s\n", &problem) catch {
     testing.expect(false, "overlay parses")
     return
   }
@@ -312,7 +312,7 @@ storage { kind = local, path = /var/data }
   testing.expect(rejected, "dcf.Duration rejects plain integer")
 
   // 4. check_all collects multiple errors at once.
-  bad_doc := dcf.parse(arena, "timeout = 123\nlimit = 456\nextra = true\n", &problem) catch {
+  bad_doc := dcf.parse_tree(arena, "timeout = 123\nlimit = 456\nextra = true\n", &problem) catch {
     testing.expect(false, "bad_doc parses")
     return
   }
@@ -394,7 +394,7 @@ extra: Port = 9000
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
-  doc := dcf.parse(arena, "name = demo\napp { port = 3000 }\nstorage { kind = s3, bucket = b }\nuse = true\n", &problem) catch {
+  doc := dcf.parse_tree(arena, "name = demo\napp { port = 3000 }\nstorage { kind = s3, bucket = b }\nuse = true\n", &problem) catch {
     testing.expect(false, "doc parses")
     return
   }
@@ -426,7 +426,7 @@ extra: Port = 9000
     testing.expect(false, "merge")
     return
   }
-  d2 := dcf.parse(arena, "a = hi\n", &problem) catch {
+  d2 := dcf.parse_tree(arena, "a = hi\n", &problem) catch {
     testing.expect(false, "d2")
     return
   }
@@ -516,23 +516,184 @@ fn test_data_use_imports() {
   problem: dcf.Problem
   loader := dcf.SchemaLoader{ load: mem_data_loader, user: nil }
 
-  src := "use base.dcf\nport = 443\ndatabase.path = override.db\nbackup = use db.dcf\n"
+  src := "extend base.dcf\nport = 443\ndatabase.path = override.db\nbackup = use db.dcf\n"
   s := UseSettings{}
   dcf.read_with_loader(arena, src, "prod.dcf", &loader, nil, &s, &problem) catch {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
-  testing.expect(bytes.equal(s.name, "base_app"), "inherited name from use")
+  testing.expect(bytes.equal(s.name, "base_app"), "inherited name from extend")
   testing.expect(s.port == 443, "overridden port")
   testing.expect(bytes.equal(s.database.host, "localhost"), "preserved nested table key")
   testing.expect(bytes.equal(s.database.path, "override.db"), "overridden dotted key")
   testing.expect(bytes.equal(s.backup.host, "db.internal"), "value-position use decoded")
 
+  // Strict `use` rejects conflicting keys.
+  strict_conf := dcf.parse_tree_with_loader(arena, "use base.dcf\nport = 443\n", "prod.dcf", &loader, &problem) catch nil
+  testing.expect(strict_conf == nil, "strict data use rejects duplicate key")
+
   // Circular import fails cleanly.
-  cyc := dcf.parse_with_loader(arena, "use cyc_a.dcf\n", "root.dcf", &loader, &problem) catch nil
+  cyc := dcf.parse_tree_with_loader(arena, "use cyc_a.dcf\n", "root.dcf", &loader, &problem) catch nil
   testing.expect(cyc == nil, "circular data use fails")
 
   // Without a loader, `use` fails cleanly.
-  noload := dcf.parse(arena, "use base.dcf\n", &problem) catch nil
+  noload := dcf.parse_tree(arena, "use base.dcf\n", &problem) catch nil
   testing.expect(noload == nil, "data use without loader fails")
+}
+
+enum SdkMode { dev, staging, prod }
+
+struct SdkDb {
+  host: []const u8 = "localhost",
+  port: u16 = 5432,
+}
+
+struct SdkConfig {
+  name: []const u8,
+  port: u16 = 8080,
+  enabled: bool = true,
+  ratio: f64 = 1.5,
+  timeout: dcf.Duration,
+  max_body: dcf.Size,
+  mode: SdkMode,
+  db: SdkDb,
+  tags: [][]const u8,
+  pair: [2]i32,
+  env: []dcf.MapEntry<[]const u8>,
+  note: *const []const u8,
+  extra: *const dcf.Value,
+}
+
+fn test_ergonomic_parse_and_error() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+
+  // Struct-first parse<T> without a schema, preserving struct field defaults.
+  src := "name = demo\ntimeout = 5s\nmax_body = 10MiB\nmode = prod\ndb { host = db.local }\ntags = [web, api]\npair = [1, 2]\nenv { ENV = prod }\n"
+  cfg := dcf.parse<SdkConfig>(arena, src) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  testing.expect(bytes.equal(cfg.name, "demo"), "parse<T> name")
+  testing.expect(cfg.port == 8080, "parse<T> preserves struct default port")
+  testing.expect(cfg.enabled, "parse<T> preserves struct default enabled")
+  testing.expect(cfg.db.port == 5432, "parse<T> preserves nested struct default")
+  testing.expect(bytes.equal(cfg.db.host, "db.local"), "parse<T> nested host")
+  testing.expect(cfg.timeout.ns == 5000000000, "parse<T> duration")
+  testing.expect(cfg.max_body.bytes == 10485760, "parse<T> size")
+  testing.expect(cfg.mode == SdkMode.prod, "parse<T> enum")
+  testing.expect(cfg.pair[0] == 1 && cfg.pair[1] == 2, "parse<T> array")
+  testing.expect(cfg.note == nil, "parse<T> optional nil")
+
+  // Rich Error payload carries Problem without out-params.
+  got_data_err := false
+  for {
+    _ = dcf.parse<SdkConfig>(arena, "name = ok\nunknown_key = 1\n") catch err {
+      case err {
+        dcf.Error.Data(p) => {
+          got_data_err = p.line == 2 && bytes.equal(p.path, "unknown_key")
+        }
+        _ => {}
+      }
+      break
+    }
+    break
+  }
+  testing.expect(got_data_err, "Error.Data carries Problem")
+
+  got_syntax_err := false
+  for {
+    _ = dcf.parse<SdkConfig>(arena, "name = \"unterminated\n") catch err {
+      case err {
+        dcf.Error.Syntax(p) => { got_syntax_err = p.line == 1 }
+        _ => {}
+      }
+      break
+    }
+    break
+  }
+  testing.expect(got_syntax_err, "Error.Syntax carries Problem")
+
+  // parse_value + merge + decode_value<T> overlay flow.
+  base_v := dcf.parse_value(arena, src) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  over_v := dcf.parse_value(arena, "port = 9090\ndb { port = 6432 }\nnote = overridden\n") catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  merged := dcf.merge(arena, base_v, over_v)
+  cfg2 := dcf.decode_value<SdkConfig>(arena, merged, nil) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  testing.expect(cfg2.port == 9090, "decode_value overlay port")
+  testing.expect(cfg2.db.port == 6432, "decode_value overlay nested port")
+  testing.expect(cfg2.note != nil && bytes.equal(cfg2.note.*, "overridden"), "decode_value overlay optional")
+
+  // parse_with_loader<T>
+  loader := dcf.SchemaLoader{ load: mem_data_loader, user: nil }
+  us := dcf.parse_with_loader<UseSettings>(arena, "extend base.dcf\nport = 8443\nbackup = use db.dcf\n", "prod.dcf", &loader, nil) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  testing.expect(bytes.equal(us.name, "base_app") && us.port == 8443, "parse_with_loader<T>")
+}
+
+fn test_encode_and_schema_of_roundtrip() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+
+  // 1. Derive schema from Dyn struct via schema_of<T>.
+  schema_text := dcf.schema_of<SdkConfig>(arena) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  rules := dcf.parse_schema(arena, schema_text) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+
+  // 2. Parse a config, encode it back to DCF, then re-parse with the derived schema!
+  src := "name = \"hello world\"\nport = 3000\nenabled = false\nratio = 2.5\ntimeout = 250ms\nmax_body = 64KiB\nmode = staging\ndb { host = \"127.0.0.1\", port = 5433 }\ntags = [alpha, \"with space\"]\npair = [-7, 42]\nenv { A = one, \"B.C\" = \"two words\" }\nnote = \"remember me\"\nextra { nested = [1, 2], flag = true }\n"
+  orig := dcf.parse_with_schema<SdkConfig>(arena, src, rules) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+
+  encoded := dcf.encode<SdkConfig>(arena, orig) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+
+  round := dcf.parse_with_schema<SdkConfig>(arena, encoded, rules) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  testing.expect(bytes.equal(round.name, orig.name), "encode roundtrip name")
+  testing.expect(round.port == 3000, "encode roundtrip port")
+  testing.expect(!round.enabled, "encode roundtrip bool")
+  testing.expect(round.ratio == 2.5, "encode roundtrip float")
+  testing.expect(round.timeout.ns == 250000000, "encode roundtrip duration")
+  testing.expect(round.max_body.bytes == 65536, "encode roundtrip size")
+  testing.expect(round.mode == SdkMode.staging, "encode roundtrip enum")
+  testing.expect(bytes.equal(round.db.host, "127.0.0.1") && round.db.port == 5433, "encode roundtrip nested struct")
+  testing.expect(round.tags.len == 2 && bytes.equal(round.tags[1], "with space"), "encode roundtrip slice")
+  testing.expect(round.pair[0] == -7 && round.pair[1] == 42, "encode roundtrip array")
+  testing.expect(round.env.len == 2 && bytes.equal(round.env[1].key, "B.C") && bytes.equal(round.env[1].value, "two words"), "encode roundtrip map")
+  testing.expect(round.note != nil && bytes.equal(round.note.*, "remember me"), "encode roundtrip optional")
+  testing.expect(round.extra != nil && dcf.boolean(dcf.get(round.extra, "flag")), "encode roundtrip any")
+
+  // 3. format_value roundtrip on untyped tree.
+  tree := dcf.parse_value(arena, encoded) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  reformatted := dcf.format_value(arena, tree)
+  round2 := dcf.parse_with_schema<SdkConfig>(arena, reformatted, rules) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  testing.expect(round2.port == 3000 && bytes.equal(round2.name, "hello world"), "format_value roundtrip")
 }

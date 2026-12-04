@@ -25,7 +25,7 @@ fn in_list(list: []const []const u8, word: []const u8) bool {
   return false
 }
 
-const DcfKeywords: [6][]const u8 = ["type", "use", "map", "min", "max", "format"]
+const DcfKeywords: [7][]const u8 = ["type", "use", "extend", "map", "min", "max", "format"]
 const DcfTypes: [19][]const u8 = [
   "string", "bool", "int", "i8", "i16", "i32", "i64", "isize",
   "u8", "u16", "u32", "u64", "usize", "float", "f32", "f64",

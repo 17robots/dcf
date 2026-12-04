@@ -19,14 +19,33 @@ struct Parser {
   current_path: []const u8,
 }
 
-// Parses source into a table holding its members (without filesystem imports).
-// On failure, problem says where and why, and the call fails with Err.Syntax.
-pub fn parse(arena: *mem.Arena, source: []const u8, problem: *Problem) *const Value!Err {
-  return try parse_with_loader(arena, source, "", nil, problem)
+// Parses source into a Value table (without filesystem imports).
+// On failure, returns Error.Syntax carrying line, column, and message.
+pub fn parse_value(arena: *mem.Arena, source: []const u8) *const Value!Error {
+  problem: Problem
+  val := parse_tree(arena, source, &problem) catch err {
+    fail wrap_err(err, problem)
+  }
+  return val
 }
 
-// Parses source into a table, resolving `use <path>` data imports via loader.
-pub fn parse_with_loader(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const SchemaLoader, problem: *Problem) *const Value!Err {
+// Parses source into a Value table, resolving `use <path>` data imports via loader.
+pub fn parse_value_with_loader(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const SchemaLoader) *const Value!Error {
+  problem: Problem
+  val := parse_tree_with_loader(arena, source, base_path, loader, &problem) catch err {
+    fail wrap_err(err, problem)
+  }
+  return val
+}
+
+// Low-level parser: parses source into a table holding its members (without filesystem imports).
+// On failure, problem says where and why, and the call fails with Err.Syntax.
+pub fn parse_tree(arena: *mem.Arena, source: []const u8, problem: *Problem) *const Value!Err {
+  return try parse_tree_with_loader(arena, source, "", nil, problem)
+}
+
+// Low-level parser: parses source into a table, resolving `use <path>` data imports via loader.
+pub fn parse_tree_with_loader(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const SchemaLoader, problem: *Problem) *const Value!Err {
   imp := ImportContext{ loader: loader }
   return try parse_data_internal(arena, source, base_path, &imp, problem)
 }
@@ -55,15 +74,16 @@ fn parse_data_internal(arena: *mem.Arena, source: []const u8, current_path: []co
   return root
 }
 
-fn mark_value_from_use(v: *Value) {
+fn mark_value_imported(v: *Value, overridable: bool) {
   v.from_use = true
+  v.overridable = overridable
   v.dotted = false
   v.uses = nil
   v.use_path = ""
   v.use_resolved = ""
   child := v.first
   for child != nil {
-    mark_value_from_use(child)
+    mark_value_imported(child, overridable)
     child = child.next
   }
 }
@@ -82,29 +102,61 @@ fn replace_member(table: *Value, existing: *Value, replacement: *Value) {
   if table.last == existing { table.last = replacement }
 }
 
-// Overlays members of src onto dst. Tables merge recursively; scalars and lists replace.
-fn merge_use_into(arena: *mem.Arena, dst: *Value, src: *const Value) {
+// Strict `use`: inserts members of src into dst; fails on conflicts with non-overridable keys.
+fn merge_use_strict_into(state: *Parser, dst: *Value, src: *const Value, use_line: usize, use_col: usize) !Err {
+  m := src.first
+  for m != nil {
+    existing := member_named(dst, m.key)
+    if existing == nil {
+      added := clone_value(state.arena, m)
+      added.key = strings.clone(state.arena, m.key)
+      mark_value_imported(added, false)
+      link(dst, added)
+    } else if existing.overridable {
+      if existing.kind == Kind.Table && m.kind == Kind.Table {
+        try merge_use_strict_into(state, existing, m, use_line, use_col)
+        existing.overridable = false
+      } else {
+        replaced := clone_value(state.arena, m)
+        replaced.key = strings.clone(state.arena, m.key)
+        mark_value_imported(replaced, false)
+        replace_member(dst, existing, replaced)
+      }
+    } else {
+      try failure_at(state, use_line, use_col, strings.format(state.arena, "imported key \"{}\" conflicts with an existing key", m.key))
+    }
+    m = m.next
+  }
+}
+
+// Overlays members of src onto dst via `extend`. Tables merge recursively; scalars and lists replace.
+fn merge_extend_into(arena: *mem.Arena, dst: *Value, src: *const Value) {
   m := src.first
   for m != nil {
     existing := member_named(dst, m.key)
     if existing == nil {
       added := clone_value(arena, m)
       added.key = strings.clone(arena, m.key)
-      mark_value_from_use(added)
+      mark_value_imported(added, true)
       link(dst, added)
     } else if existing.kind == Kind.Table && m.kind == Kind.Table {
-      merge_use_into(arena, existing, m)
+      merge_extend_into(arena, existing, m)
+    } else if existing.overridable {
+      replaced := clone_value(arena, m)
+      replaced.key = strings.clone(arena, m.key)
+      mark_value_imported(replaced, true)
+      replace_member(dst, existing, replaced)
     } else {
       replaced := clone_value(arena, m)
       replaced.key = strings.clone(arena, m.key)
-      mark_value_from_use(replaced)
+      mark_value_imported(replaced, true)
       replace_member(dst, existing, replaced)
     }
     m = m.next
   }
 }
 
-// Overlays local table `src` onto an existing imported table `dst`, preserving untouched imported keys.
+// Overlays local table `src` onto an existing overridable table `dst`, preserving untouched base keys.
 fn merge_local_table_into(dst: *Value, src: *Value) {
   if src.uses != nil {
     if dst.uses == nil {
@@ -126,6 +178,7 @@ fn merge_local_table_into(dst: *Value, src: *Value) {
       merge_local_table_into(existing, m)
       if !m.from_use {
         existing.from_use = false
+        existing.overridable = false
         existing.dotted = m.dotted
         existing.key_line = m.key_line
         existing.key_column = m.key_column
@@ -139,15 +192,24 @@ fn merge_local_table_into(dst: *Value, src: *Value) {
   }
 }
 
-fn at_data_use_member(state: *const Parser) bool {
-  if state.at + 4 > state.source.len { return false }
-  if !bytes.equal(state.source[state.at..state.at + 3], "use") { return false }
-  if state.source[state.at + 3] != ' ' && state.source[state.at + 3] != '\t' { return false }
-  j := state.at + 3
+fn at_data_keyword_member(state: *const Parser, kw: []const u8) bool {
+  if state.at + kw.len + 1 > state.source.len { return false }
+  if !bytes.equal(state.source[state.at..state.at + kw.len], kw) { return false }
+  if state.source[state.at + kw.len] != ' ' && state.source[state.at + kw.len] != '\t' { return false }
+  j := state.at + kw.len
   for j < state.source.len && (state.source[j] == ' ' || state.source[j] == '\t') { j += 1 }
   if j >= state.source.len { return false }
   ch := state.source[j]
+  if ch == '/' && j + 1 < state.source.len && state.source[j + 1] == '/' { return false }
   return ch != '=' && ch != '{' && ch != '.' && ch != '\n' && ch != '\r' && ch != ',' && ch != '}'
+}
+
+fn at_data_use_member(state: *const Parser) bool {
+  return at_data_keyword_member(state, "use")
+}
+
+fn at_data_extend_member(state: *const Parser) bool {
+  return at_data_keyword_member(state, "extend")
 }
 
 fn at_data_use_value(state: *const Parser) bool {
@@ -164,20 +226,20 @@ fn at_data_use_value(state: *const Parser) bool {
   return bare_key_start(ch) || ch == '/'
 }
 
-fn parse_data_use_path(state: *Parser) []const u8!Err {
-  state.at += 3
+fn parse_data_import_path(state: *Parser, kw_len: usize, kw_name: []const u8) []const u8!Err {
+  state.at += kw_len
   try skip_space(state)
   if peek(state) == '"' {
     path := try quoted(state)
-    if path.len == 0 { try failure(state, "use path cannot be empty") }
+    if path.len == 0 { try failure(state, strings.format(state.arena, "{} path cannot be empty", kw_name)) }
     return path
   }
   if word_start(state) {
     path := try word(state, 0)
-    if path.len == 0 { try failure(state, "use path cannot be empty") }
+    if path.len == 0 { try failure(state, strings.format(state.arena, "{} path cannot be empty", kw_name)) }
     return strings.clone(state.arena, path)
   }
-  try failure(state, "expected a file path after \"use\"")
+  try failure(state, strings.format(state.arena, "expected a file path after \"{}\"", kw_name))
   return ""
 }
 
@@ -350,14 +412,20 @@ fn members(state: *Parser, table: *Value, closing: u8) !Err {
       return
     }
     if peek(state) == ',' { try failure(state, "expected a key") }
-    if at_data_use_member(state) {
+    if at_data_use_member(state) || at_data_extend_member(state) {
+      is_ext := at_data_extend_member(state)
       use_line := state.line
       use_col := column_of(state, state.at)
-      raw_path := try parse_data_use_path(state)
+      raw_path: []const u8 = ""
+      if is_ext {
+        raw_path = try parse_data_import_path(state, 6, "extend")
+      } else {
+        raw_path = try parse_data_import_path(state, 3, "use")
+      }
       resolved: []const u8 = ""
       imported := try load_data_import(state, raw_path, use_line, use_col, &resolved)
       decl := mem.push<UseDecl>(state.arena)
-      decl.* = UseDecl{ path: raw_path, resolved_path: resolved, line: use_line, column: use_col }
+      decl.* = UseDecl{ path: raw_path, resolved_path: resolved, line: use_line, column: use_col, is_extend: is_ext }
       if table.uses == nil {
         table.uses = decl
       } else {
@@ -365,7 +433,11 @@ fn members(state: *Parser, table: *Value, closing: u8) !Err {
         for tail.next != nil { tail = tail.next }
         tail.next = decl
       }
-      merge_use_into(state.arena, table, imported)
+      if is_ext {
+        merge_extend_into(state.arena, table, imported)
+      } else {
+        try merge_use_strict_into(state, table, imported, use_line, use_col)
+      }
     } else {
       try member(state, table)
     }
@@ -475,10 +547,11 @@ fn dotted_table(state: *Parser, table: *Value, key: []const u8, column: usize, k
     link(table, child)
     return child
   }
-  if existing.kind == Kind.Table && (existing.dotted || existing.from_use) {
+  if existing.kind == Kind.Table && (existing.dotted || existing.overridable) {
     try enter(state)
-    if existing.from_use {
+    if existing.overridable {
       existing.from_use = false
+      existing.overridable = false
       existing.dotted = true
       existing.line = key_line
       existing.column = column
@@ -487,7 +560,7 @@ fn dotted_table(state: *Parser, table: *Value, key: []const u8, column: usize, k
     }
     return existing
   }
-  if existing.from_use {
+  if existing.overridable {
     try enter(state)
     child := mem.push<Value>(state.arena)
     child.kind = Kind.Table
@@ -523,7 +596,7 @@ fn member(state: *Parser, table: *Value) !Err {
     key = try key_segment(state)
   }
   existing := member_named(target, key)
-  if existing != nil && !existing.from_use {
+  if existing != nil && !existing.overridable {
     message := strings.format(state.arena, "key \"{}\" appears twice", key)
     if existing.kind == Kind.Table && existing.dotted {
       message = strings.format(state.arena, "\"{}\" already has members from dotted keys on line {}", key, existing.key_line)
@@ -535,7 +608,7 @@ fn member(state: *Parser, table: *Value) !Err {
   if peek(state) == '=' {
     state.at += 1
     try skip_space(state)
-    value = try parse_value(state)
+    value = try read_value(state)
   } else if peek(state) == '{' {
     value = node(state, Kind.Table)
     state.at += 1
@@ -553,6 +626,7 @@ fn member(state: *Parser, table: *Value) !Err {
     if existing.kind == Kind.Table && value.kind == Kind.Table && value.use_path.len == 0 {
       merge_local_table_into(existing, value)
       existing.from_use = false
+      existing.overridable = false
       existing.dotted = false
       existing.key_line = key_line
       existing.key_column = segment_column
@@ -566,7 +640,7 @@ fn member(state: *Parser, table: *Value) !Err {
   }
 }
 
-fn parse_value(state: *Parser) *Value!Err {
+fn read_value(state: *Parser) *Value!Err {
   byte := peek(state)
   if byte == '"' && peek_at(state, 1) == '"' && peek_at(state, 2) == '"' { return try block(state) }
   if byte == '[' { return try list(state) }
@@ -581,7 +655,7 @@ fn parse_value(state: *Parser) *Value!Err {
   if at_data_use_value(state) {
     use_line := state.line
     use_col := column_of(state, state.at)
-    raw_path := try parse_data_use_path(state)
+    raw_path := try parse_data_import_path(state, 3, "use")
     resolved: []const u8 = ""
     imported := try load_data_import(state, raw_path, use_line, use_col, &resolved)
     imported.use_path = raw_path
@@ -646,7 +720,7 @@ fn list(state: *Parser) *Value!Err {
       return value
     }
     if peek(state) == ',' { try failure(state, "expected a value") }
-    link(value, try parse_value(state))
+    link(value, try read_value(state))
     separated := try separator(state)
     if ended(state) || peek(state) == ']' { continue }
     if !separated { try failure(state, "expected a new line or \",\" after the item") }

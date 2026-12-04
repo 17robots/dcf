@@ -934,7 +934,8 @@ static int c_schema_loader(void *user, const char *from_path, const char *import
 }
 
 static size_t extract_schema_headers_c(const char *file_path, const char *source, size_t length,
-                                       char **out_paths, size_t max_paths) {
+                                       char **out_paths, size_t max_paths, int *out_disabled) {
+  if (out_disabled) *out_disabled = 0;
   size_t at = 0;
   if (length >= 3 && (unsigned char)source[0] == 0xef && (unsigned char)source[1] == 0xbb && (unsigned char)source[2] == 0xbf)
     at = 3;
@@ -958,6 +959,7 @@ static size_t extract_schema_headers_c(const char *file_path, const char *source
       if ((e - r == 3 && memcmp(trimmed + r, "off", 3) == 0) ||
           (e - r == 4 && memcmp(trimmed + r, "none", 4) == 0)) {
         for (size_t k = 0; k < count; k++) free(out_paths[k]);
+        if (out_disabled) *out_disabled = 1;
         return 0;
       }
       if (e >= r + 2 && trimmed[r] == '"' && trimmed[e - 1] == '"') { r++; e--; }
@@ -975,6 +977,102 @@ static size_t extract_schema_headers_c(const char *file_path, const char *source
     }
     if (!(tlen >= 2 && trimmed[0] == '/' && trimmed[1] == '/')) break;
   }
+  return count;
+}
+
+static void collect_schema_headers_recursive_c(const char *file_path, const char *source, size_t length,
+                                               char **out_paths, size_t *out_count, size_t max_paths, int depth) {
+  if (depth > 16 || *out_count >= max_paths) return;
+  char *local[32];
+  int disabled = 0;
+  size_t lcount = extract_schema_headers_c(file_path, source, length, local, 32, &disabled);
+  if (disabled) return;
+  if (lcount > 0) {
+    for (size_t i = 0; i < lcount; i++) {
+      int dup = 0;
+      for (size_t k = 0; k < *out_count; k++) {
+        if (strcmp(out_paths[k], local[i]) == 0) { dup = 1; break; }
+      }
+      if (!dup && *out_count < max_paths) {
+        out_paths[(*out_count)++] = local[i];
+      } else {
+        free(local[i]);
+      }
+    }
+    return;
+  }
+  size_t brace_depth = 0;
+  size_t at = 0;
+  if (length >= 3 && (unsigned char)source[0] == 0xef && (unsigned char)source[1] == 0xbb && (unsigned char)source[2] == 0xbf)
+    at = 3;
+  while (at < length) {
+    size_t lstart = at;
+    while (at < length && source[at] != '\n') at++;
+    size_t lend = at;
+    if (at < length && source[at] == '\n') at++;
+    if (lend > lstart && source[lend - 1] == '\r') lend--;
+    size_t s = lstart;
+    while (s < lend && (source[s] == ' ' || source[s] == '\t')) s++;
+    size_t tlen = lend - s;
+    const char *trimmed = source + s;
+    if (brace_depth == 0 && tlen > 6 && memcmp(trimmed, "extend", 6) == 0 && (trimmed[6] == ' ' || trimmed[6] == '\t')) {
+      size_t r = 7;
+      while (r < tlen && (trimmed[r] == ' ' || trimmed[r] == '\t')) r++;
+      if (r < tlen) {
+        char ch = trimmed[r];
+        if (ch != '=' && ch != '{' && ch != '.' && ch != ':' && ch != '?' && ch != ',' && ch != '}' &&
+            !(ch == '/' && r + 1 < tlen && trimmed[r + 1] == '/')) {
+          size_t ps = r, pe = r;
+          if (ch == '"') {
+            ps = r + 1;
+            pe = ps;
+            while (pe < tlen && trimmed[pe] != '"') pe++;
+            if (pe >= tlen) pe = ps;
+          } else {
+            while (pe < tlen && trimmed[pe] != ' ' && trimmed[pe] != '\t' && trimmed[pe] != ',' && trimmed[pe] != '}') {
+              if (trimmed[pe] == '/' && pe + 1 < tlen && trimmed[pe + 1] == '/') break;
+              pe++;
+            }
+          }
+          if (pe > ps) {
+            char *rel = (char *)malloc(pe - ps + 1);
+            if (rel) {
+              memcpy(rel, trimmed + ps, pe - ps);
+              rel[pe - ps] = 0;
+              char *resolved = resolve_relative_path_c(file_path, rel);
+              free(rel);
+              if (resolved) {
+                size_t sub_len = 0;
+                char *sub_text = read_file(resolved, &sub_len);
+                if (sub_text) {
+                  collect_schema_headers_recursive_c(resolved, sub_text, sub_len, out_paths, out_count, max_paths, depth + 1);
+                  free(sub_text);
+                }
+                free(resolved);
+              }
+            }
+          }
+        }
+      }
+    }
+    int in_q = 0, in_raw = 0;
+    for (size_t i = 0; i < tlen; i++) {
+      char c = trimmed[i];
+      if (in_raw) { if (c == '`') in_raw = 0; continue; }
+      if (in_q) { if (c == '\\' && i + 1 < tlen) { i++; continue; } if (c == '"') in_q = 0; continue; }
+      if (c == '/' && i + 1 < tlen && trimmed[i + 1] == '/') break;
+      if (c == '"') in_q = 1;
+      else if (c == '`') in_raw = 1;
+      else if (c == '{') brace_depth++;
+      else if (c == '}' && brace_depth > 0) brace_depth--;
+    }
+  }
+}
+
+static size_t extract_schema_headers_with_extend_c(const char *file_path, const char *source, size_t length,
+                                                   char **out_paths, size_t max_paths) {
+  size_t count = 0;
+  collect_schema_headers_recursive_c(file_path, source, length, out_paths, &count, max_paths, 0);
   return count;
 }
 
@@ -1091,7 +1189,9 @@ int main(int argc, char **argv) {
     }
   }
   if (schema_count == 0 && !no_schema && !is_json && first_text) {
-    owned_schema_count = extract_schema_headers_c(files[0], first_text, first_length, owned_schema_paths, 32);
+    char *norm0 = strcmp(files[0], "-") == 0 ? NULL : normalize_path_c(files[0]);
+    owned_schema_count = extract_schema_headers_with_extend_c(norm0 ? norm0 : "", first_text, first_length, owned_schema_paths, 32);
+    free(norm0);
     for (size_t si = 0; si < owned_schema_count; si++) schema_paths[schema_count++] = owned_schema_paths[si];
   }
   free(first_text);

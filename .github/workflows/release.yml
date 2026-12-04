@@ -13,7 +13,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     env:
-      DYN_VERSION: 0.1.0-preview.64
+      DYN_VERSION: 0.1.0-preview.67
     steps:
       - uses: actions/checkout@v4
 
@@ -42,7 +42,7 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
-            VERSION="0.4.4"
+            VERSION="0.5.0"
           fi
           mkdir -p dist
           for pair in \

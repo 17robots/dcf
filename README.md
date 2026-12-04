@@ -61,9 +61,9 @@ for `dcf.Duration`, `dcf.Size`, optional pointers, and `[]dcf.MapEntry<T>`.
 | Path | What |
 | --- | --- |
 | [SPEC.md](SPEC.md) | DCF 0.4: the format and schemas |
-| [dyn/dcf](dyn/dcf) | Dyn SDK: parse, merge, schemas, checking, resolving, filling Dyn structs |
-| [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool (`check`, `schema`, `init`, `json`, `fmt`, `json-schema`, `lsp`, `migrate-schema`) |
-| [c/dcf.h](c/dcf.h) | C SDK: one header, C99 |
+| [dyn/dcf](dyn/dcf) | Dyn SDK: `dcf.parse<T>`, `dcf.encode<T>`, `dcf.schema_of<T>`, schemas, overlays, checking |
+| [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool (`check`, `schema`, `init`, `gen`, `json`, `fmt`, `json-schema`, `lsp`, `migrate-schema`) |
+| [c/dcf.h](c/dcf.h) | C SDK: one header, C99 (parse, check, resolve, merge, `dcf_write`) |
 | [editors](editors) | TextMate & Tree-sitter grammars and LSP editor setup |
 | [examples](examples) | a configuration file and its schema |
 | [tests](tests) | the conformance, tooling, and differential fuzzing suites |
@@ -76,10 +76,10 @@ are published on [GitHub Releases](https://github.com/17robots/dcf/releases),
 or install via [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g github:17robots/dcf@0.4.4
+mise use -g github:17robots/dcf@0.5.0
 ```
 
-Or build from source with Dyn (`0.1.0-preview.64+`) and a C99 compiler:
+Or build from source with Dyn (`0.1.0-preview.67+`) and a C99 compiler:
 
 ```sh
 just build   # builds build/dcf and build/dcf-c
@@ -91,6 +91,7 @@ just build   # builds build/dcf and build/dcf-c
 dcf check FILE [OVERLAY...] [--schema SCHEMA] [--no-schema]
 dcf schema SCHEMA
 dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH]
+dcf gen <dyn|c> SCHEMA [-o FILE] [--root NAME] [--prefix NAME] [--dcf-import PATH]
 dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] [--safe-numbers] [--pretty]
 dcf fmt [FILE|-] [--check] [--write] [--schema]
 dcf json-schema SCHEMA
@@ -203,7 +204,7 @@ tools give the same output or fail at the same place.
 
 ## Dyn versions
 
-The Dyn SDK and the `dcf` tool build with Dyn `0.1.0-preview.64` (using
+The Dyn SDK and the `dcf` tool build with Dyn `0.1.0-preview.67` (using
 `std/console`, `core/io`, `heap/strings`, and fallible `bytes.find`). Every
 field type, including `dcf.Duration`, `dcf.Size`, optional pointers, maps
 (`[]dcf.MapEntry<T>`), and slices of structs such as `routes: []Route`,

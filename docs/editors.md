@@ -6,9 +6,9 @@ DCF ships a built-in Language Server (`dcf lsp`) plus official syntax grammars f
 
 Point any editor's LSP client at `dcf lsp` (stdio) to get:
 
-- **Automatic schema discovery (and freeform opt-out):** Reads one or more leading `//@schema <path>` headers (or falls back to `<name>.schema.dcf` / `schema.dcf` in the same directory). Files with no matching schema — or with `//@schema off` / `//@schema none` at the top — stay freeform with pure syntax diagnostics.
+- **Automatic schema discovery (with `extend` inheritance & opt-out):** Reads one or more leading `//@schema <path>` headers, inherits `//@schema` from `extend <path>` base files, or falls back to `<name>.schema.dcf` / `schema.dcf` in the same directory. Files with no matching schema — or with `//@schema off` / `//@schema none` at the top — stay freeform with pure syntax diagnostics.
 - **Multi-error live diagnostics:** Reports every schema violation via `dcf.check_all`, plus live revalidation when an imported or referenced schema changes.
-- **Hover docs:** Shows field types, defaults, bounds, formats, and `///` doc comments (including across dotted keys, tagged table unions, and `use`-imported schemas).
+- **Hover docs & previews:** Shows field types, defaults, bounds, formats, and `///` doc comments (including across dotted keys, tagged table unions, and `use`/`extend`-imported schemas), plus hover previews of the referenced schema/data file when hovering on `//@schema`, `use`, and `extend` lines.
 - **Schema-aware completion:** Autocompletes keys, choices, booleans, and tagged-union variant fields, flagging `@deprecated` fields with LSP deprecation tags.
 - **Go to definition:** Jump from keys to their schema rule, from `type` alias uses to their declaration, and across `//@schema` and both data and schema `use` file paths.
 - **Quick-fix code actions:** One-click fixes to quote invalid bare words and insert missing required schema keys with valid placeholders.

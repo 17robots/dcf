@@ -9,6 +9,7 @@ The `dcf` binary (and its C99 reference twin `dcf-c`) provides validation, scaff
 | `dcf check FILE [OVERLAY...] [--schema S]... [--no-schema]` | Validate data files (and overlays) against schemas; reports all errors in one pass |
 | `dcf schema SCHEMA` | Validate a `.schema.dcf` file (including `use` imports) |
 | `dcf init SCHEMA [OPTIONS]` | Generate a schema-valid starter `.dcf` file from a schema |
+| `dcf gen <dyn\|c> SCHEMA [OPTIONS]` | Generate typed Dyn modules or C99 headers (with embedded schema) from a `.schema.dcf` |
 | `dcf json FILE [OVERLAY...] [OPTIONS]` | Convert DCF data to JSON (with optional overlay merge, defaults, pretty print, safe numbers) |
 | `dcf fmt [FILE|-] [--check] [--write] [--schema]` | Format DCF data or schema files while preserving comments |
 | `dcf json-schema SCHEMA` | Export a `.schema.dcf` file as a JSON Schema Draft 2020-12 document |
@@ -45,6 +46,22 @@ Additional flags:
 - `--no-comments` — omit `///` schema doc comments from output.
 - `--no-schema-header` — omit the leading `//@schema` directive.
 - `--schema-path PATH` — override the relative path written in `//@schema`.
+
+## `dcf gen`
+
+Generate typed config structs, choice enums, tagged table unions, doc comments, and an embedded-schema parser directly from a `.schema.dcf` file (resolving `use` / `extend` imports automatically):
+
+```sh
+dcf gen dyn app.schema.dcf -o config_gen.dyn --root Config
+dcf gen dyn app.schema.dcf -o config_gen.dyn --root Config --dcf-import dcf
+dcf gen c app.schema.dcf -o app_config.h --prefix app
+```
+
+Flags:
+- `-o FILE` / `--output FILE` — write output to `FILE` instead of stdout.
+- `--root NAME` — root struct name (default: `Config`).
+- `--prefix NAME` — C identifier prefix for `dcf gen c` (default: `app`).
+- `--dcf-import PATH` — Dyn `use` path for the DCF SDK in `dcf gen dyn` (default: `deps/dcf`).
 
 ## `dcf fmt`
 

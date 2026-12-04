@@ -247,13 +247,14 @@ the next one starts: `a = 1 b = 2` is an error.
 Readers must support nesting at least 64 levels deep and may reject deeper
 nesting. Each segment of a dotted key but the last counts as a level.
 
-### Data imports (`use`)
+### Data imports (`use` and `extend`)
 
-A data file can import another `.dcf` file by relative or absolute path (bare
-word or quoted string) using `use PATH`:
+A data file can compose or extend other `.dcf` files by relative or absolute
+path (bare word or quoted string):
 
 ```dcf
-use base.dcf
+extend base.dcf
+use shared/region.dcf
 
 port = 443
 database.host = prod-db.internal
@@ -265,17 +266,22 @@ routes = [
 ]
 ```
 
-- **At root or inside `{ ... }` (`use PATH`):** Loads the target file as a
-  table and merges its members into the enclosing table using overlay semantics
-  (nested tables merge recursively; scalars and lists replace in file order).
-  Local keys (including dotted keys and blocks) override imported keys, while
-  duplicate local keys in the same file remain an error.
-- **As a value (`key = use PATH` or `[use PATH]`):** Evaluates directly to the
-  imported file's root table.
-- **Disambiguation:** `use` is only an import when followed by horizontal
-  whitespace and a path on the same line, so `use = true`, `use { ... }`,
-  `mode = use`, and `[use, drop]` remain ordinary keys and bare words.
-- **Errors:** Missing files, circular imports, excessive nesting, or `use`
+- **`use PATH` (strict composition):** At root or inside `{ ... }`, splices
+  the imported file's members into the enclosing table; duplicate keys (across
+  `use` or with local keys) are syntax errors. As a value (`key = use PATH` or
+  `[use PATH]`), evaluates directly to the imported file's root table.
+- **`extend PATH` (inheritance / overlay):** At root or inside `{ ... }`,
+  loads the base file and merges it using overlay semantics (nested tables
+  merge recursively; scalars and lists replace in file order). Local scalar,
+  dotted-key, and block definitions override extended keys, while duplicate
+  local keys in the same file remain an error. Tools (`dcf check`, `dcf lsp`)
+  also inherit `//@schema` directives from extended base files unless the
+  child file declares its own `//@schema` (or `//@schema off`).
+- **Disambiguation:** `use` and `extend` are only imports when followed by
+  horizontal whitespace and a path on the same line, so `use = true`,
+  `extend = false`, `mode = use`, and `[use, drop]` remain ordinary keys and
+  bare words.
+- **Errors:** Missing files, circular imports, excessive nesting, or imports
   without a file loader are syntax errors.
 
 ## 4. Schemas
@@ -312,37 +318,44 @@ env?: map { string max 256 }
 Each member of the schema is the rule for the key with the same name in the
 data's top-level table.
 
-### Schema imports (`use`)
+### Schema imports (`use` and `extend`)
 
-A schema can import another schema file by relative or absolute path (bare word
-or quoted string) using `use PATH`:
+A schema can compose or extend other schema files by relative or absolute path
+(bare word or quoted string):
 
 ```dcf
-use base.schema.dcf
+extend base.schema.dcf
+use shared/metrics.schema.dcf
 
 type Db = use shared/db.schema.dcf
 
+port: Port = 443
 app: use shared/db.schema.dcf
-extra_db?: {
-  use shared/db.schema.dcf
+thing: {
+  extend shared/db.schema.dcf
+  port: Port = 5433
   label: string
+  inner: use shared/extra.schema.dcf
 }
 storage: use local.schema.dcf | use s3.schema.dcf
 ```
 
-- **At root (`use PATH`):** Splices the imported schema's root fields and
-  top-level `type` aliases into the importing schema.
-- **Inside `{ ... }` (`use PATH`):** Splices the imported schema's root fields
-  into that table alongside any additional fields defined in the block.
-- **As a type (`key: use PATH`, `[use PATH]`, `type Name = use PATH`, or in a
-  table union `use a.schema.dcf | use b.schema.dcf`):** Evaluates directly to
-  the imported schema's root table.
-- **Strict conflicts & cycles:** Duplicate keys, conflicting type aliases,
-  missing files, and circular imports are schema errors. Identical type aliases
-  originating from the same shared file (diamond imports) are deduplicated.
-- A field literally named `use` (`use: string`, `use?: bool`) still works
-  normally because `use` is only an import when followed by whitespace and a
-  path.
+- **`use PATH` (strict composition):** At root or inside `{ ... }`, splices
+  the imported schema's fields (and top-level `type` aliases at root);
+  duplicate keys or conflicting aliases are hard schema errors. As a type
+  (`key: use PATH`, `[use PATH]`, `type Name = use PATH`, or in a table union
+  `use a.schema.dcf | use b.schema.dcf`), evaluates directly to the imported
+  schema's root table.
+- **`extend PATH` (inheritance / override):** At root or inside `{ ... }`,
+  inherits the base schema's fields (and top-level `type` aliases at root) as
+  overridable defaults so local fields or `type` aliases can override them,
+  while duplicate local definitions in the same file remain an error.
+- **Strict cycles & diamond imports:** Missing files and circular imports are
+  schema errors. Identical `type` aliases originating from the same shared file
+  (diamond imports) are deduplicated.
+- Fields literally named `use` or `extend` (`use: string`, `extend?: bool`)
+  still work normally because `use` and `extend` are only directives when
+  followed by whitespace and a path.
 
 ### Type aliases
 
@@ -538,7 +551,7 @@ inside a key, a number, a unit literal or a word.
 ```
 document  = sep? (entry (sep entry)*)? sep?
 sep       = ws ("," | nl) (ws nl)*
-entry     = use | member
+entry     = use | extend | member
 member    = key ws ("=" ws value | "{" table "}")
 key       = segment ("." segment)*
 segment   = [A-Za-z_][A-Za-z0-9_]* | quoted
@@ -548,8 +561,9 @@ word      = (letter | "_" | "/" | "." not before a digit) (letter | digit | [_\-
             -- not containing "//"; followed by ws, ",", "]", "}" or nl
 
 schema    = sep? (item (sep item)*)? sep?
-item      = use | alias | rule
+item      = use | extend | alias | rule
 use       = "use" ws (word | quoted)
+extend    = "extend" ws (word | quoted)
 alias     = doc* "type" ws ident ws "=" ws inner
 rule      = doc* segment "?"? ws ":" ws type (ws "=" ws value)? (ws mod)*
 doc       = "///" text nl

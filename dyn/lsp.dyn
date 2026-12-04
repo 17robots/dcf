@@ -218,14 +218,15 @@ fn lsp_parse_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u8, 
 fn lsp_parse_data_doc(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, prob: *dcf.Problem) *const dcf.Value!dcf.Err {
   file_path := normalize_path(arena, uri_to_path(arena, uri))
   loader := lsp_make_schema_loader(server)
-  return try dcf.parse_with_loader(arena, text, file_path, &loader, prob)
+  return try dcf.parse_tree_with_loader(arena, text, file_path, &loader, prob)
 }
 
-fn lsp_discover_schemas(arena: *mem.Arena, uri: []const u8, text: []const u8, out: []SchemaHeader) usize {
+fn lsp_discover_schemas(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, out: []SchemaHeader) usize {
   file_path := normalize_path(arena, uri_to_path(arena, uri))
-  // 1. Leading //@schema <path> directives (or //@schema off / none to opt out)
+  // 1. Leading //@schema <path> directives (or inherited via `extend <path>`, or //@schema off / none to opt out)
   schema_disabled := false
-  hcount := extract_schema_headers(arena, file_path, text, out, &schema_disabled)
+  loader := lsp_make_schema_loader(server)
+  hcount := extract_schema_headers_with_extend(arena, &loader, file_path, text, out, &schema_disabled)
   if schema_disabled { return 0 }
   if hcount > 0 { return hcount }
   // 2. Sibling <stem>.schema.dcf
@@ -249,7 +250,7 @@ fn lsp_discover_schemas(arena: *mem.Arena, uri: []const u8, text: []const u8, ou
 
 fn lsp_load_schema_for_diags(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, diags: *json.Value) *const dcf.Schema {
   headers: [32]SchemaHeader
-  hcount := lsp_discover_schemas(arena, uri, text, headers[..])
+  hcount := lsp_discover_schemas(arena, server, uri, text, headers[..])
   if hcount == 0 { return nil }
   loader := lsp_make_schema_loader(server)
   merged: *const dcf.Schema = nil
@@ -820,6 +821,118 @@ fn lsp_data_key_rule_at(doc_text: []const u8, line0: usize, col0: usize, rules: 
   return nil
 }
 
+fn lsp_schema_preview(arena: *mem.Arena, label: []const u8, rules: *const dcf.Schema) []const u8 {
+  out: builder.Builder
+  builder.append(arena, &out, "**Schema** `")
+  builder.append(arena, &out, label)
+  builder.append(arena, &out, "`\n```dcf\n")
+  shown: usize = 0
+  total: usize = 0
+  a := rules.aliases
+  for a != nil {
+    total += 1
+    if shown < 4 {
+      builder.append(arena, &out, "type ")
+      builder.append(arena, &out, a.name)
+      builder.append(arena, &out, " = ")
+      lsp_append_rule_type(arena, &out, a.rule)
+      builder.append(arena, &out, "\n")
+      shown += 1
+    }
+    a = a.next
+  }
+  f := rules.root.fields
+  for f != nil {
+    total += 1
+    if shown < 14 {
+      builder.append(arena, &out, lsp_rule_summary(arena, f))
+      builder.append(arena, &out, "\n")
+      shown += 1
+    }
+    f = f.next
+  }
+  if total > shown {
+    builder.append(arena, &out, strings.format(arena, "// ... {} more\n", total - shown))
+  }
+  builder.append(arena, &out, "```")
+  return builder.bytes(&out)
+}
+
+fn lsp_data_preview(arena: *mem.Arena, server: *LspServer, label: []const u8, target_path: []const u8) []const u8 {
+  target_uri := lsp_path_to_uri(arena, target_path)
+  text: []const u8 = ""
+  open_doc := lsp_find_doc(server, target_uri)
+  if open_doc != nil {
+    text = open_doc.text
+  } else {
+    text = fs.read_all(arena, target_path, 4 * mem.MiB) catch { return "" }
+  }
+  prob: dcf.Problem
+  root := lsp_parse_data_doc(arena, server, target_uri, text, &prob) catch nil
+  out: builder.Builder
+  if root != nil {
+    builder.append(arena, &out, "**DCF** `")
+    builder.append(arena, &out, label)
+    builder.append(arena, &out, "`\n```dcf\n")
+    shown: usize = 0
+    total: usize = 0
+    m := root.first
+    for m != nil {
+      total += 1
+      if shown < 12 {
+        builder.append(arena, &out, m.key)
+        if m.kind == dcf.Kind.Table {
+          builder.append(arena, &out, " { ... }\n")
+        } else if m.kind == dcf.Kind.List {
+          builder.append(arena, &out, " = [...]\n")
+        } else if m.kind == dcf.Kind.Bool {
+          if m.boolean { builder.append(arena, &out, " = true\n") } else { builder.append(arena, &out, " = false\n") }
+        } else if m.kind == dcf.Kind.String {
+          builder.append(arena, &out, " = ")
+          if bareable(m.text) { builder.append(arena, &out, m.text) } else { builder.append(arena, &out, quote(arena, m.text)) }
+          builder.append(arena, &out, "\n")
+        } else {
+          builder.append(arena, &out, " = ")
+          builder.append(arena, &out, m.text)
+          builder.append(arena, &out, "\n")
+        }
+        shown += 1
+      }
+      m = m.next
+    }
+    if total > shown {
+      builder.append(arena, &out, strings.format(arena, "// ... {} more keys\n", total - shown))
+    }
+    builder.append(arena, &out, "```")
+  }
+  // Also include a glimpse of the schema attached to (or inherited by) the target data file!
+  headers: [32]SchemaHeader
+  hcount := lsp_discover_schemas(arena, server, target_uri, text, headers[..])
+  if hcount > 0 {
+    sch := lsp_load_schema_for(arena, server, target_uri, text)
+    if sch != nil {
+      if builder.bytes(&out).len > 0 { builder.append(arena, &out, "\n\n") }
+      builder.append(arena, &out, lsp_schema_preview(arena, headers[0].raw_path, sch))
+    }
+  }
+  return builder.bytes(&out)
+}
+
+fn lsp_load_single_schema_preview(arena: *mem.Arena, server: *LspServer, label: []const u8, target_path: []const u8) []const u8 {
+  target_uri := lsp_path_to_uri(arena, target_path)
+  text: []const u8 = ""
+  open_doc := lsp_find_doc(server, target_uri)
+  if open_doc != nil {
+    text = open_doc.text
+  } else {
+    text = fs.read_all(arena, target_path, 4 * mem.MiB) catch { return "" }
+  }
+  prob: dcf.Problem
+  rules := lsp_parse_schema_doc(arena, server, target_uri, text, &prob) catch nil
+  if rules == nil { return "" }
+  return lsp_schema_preview(arena, label, rules)
+}
+
 fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   td := json.object_get(params, "textDocument")
   pos := json.object_get(params, "position")
@@ -829,43 +942,84 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
   doc := lsp_find_doc(server, uri)
   if doc == nil { return json.push_null(arena) }
   line := lsp_line_at(doc.text, line0)
-  word := lsp_word_at(line, col0)
-  if word.len == 0 { return json.push_null(arena) }
   md: []const u8 = ""
   if lsp_is_schema_uri(uri) {
     prob: dcf.Problem
     rules := lsp_parse_schema_doc(arena, server, uri, doc.text, &prob) catch nil
     if rules != nil {
-      alias := find_schema_alias(rules.aliases, word)
-      if alias != nil {
-        out: builder.Builder
-        builder.append(arena, &out, "type ")
-        builder.append(arena, &out, alias.name)
-        builder.append(arena, &out, " = ")
-        lsp_append_rule_type(arena, &out, alias.rule)
-        if alias.rule.min != nil {
-          builder.append(arena, &out, " min ")
-          builder.append(arena, &out, alias.rule.min.text)
+      // Hovering on a `use <path>` or `extend <path>` line previews the referenced schema.
+      use_target := lsp_find_use_path_on_line(&rules.root, line0 + 1)
+      if use_target.len == 0 {
+        a_cur := rules.aliases
+        for a_cur != nil {
+          if !a_cur.from_use && a_cur.line == line0 + 1 && a_cur.rule != nil {
+            use_target = lsp_find_use_path_on_line(a_cur.rule, line0 + 1)
+            if use_target.len > 0 { break }
+          }
+          a_cur = a_cur.next
         }
-        if alias.rule.max != nil {
-          builder.append(arena, &out, " max ")
-          builder.append(arena, &out, alias.rule.max.text)
+      }
+      if use_target.len > 0 {
+        md = lsp_load_single_schema_preview(arena, server, use_target, use_target)
+      }
+      word := lsp_word_at(line, col0)
+      if md.len == 0 && word.len > 0 {
+        alias := find_schema_alias(rules.aliases, word)
+        if alias != nil {
+          out: builder.Builder
+          builder.append(arena, &out, "type ")
+          builder.append(arena, &out, alias.name)
+          builder.append(arena, &out, " = ")
+          lsp_append_rule_type(arena, &out, alias.rule)
+          if alias.rule.min != nil {
+            builder.append(arena, &out, " min ")
+            builder.append(arena, &out, alias.rule.min.text)
+          }
+          if alias.rule.max != nil {
+            builder.append(arena, &out, " max ")
+            builder.append(arena, &out, alias.rule.max.text)
+          }
+          if alias.rule.format != dcf.Format.None {
+            builder.append(arena, &out, " format ")
+            builder.append(arena, &out, dcf.format_name(alias.rule.format))
+          }
+          sig := strings.format(arena, "```dcf\n{}\n```", builder.bytes(&out))
+          if alias.doc.len > 0 { md = strings.format(arena, "{}\n\n{}", sig, alias.doc) } else { md = sig }
         }
-        if alias.rule.format != dcf.Format.None {
-          builder.append(arena, &out, " format ")
-          builder.append(arena, &out, dcf.format_name(alias.rule.format))
-        }
-        sig := strings.format(arena, "```dcf\n{}\n```", builder.bytes(&out))
-        if alias.doc.len > 0 { md = strings.format(arena, "{}\n\n{}", sig, alias.doc) } else { md = sig }
       }
     }
   } else {
-    rules := lsp_load_schema_for(arena, server, uri, doc.text)
-    if rules != nil {
-      field := lsp_data_key_rule_at(doc.text, line0, col0, rules)
-      if field != nil {
-        sig := strings.format(arena, "```dcf\n{}\n```", lsp_rule_summary(arena, field))
-        if field.doc.len > 0 { md = strings.format(arena, "{}\n\n{}", sig, field.doc) } else { md = sig }
+    // 1. Hovering on a `//@schema <path>` line gives a glimpse of that schema.
+    trimmed := lsp_trim_ws(line)
+    rel := parse_schema_directive_path(trimmed)
+    if rel.len > 0 {
+      file_path := normalize_path(arena, uri_to_path(arena, uri))
+      target_path := resolve_relative_path(arena, file_path, rel)
+      md = lsp_load_single_schema_preview(arena, server, rel, target_path)
+    }
+    // 2. Hovering on a `use <path>` or `extend <path>` line previews the data file + its schema.
+    if md.len == 0 {
+      data_prob: dcf.Problem
+      data_root := lsp_parse_data_doc(arena, server, uri, doc.text, &data_prob) catch nil
+      if data_root != nil {
+        use_target := lsp_find_data_use_path_on_line(data_root, line0 + 1)
+        if use_target.len > 0 {
+          md = lsp_data_preview(arena, server, use_target, use_target)
+        }
+      }
+    }
+    // 3. Hovering on a data key shows its schema rule, default, limits, and doc.
+    if md.len == 0 {
+      word := lsp_word_at(line, col0)
+      if word.len > 0 {
+        rules := lsp_load_schema_for(arena, server, uri, doc.text)
+        if rules != nil {
+          field := lsp_data_key_rule_at(doc.text, line0, col0, rules)
+          if field != nil {
+            sig := strings.format(arena, "```dcf\n{}\n```", lsp_rule_summary(arena, field))
+            if field.doc.len > 0 { md = strings.format(arena, "{}\n\n{}", sig, field.doc) } else { md = sig }
+          }
+        }
       }
     }
   }
@@ -969,7 +1123,7 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
     for p in prims[..] {
       lsp_add_completion(arena, items, p, "14", "DCF type", "")
     }
-    mods: [5][]const u8 = ["min", "max", "format", "type", "use"]
+    mods: [6][]const u8 = ["min", "max", "format", "type", "use", "extend"]
     for m in mods[..] {
       lsp_add_completion(arena, items, m, "14", "DCF schema keyword", "")
     }
@@ -1125,7 +1279,7 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
       }
     }
     headers: [32]SchemaHeader
-    hcount := lsp_discover_schemas(arena, uri, doc.text, headers[..])
+    hcount := lsp_discover_schemas(arena, server, uri, doc.text, headers[..])
     if hcount == 0 { return json.push_null(arena) }
     rules := lsp_load_schema_for(arena, server, uri, doc.text)
     if rules == nil { return json.push_null(arena) }

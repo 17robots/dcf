@@ -7,12 +7,13 @@ use "heap/strings"
 
 pub enum Type { String, Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, Duration, Size, Any, List, Table, Map, Union }
 
-// An imported schema declaration (`use path.schema.dcf`) inside a table or root.
+// An imported declaration (`use path` or `extend path`) inside a table or root.
 pub struct UseDecl {
   path: []const u8,
   resolved_path: []const u8,
   line: usize,
   column: usize,
+  is_extend: bool,
   next: *UseDecl,
 }
 
@@ -46,6 +47,7 @@ pub struct Rule {
   use_resolved: []const u8,
   source_path: []const u8,
   from_use: bool,
+  overridable: bool,
   uses: *UseDecl,
   line: usize,
   column: usize,
@@ -58,6 +60,7 @@ pub struct Alias {
   rule: *Rule,
   source_path: []const u8,
   from_use: bool,
+  overridable: bool,
   line: usize,
   column: usize,
   next: *Alias,
@@ -106,6 +109,25 @@ struct Checker {
   problems_head: *ProblemNode,
   problems_tail: *ProblemNode,
   problem_count: usize,
+}
+
+// Parses a DCF schema from source (without filesystem imports), carrying any
+// failure directly in Error.
+pub fn parse_schema(arena: *mem.Arena, source: []const u8) *const Schema!Error {
+  problem: Problem
+  s := schema(arena, source, &problem) catch err {
+    fail wrap_err(err, problem)
+  }
+  return s
+}
+
+// Parses a DCF schema from source, resolving `use <path>` imports via loader.
+pub fn parse_schema_with_loader(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const SchemaLoader) *const Schema!Error {
+  problem: Problem
+  s := schema_with_loader(arena, source, base_path, loader, &problem) catch err {
+    fail wrap_err(err, problem)
+  }
+  return s
 }
 
 // Reads a DCF schema from source (without filesystem imports). A syntax error
@@ -577,10 +599,9 @@ fn is_type_alias_start(state: *const Parser) bool {
   return pos < state.source.len && bare_key_start(state.source[pos])
 }
 
-// Whether a `use <path>` import statement starts at state.at (not a member named `use:`).
-fn is_use_start(state: *const Parser) bool {
-  if !bytes.starts_with(state.source[state.at..], "use") { return false }
-  pos := state.at + 3
+fn is_schema_keyword_import_start(state: *const Parser, kw: []const u8) bool {
+  if !bytes.starts_with(state.source[state.at..], kw) { return false }
+  pos := state.at + kw.len
   if pos >= state.source.len || (state.source[pos] != ' ' && state.source[pos] != '\t') { return false }
   for pos < state.source.len && (state.source[pos] == ' ' || state.source[pos] == '\t') {
     pos += 1
@@ -590,6 +611,16 @@ fn is_use_start(state: *const Parser) bool {
   if ch == ':' || ch == '?' || ch == '=' || ch == '{' || ch == '\n' || ch == '\r' || ch == ',' || ch == '}' { return false }
   if ch == '/' && pos + 1 < state.source.len && state.source[pos + 1] == '/' { return false }
   return true
+}
+
+// Whether a `use <path>` import statement starts at state.at (not a member named `use:`).
+fn is_use_start(state: *const Parser) bool {
+  return is_schema_keyword_import_start(state, "use")
+}
+
+// Whether an `extend <path>` inheritance statement starts at state.at (not a member named `extend:`).
+fn is_extend_start(state: *const Parser) bool {
+  return is_schema_keyword_import_start(state, "extend")
 }
 
 fn parse_use_path(state: *Parser) []const u8!Err {
@@ -634,11 +665,44 @@ fn load_imported_schema(state: *Parser, checker: *Checker, use_line: usize, use_
   return imported
 }
 
-fn parse_use_splice(state: *Parser, checker: *Checker, closing: u8, first: **Rule, last: **Rule, uses_head: **UseDecl, uses_tail: **UseDecl, aliases_head: **Alias, aliases_tail: **Alias, doc: *const Doc, imp: *ImportContext, current_path: []const u8) !Err {
+fn replace_rule_in_list(first: **Rule, last: **Rule, existing: *Rule, replacement: *Rule) {
+  replacement.next = existing.next
+  if first.* == existing {
+    first.* = replacement
+  } else {
+    prev := first.*
+    for prev != nil && prev.next != existing { prev = prev.next }
+    if prev != nil { prev.next = replacement }
+  }
+  if last.* == existing { last.* = replacement }
+}
+
+fn replace_alias_in_list(head: **Alias, tail: **Alias, existing: *Alias, replacement: *Alias) {
+  replacement.next = existing.next
+  if head.* == existing {
+    head.* = replacement
+  } else {
+    prev := head.*
+    for prev != nil && prev.next != existing { prev = prev.next }
+    if prev != nil { prev.next = replacement }
+  }
+  if tail.* == existing { tail.* = replacement }
+}
+
+fn find_alias_mut(aliases: *Alias, name: []const u8) *Alias {
+  cursor := aliases
+  for cursor != nil {
+    if bytes.equal(cursor.name, name) { return cursor }
+    cursor = cursor.next
+  }
+  return nil
+}
+
+fn parse_use_splice(state: *Parser, checker: *Checker, closing: u8, first: **Rule, last: **Rule, uses_head: **UseDecl, uses_tail: **UseDecl, aliases_head: **Alias, aliases_tail: **Alias, doc: *const Doc, imp: *ImportContext, current_path: []const u8, is_extend: bool) !Err {
   if doc.present { try misplaced_doc(state, doc) }
   use_line := state.line
   use_column := column_of(state, state.at)
-  state.at += 3 // "use"
+  if is_extend { state.at += 6 } else { state.at += 3 }
   try schema_space(state)
   import_path := try parse_use_path(state)
   resolved: []const u8 = ""
@@ -648,19 +712,31 @@ fn parse_use_splice(state: *Parser, checker: *Checker, closing: u8, first: **Rul
   decl.resolved_path = resolved
   decl.line = use_line
   decl.column = use_column
+  decl.is_extend = is_extend
   if uses_tail.* == nil { uses_head.* = decl } else { uses_tail.*.next = decl }
   uses_tail.* = decl
   if closing == 0 {
     a := imported.aliases
     for a != nil {
-      existing := find_alias(aliases_head.*, a.name)
+      existing := find_alias_mut(aliases_head.*, a.name)
       if existing != nil {
-        if !same_alias_origin(existing, a) {
+        if is_extend && existing.overridable {
+          copy := clone_alias_node(state.arena, a)
+          copy.from_use = true
+          copy.overridable = true
+          replace_alias_in_list(aliases_head, aliases_tail, existing, copy)
+        } else if !is_extend && existing.overridable {
+          copy := clone_alias_node(state.arena, a)
+          copy.from_use = true
+          copy.overridable = false
+          replace_alias_in_list(aliases_head, aliases_tail, existing, copy)
+        } else if !same_alias_origin(existing, a) {
           try failure_at(state, use_line, use_column, strings.format(state.arena, "imported type \"{}\" conflicts with an existing type", a.name))
         }
       } else {
         copy := clone_alias_node(state.arena, a)
         copy.from_use = true
+        copy.overridable = is_extend
         if aliases_tail.* == nil { aliases_head.* = copy } else { aliases_tail.*.next = copy }
         aliases_tail.* = copy
       }
@@ -669,17 +745,27 @@ fn parse_use_splice(state: *Parser, checker: *Checker, closing: u8, first: **Rul
   }
   f := imported.root.fields
   for f != nil {
+    existing: *Rule = nil
     sibling := first.*
     for sibling != nil {
       if bytes.equal(sibling.name, f.name) {
-        try failure_at(state, use_line, use_column, strings.format(state.arena, "imported key \"{}\" conflicts with an existing key", f.name))
+        existing = sibling
+        break
       }
       sibling = sibling.next
     }
     copy := clone_rule_node(state.arena, f)
     copy.from_use = true
-    if last.* == nil { first.* = copy } else { last.*.next = copy }
-    last.* = copy
+    copy.overridable = is_extend
+    if existing != nil {
+      if !existing.overridable {
+        try failure_at(state, use_line, use_column, strings.format(state.arena, "imported key \"{}\" conflicts with an existing key", f.name))
+      }
+      replace_rule_in_list(first, last, existing, copy)
+    } else {
+      if last.* == nil { first.* = copy } else { last.*.next = copy }
+      last.* = copy
+    }
     f = f.next
   }
 }
@@ -699,10 +785,11 @@ fn parse_type_alias(state: *Parser, checker: *Checker, aliases_head: **Alias, al
   name := state.source[start..state.at]
   found := false
   _ = type_named(name, &found)
-  if found || bytes.equal(name, "map") || bytes.equal(name, "use") {
+  if found || bytes.equal(name, "map") || bytes.equal(name, "use") || bytes.equal(name, "extend") {
     try complain(checker, name_line, name_column, strings.format(checker.arena, "cannot redefine built-in type \"{}\"", name))
   }
-  if find_alias(aliases_head.*, name) != nil {
+  existing_alias := find_alias_mut(aliases_head.*, name)
+  if existing_alias != nil && !existing_alias.overridable {
     try failure_at(state, name_line, name_column, strings.format(state.arena, "type \"{}\" is already defined", name))
   }
   try schema_space(state)
@@ -746,11 +833,15 @@ fn parse_type_alias(state: *Parser, checker: *Checker, aliases_head: **Alias, al
   alias.source_path = current_path
   alias.line = alias_line
   alias.column = alias_column
-  if aliases_tail.* == nil { aliases_head.* = alias } else { aliases_tail.*.next = alias }
-  aliases_tail.* = alias
+  if existing_alias != nil {
+    replace_alias_in_list(aliases_head, aliases_tail, existing_alias, alias)
+  } else {
+    if aliases_tail.* == nil { aliases_head.* = alias } else { aliases_tail.*.next = alias }
+    aliases_tail.* = alias
+  }
 }
 
-// Members (and top-level type aliases when closing == 0, plus `use` imports) up to closing.
+// Members (and top-level type aliases when closing == 0, plus `use`/`extend` imports) up to closing.
 fn type_members(state: *Parser, checker: *Checker, closing: u8, aliases_head: **Alias, aliases_tail: **Alias, uses_head: **UseDecl, uses_tail: **UseDecl, imp: *ImportContext, current_path: []const u8) *Rule!Err {
   first: *Rule = nil
   last: *Rule = nil
@@ -769,13 +860,20 @@ fn type_members(state: *Parser, checker: *Checker, closing: u8, aliases_head: **
     }
     if peek(state) == ',' { try failure(state, "expected a key") }
     if is_use_start(state) {
-      try parse_use_splice(state, checker, closing, &first, &last, uses_head, uses_tail, aliases_head, aliases_tail, &doc, imp, current_path)
+      try parse_use_splice(state, checker, closing, &first, &last, uses_head, uses_tail, aliases_head, aliases_tail, &doc, imp, current_path, false)
+    } else if is_extend_start(state) {
+      try parse_use_splice(state, checker, closing, &first, &last, uses_head, uses_tail, aliases_head, aliases_tail, &doc, imp, current_path, true)
     } else if closing == 0 && is_type_alias_start(state) {
       try parse_type_alias(state, checker, aliases_head, aliases_tail, &doc, imp, current_path)
     } else {
-      rule := try type_member(state, checker, first, aliases_head.*, &doc, imp, current_path)
-      if last == nil { first = rule } else { last.next = rule }
-      last = rule
+      existing: *Rule = nil
+      rule := try type_member(state, checker, first, aliases_head.*, &doc, imp, current_path, &existing)
+      if existing != nil {
+        replace_rule_in_list(&first, &last, existing, rule)
+      } else {
+        if last == nil { first = rule } else { last.next = rule }
+        last = rule
+      }
     }
     try schema_space(state)
     comma := false
@@ -793,14 +891,19 @@ fn type_members(state: *Parser, checker: *Checker, closing: u8, aliases_head: **
 
 // key[?]: TYPE [= DEFAULT] [min V] [max V].
 // Required by default; optional when ? or = DEFAULT is present (not both).
-fn type_member(state: *Parser, checker: *Checker, siblings: *Rule, aliases: *Alias, doc: *const Doc, imp: *ImportContext, current_path: []const u8) *Rule!Err {
+fn type_member(state: *Parser, checker: *Checker, siblings: *Rule, aliases: *Alias, doc: *const Doc, imp: *ImportContext, current_path: []const u8, existing_out: **Rule) *Rule!Err {
+  existing_out.* = nil
   key_line := state.line
   key_column := column_of(state, state.at)
   key := try key_segment(state)
   sibling := siblings
   for sibling != nil {
     if bytes.equal(sibling.name, key) {
-      try failure_at(state, key_line, key_column, strings.format(state.arena, "key \"{}\" appears twice", key))
+      if !sibling.overridable {
+        try failure_at(state, key_line, key_column, strings.format(state.arena, "key \"{}\" appears twice", key))
+      }
+      existing_out.* = sibling
+      break
     }
     sibling = sibling.next
   }
@@ -834,7 +937,7 @@ fn type_member(state: *Parser, checker: *Checker, siblings: *Rule, aliases: *Ali
   if peek(state) == '=' {
     state.at += 1
     try schema_space(state)
-    rule.default = try parse_value(state)
+    rule.default = try read_value(state)
   }
   for {
     try schema_space(state)

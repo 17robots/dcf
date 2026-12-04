@@ -1,5 +1,42 @@
 # Changes
 
+## 0.5.0
+
+Unified `use` / `extend` composition, bidirectional Dyn SDK (`parse<T>`,
+`encode<T>`, `schema_of<T>`), schema-to-code generation (`dcf gen dyn` /
+`dcf gen c`), and live LSP hover previews (built with Dyn `0.1.0-preview.67`).
+
+- **Unified `use` (strict) and `extend` (overlay/override) across data and
+  schemas (Dyn + C99):**
+  - `use <path>` enforces strict non-overlapping composition in both `.dcf` data
+    files and `.schema.dcf` schema files (duplicate keys or conflicting type
+    aliases are hard errors).
+  - `extend <path>` imports a base file with recursive overlay/override
+    semantics in both data files (at root or inside `{ ... }` table blocks) and
+    schema files (at root or inside `{ extend base.schema.dcf, ... }` table
+    blocks, overriding fields and `type` aliases).
+  - `//@schema` inheritance: data files using `extend base.dcf` automatically
+    inherit `base.dcf`'s `//@schema` directives (resolved relative to the base
+    file), unless overridden with `//@schema off` / `//@schema none`.
+  - `dcf fmt` preserves both `use` and `extend` declarations; `dcf lsp` adds
+    live hover previews of resolved schema/data contents on `//@schema`, `use`,
+    and `extend` lines plus go-to-definition.
+- **Ergonomic Dyn SDK (`dyn/dcf/`):**
+  - Struct-first `dcf.parse<T>`, `dcf.parse_with_schema<T>`,
+    `dcf.parse_with_loader<T>`, `dcf.decode_value<T>`, `dcf.parse_value`, and
+    `dcf.parse_schema` returning payload `dcf.Error` (`dcf.format_error`),
+    preserving Dyn struct field defaults for omitted keys, and supporting unit
+    enums and `f32` width/overflow guards.
+  - `dcf.encode<T>` and `dcf.format_value` for writing Dyn structs and `Value`
+    trees back out as canonical DCF text.
+  - `dcf.schema_of<T>` for deriving a `.schema.dcf` directly from any Dyn struct
+    via `#typeof(T)`.
+- **Schema codegen (`dcf gen dyn` and `dcf gen c`):**
+  - Generates typed Dyn modules (structs, choice enums, tagged union payload
+    enums, `///` doc comments, embedded-schema `parse_<root>` loaders) and
+    single-header C99 bindings (`dcf gen c`, verified under ASan/UBSan) from
+    resolved `.schema.dcf` files.
+
 ## 0.4.4
 
 - **Data `use <path>` imports (Dyn + C99):** `.dcf` data files can now import

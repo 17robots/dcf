@@ -10,6 +10,7 @@ Copy `c/dcf.h` into your project. Define `DCF_IMPLEMENTATION` in **one** `.c` tr
 #define DCF_IMPLEMENTATION
 #include "dcf.h"
 #include <stdio.h>
+#include <string.h>
 
 int main(void) {
   const char *schema_text =
@@ -58,22 +59,48 @@ Compile with any C99 compiler:
 cc -std=c99 -Wall -Wextra -Wpedantic -O2 main.c -lm -o app
 ```
 
+## Typed C structs with `dcf gen c`
+
+If you want typed C structs without writing lookup boilerplate by hand, generate a self-contained C99 header directly from your schema:
+
+```sh
+dcf gen c app.schema.dcf -o app_config.h --prefix app
+```
+
+The generated header embeds the resolved schema, defines typed C `struct`s, choice `enum`s, and tagged unions, and provides `<prefix>_parse(text, len, &cfg, &problem)` and `<prefix>_free(&cfg)` built directly on top of `dcf.h`:
+
+```c
+#define DCF_IMPLEMENTATION
+#include "dcf.h"
+#include "app_config.h"
+
+app_config cfg;
+dcf_problem problem;
+if (app_parse(text, len, &cfg, &problem) == DCF_OK) {
+  printf("%s on port %u\n", cfg.name, (unsigned)cfg.port);
+  app_free(&cfg);
+}
+```
+
 ## Core C API functions
 
 | Function | Purpose |
 | --- | --- |
-| `dcf_parse(text, len, &doc, &problem)` | Parse a standalone DCF data document |
-| `dcf_parse_with_loader(text, len, base_path, loader, ctx, &doc, &problem)` | Parse a data document resolving `use <path>` imports (0.4.4+) |
+| `dcf_parse(text, len, &doc, &problem)` | Parse a DCF data document |
+| `dcf_parse_with_loader(text, len, base_path, loader, user, &doc, &problem)` | Parse a data document resolving `use` / `extend` imports |
 | `dcf_schema_parse(text, len, &schema, &problem)` | Parse a standalone `.schema.dcf` document |
-| `dcf_schema_parse_with_loader(text, len, base_path, loader, ctx, &schema, &problem)` | Parse a schema resolving `use <path>` imports (0.4.2+) |
-| `dcf_schema_merge(base, extra, &merged, &problem)` | Merge two schemas with conflict checking (0.4.2+) |
-| `dcf_merge(base, overlay)` | Merge overlay data table onto base in place |
+| `dcf_schema_parse_with_loader(text, len, base_path, loader, user, &schema, &problem)` | Parse a schema resolving `use` / `extend` imports |
+| `dcf_schema_merge(base, extra, &merged, &problem)` | Merge two schemas with conflict checking |
+| `dcf_merge(base_doc, overlay_root)` | Merge an overlay table onto `base_doc` in place |
 | `dcf_resolve(doc, schema, &problem)` | Validate against schema and materialize default values |
-| `dcf_check_all(root, schema, on_problem, ctx)` | Collect every schema violation in one pass |
-| `dcf_get(table, key)` / `dcf_at(list, idx)` | Traverse tables and lists |
-| `dcf_string` / `dcf_bool` / `dcf_int64` / `dcf_uint64` / `dcf_float64` / `dcf_duration_ns` / `dcf_size_bytes` | Typed value accessors |
+| `dcf_check(root, schema, &problem)` | Validate against schema (stops at first error) |
+| `dcf_check_all(root, schema, on_problem, user)` | Collect every schema violation via callback |
+| `dcf_write(value, &out_text, &out_len)` | Format a `dcf_value` tree as canonical DCF text (`free()` result) |
+| `dcf_get(table, key)` / `dcf_at(list, idx)` / `dcf_length(value)` | Traverse tables and lists |
+| `dcf_string(v, &len)` / `dcf_bool` / `dcf_int64` / `dcf_uint64` / `dcf_float64` | Scalar value accessors |
+| `dcf_duration_ns(v)` / `dcf_size_bytes(v)` | Duration (ns) and size (bytes) accessors |
 | `dcf_free(doc)` / `dcf_schema_free(schema)` | Free all memory owned by a document or schema |
 
 ## Memory and safety
 
-`c/dcf.h` is continuously verified with `-Wall -Wextra -Wpedantic -Werror` and AddressSanitizer + UndefinedBehaviorSanitizer (`-fsanitize=address,undefined`). All string format validators (`url`, `email`, `ip`, `host`, `hostport`, `semver`, `date`, `rfc3339`, `uuid`) run in strict linear time with no regex engine or backtracking.
+`c/dcf.h` (and `dcf gen c` output) is continuously verified with `-Wall -Wextra -Wpedantic -Werror` and AddressSanitizer + UndefinedBehaviorSanitizer (`-fsanitize=address,undefined`). All string format validators (`url`, `email`, `ip`, `host`, `hostport`, `semver`, `date`, `rfc3339`, `uuid`) run in strict linear time with no regex engine or backtracking.

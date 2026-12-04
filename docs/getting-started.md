@@ -9,7 +9,7 @@ DCF (Dyn Configuration Format) is a small, human-friendly configuration format w
 Prebuilt native binaries for Linux (x86-64 & ARM64), macOS (ARM64), and Windows (x86-64) are published on [GitHub Releases](https://github.com/17robots/dcf/releases):
 
 ```sh
-mise use -g github:17robots/dcf@0.4.4
+mise use -g github:17robots/dcf@0.5.0
 dcf version
 ```
 
@@ -19,7 +19,7 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 
 ### Build from source
 
-Requires [Dyn](https://17robots.github.io/dyn/) (`0.1.0-preview.64+`) and a C99 compiler:
+Requires [Dyn](https://17robots.github.io/dyn/) (`0.1.0-preview.67+`) and a C99 compiler:
 
 ```sh
 git clone https://github.com/17robots/dcf.git

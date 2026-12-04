@@ -79,7 +79,7 @@ pub fn migrate_schema(arena: *mem.Arena, source: []const u8, problem: *dcf.Probl
 }
 
 fn migrate_v01_to_v03(arena: *mem.Arena, source: []const u8, problem: *dcf.Problem) []const u8!dcf.Err {
-  root := try dcf.parse(arena, source, problem)
+  root := try dcf.parse_tree(arena, source, problem)
   migration := Migration{ arena: arena, source: source, starts: line_starts(arena, source), problem: problem }
   member := root.first
   first := true

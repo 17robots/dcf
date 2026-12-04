@@ -80,6 +80,7 @@ fn info_of(type_id: u64, address: usize) TypeInfo {
   if type_id == #typeof(isize).id { return #typeof(isize) }
   if type_id == #typeof(f32).id { return #typeof(f32) }
   if type_id == #typeof(f64).id { return #typeof(f64) }
+  if type_id == #typeof(*const Value).id { return #typeof(*const Value) }
   if type_id == #typeof(Duration).id { return #typeof(Duration) }
   if type_id == #typeof(Size).id { return #typeof(Size) }
   view: any
@@ -107,6 +108,10 @@ fn is_map_entry_struct(element: TypeInfo) bool {
 }
 
 fn decode_into(decoder: *Checker, value: *const Value, rule: *const Rule, type_id: u64, address: usize) !Err {
+  if type_id == #typeof(*const Value).id {
+    #cast(**const Value, address).* = value
+    return
+  }
   if type_id == #typeof(Duration).id {
     if value.kind != Kind.Duration { try wrong_type(decoder, value, #typeof(Duration)) }
     #cast(*Duration, address).* = Duration{ ns: value.magnitude }

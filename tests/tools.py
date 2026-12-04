@@ -783,6 +783,157 @@ def test_schema_imports_and_multi_schema():
     print("PASS schema use imports + multi-@schema merge (dcf + dcf-c + fmt + init + json-schema + lsp)")
 
 
+def test_freeform_and_any():
+    with tempfile.TemporaryDirectory(prefix="dcf-freeform-") as tmp:
+        d = Path(tmp)
+        # Sibling schema.dcf in the same directory
+        (d / "schema.dcf").write_text("required_key: string\n", encoding="utf-8")
+
+        # 1. Freeform file opting out of sibling/auto schema via `//@schema off` and `//@schema none`
+        free_off = d / "free_off.dcf"
+        free_off.write_text(
+            "//@schema off\n"
+            "anything = 123\n"
+            "nested { whatever = [true, hello, 5s] }\n",
+            encoding="utf-8",
+        )
+        free_none = d / "free_none.dcf"
+        free_none.write_text(
+            "//@schema none\n"
+            "other = value\n",
+            encoding="utf-8",
+        )
+        for tool in (DCF, DCF_C):
+            for f in (free_off, free_none):
+                r = run(tool, "check", str(f))
+                assert r.returncode == 0, f"{tool} check {f.name} failed:\n{r.stderr}"
+                # Explicit --schema flag still overrides //@schema off
+                r_exp = run(tool, "check", str(f), "--schema", str(d / "schema.dcf"))
+                assert r_exp.returncode != 0, f"{tool} explicit --schema should override //@schema off"
+
+        # 2. `any` schema type: scalar, list, nested freeform table, map { any }, [any], alias, default
+        any_sch = d / "any.schema.dcf"
+        any_sch.write_text(
+            "type Payload = any\n"
+            "name: string\n"
+            "extra?: any\n"
+            "metadata: any = {}\n"
+            "payload: Payload\n"
+            "items: [any]\n"
+            "plugins?: map { any }\n",
+            encoding="utf-8",
+        )
+        any_data = d / "any.dcf"
+        any_data.write_text(
+            "//@schema any.schema.dcf\n"
+            "name = chirp\n"
+            "extra { arbitrary = 42, flags = [true, fast, 10ms] }\n"
+            "payload = \"raw string\"\n"
+            "items = [1, two, { k = v }, [true]]\n"
+            "plugins { auth { enabled = true, ttl = 5m }, banner = hi }\n",
+            encoding="utf-8",
+        )
+        for tool in (DCF, DCF_C):
+            r = run(tool, "schema", str(any_sch))
+            assert r.returncode == 0, f"{tool} any schema failed:\n{r.stderr}"
+            r2 = run(tool, "check", str(any_data))
+            assert r2.returncode == 0, f"{tool} any data check failed:\n{r2.stderr}"
+            rj = run(tool, "json", str(any_data), "--schema", str(any_sch), "--resolve")
+            assert rj.returncode == 0, f"{tool} any resolve failed:\n{rj.stderr}"
+            obj = json.loads(rj.stdout)
+            assert obj["metadata"] == {} and obj["extra"]["arbitrary"] == 42 and obj["plugins"]["banner"] == "hi", obj
+
+            # Limits/formats/shadowing on `any` must fail
+            for bad_src, label in [
+                ("x: any min 1\n", "min on any"),
+                ("x: any max 5\n", "max on any"),
+                ("x: any format url\n", "format on any"),
+                ("type any = string\n", "alias named any"),
+            ]:
+                bad_f = d / "bad_any.schema.dcf"
+                bad_f.write_text(bad_src, encoding="utf-8")
+                rb = run(tool, "schema", str(bad_f))
+                assert rb.returncode != 0, f"{tool} should reject {label}"
+
+        # 3. `dcf fmt`, `dcf init`, and `dcf json-schema` with `any`
+        rf = run(DCF, "fmt", str(any_sch))
+        assert rf.returncode == 0 and "extra?: any\n" in rf.stdout and "items: [any]\n" in rf.stdout and "plugins?: map { any }\n" in rf.stdout, rf.stdout
+        any_sch.write_text(rf.stdout, encoding="utf-8")
+        assert run(DCF, "fmt", "--check", str(any_sch)).returncode == 0
+
+        init_out = d / "init_any.dcf"
+        ri = run(DCF, "init", str(any_sch), "-o", str(init_out))
+        assert ri.returncode == 0, ri.stderr
+        for tool in (DCF, DCF_C):
+            rc = run(tool, "check", str(init_out))
+            assert rc.returncode == 0, f"{tool} init output for any failed:\n{rc.stderr}"
+
+        rjs = run(DCF, "json-schema", str(any_sch))
+        assert rjs.returncode == 0, rjs.stderr
+        js = json.loads(rjs.stdout)
+        assert js["properties"]["extra"] == {}, js["properties"]["extra"]
+        assert js["properties"]["items"]["items"] == {}, js["properties"]["items"]
+
+        # 4. LSP: `//@schema off` suppresses sibling schema.dcf; `any` produces 0 diagnostics & appears in schema completions
+        proc = subprocess.Popen([DCF, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
+            _ = recv_lsp(proc)
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
+
+            # Without `//@schema off`, a file in the same dir picks up sibling `schema.dcf` and flags missing `required_key`
+            plain = d / "plain.dcf"
+            plain.write_text("anything = 1\n", encoding="utf-8")
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": plain.as_uri(), "languageId": "dcf", "version": 1, "text": "anything = 1\n"}}})
+            pub_plain = recv_lsp(proc)
+            assert len(pub_plain["params"]["diagnostics"]) > 0, pub_plain
+
+            # With `//@schema off`, sibling `schema.dcf` is ignored -> 0 diagnostics!
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": free_off.as_uri(), "languageId": "dcf", "version": 1,
+                                                        "text": free_off.read_text(encoding="utf-8")}}})
+            pub_off = recv_lsp(proc)
+            assert pub_off["params"]["diagnostics"] == [], pub_off
+
+            # Clicking definition on `//@schema off` returns null (doesn't jump to nonexistent file)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition",
+                            "params": {"textDocument": {"uri": free_off.as_uri()}, "position": {"line": 0, "character": 11}}})
+            def_off = recv_lsp(proc)
+            assert def_off["result"] is None, def_off
+
+            # `any.dcf` has 0 diagnostics despite arbitrary nested keys under `extra` and `plugins`
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": any_data.as_uri(), "languageId": "dcf", "version": 1,
+                                                        "text": any_data.read_text(encoding="utf-8")}}})
+            pub_any = recv_lsp(proc)
+            assert pub_any["params"]["diagnostics"] == [], pub_any
+
+            # Schema completions include `any`
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                            "params": {"textDocument": {"uri": any_sch.as_uri(), "languageId": "dcf", "version": 1,
+                                                        "text": "x: \n"}}})
+            _ = recv_lsp(proc)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion",
+                            "params": {"textDocument": {"uri": any_sch.as_uri()}, "position": {"line": 0, "character": 3}}})
+            comp = recv_lsp(proc)
+            res = comp["result"]
+            items_list = res["items"] if isinstance(res, dict) else res
+            labels = {item["label"] for item in items_list}
+            assert "any" in labels, labels
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None})
+            _ = recv_lsp(proc)
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+        finally:
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    print("PASS freeform (//@schema off/none + any type across dcf, dcf-c, fmt, init, json-schema, lsp)")
+
+
 test_merge_and_resolve()
 test_fmt()
 test_init()
@@ -791,3 +942,4 @@ test_json_schema()
 test_lsp()
 test_hardening()
 test_schema_imports_and_multi_schema()
+test_freeform_and_any()

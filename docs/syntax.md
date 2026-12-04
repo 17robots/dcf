@@ -7,6 +7,7 @@ DCF is designed so the text never guesses types behind your back. Words are stri
 - `// ...` starts a line comment.
 - `/// ...` starts a documentation comment (used on schema fields to power hover docs, `dcf init` comments, JSON Schema `description`, and `@deprecated` annotations).
 - `//@schema path.schema.dcf` at the top of a data file links it to one or more schemas for automatic `dcf check` and `dcf lsp` validation.
+- `//@schema off` (or `//@schema none`) explicitly marks a file as freeform, disabling schema validation and sibling `schema.dcf` auto-discovery in `dcf check` and `dcf lsp`.
 
 ```dcf
 //@schema base.schema.dcf

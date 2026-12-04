@@ -145,7 +145,21 @@ struct SchemaHeader {
   line: usize,
 }
 
+fn is_schema_off_directive(trimmed: []const u8) bool {
+  if !bytes.starts_with(trimmed, "//@schema") { return false }
+  if trimmed.len <= 9 { return false }
+  if trimmed[9] != ' ' && trimmed[9] != '\t' { return false }
+  rest := trimmed[10..]
+  r: usize = 0
+  for r < rest.len && (rest[r] == ' ' || rest[r] == '\t') { r += 1 }
+  e := rest.len
+  for e > r && (rest[e - 1] == ' ' || rest[e - 1] == '\t') { e -= 1 }
+  word := rest[r..e]
+  return bytes.equal(word, "off") || bytes.equal(word, "none")
+}
+
 fn parse_schema_directive_path(trimmed: []const u8) []const u8 {
+  if is_schema_off_directive(trimmed) { return "" }
   if !bytes.starts_with(trimmed, "//@schema") { return "" }
   if trimmed.len <= 9 { return "" }
   if trimmed[9] != ' ' && trimmed[9] != '\t' { return "" }
@@ -161,7 +175,8 @@ fn parse_schema_directive_path(trimmed: []const u8) []const u8 {
   return rel
 }
 
-fn extract_schema_headers(arena: *mem.Arena, file_path: []const u8, source: []const u8, out: []SchemaHeader) usize {
+fn extract_schema_headers(arena: *mem.Arena, file_path: []const u8, source: []const u8, out: []SchemaHeader, disabled: *bool) usize {
+  if disabled != nil { disabled.* = false }
   at: usize = 0
   if bytes.starts_with(source, "\xef\xbb\xbf") { at = 3 }
   count: usize = 0
@@ -178,6 +193,10 @@ fn extract_schema_headers(arena: *mem.Arena, file_path: []const u8, source: []co
     for s < line.len && (line[s] == ' ' || line[s] == '\t') { s += 1 }
     trimmed := line[s..]
     if trimmed.len == 0 { continue }
+    if is_schema_off_directive(trimmed) {
+      if disabled != nil { disabled.* = true }
+      return 0
+    }
     rel := parse_schema_directive_path(trimmed)
     if rel.len > 0 {
       if count < out.len {
@@ -353,10 +372,13 @@ fn check_or_json(arena: *mem.Arena, arguments: [][]const u8, is_json: bool) i32 
   }
   if schema_count == 0 && !no_schema && !is_json {
     headers: [32]SchemaHeader
-    hcount := extract_schema_headers(arena, files[0], first_source, headers[..])
-    for hi in 0..hcount {
-      schema_paths[schema_count] = headers[hi].resolved_path
-      schema_count += 1
+    schema_disabled := false
+    hcount := extract_schema_headers(arena, files[0], first_source, headers[..], &schema_disabled)
+    if !schema_disabled {
+      for hi in 0..hcount {
+        schema_paths[schema_count] = headers[hi].resolved_path
+        schema_count += 1
+      }
     }
   }
   if do_resolve && schema_count == 0 { return usage() }

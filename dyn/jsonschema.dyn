@@ -102,6 +102,7 @@ fn rule_to_json_schema(arena: *mem.Arena, rule: *const dcf.Rule, aliases: *const
     dcf.Type.Bool => {
       json.add_member(obj, "type", json.push_string(arena, "boolean"))
     }
+    dcf.Type.Any => {}
     dcf.Type.F32, dcf.Type.F64 => {
       json.add_member(obj, "type", json.push_string(arena, "number"))
       if rule.min != nil { json.add_member(obj, "minimum", json.push_number(arena, rule.min.text)) }

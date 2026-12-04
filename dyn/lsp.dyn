@@ -217,8 +217,10 @@ fn lsp_parse_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u8, 
 
 fn lsp_discover_schemas(arena: *mem.Arena, uri: []const u8, text: []const u8, out: []SchemaHeader) usize {
   file_path := normalize_path(arena, uri_to_path(arena, uri))
-  // 1. Leading //@schema <path> directives (supports multiple merged schemas)
-  hcount := extract_schema_headers(arena, file_path, text, out)
+  // 1. Leading //@schema <path> directives (or //@schema off / none to opt out)
+  schema_disabled := false
+  hcount := extract_schema_headers(arena, file_path, text, out, &schema_disabled)
+  if schema_disabled { return 0 }
   if hcount > 0 { return hcount }
   // 2. Sibling <stem>.schema.dcf
   if bytes.ends_with(file_path, ".dcf") && !bytes.ends_with(file_path, ".schema.dcf") {
@@ -956,8 +958,8 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
       }
       return items
     }
-    prims: [19][]const u8 = ["string", "bool", "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize",
-      "float", "f32", "f64", "duration", "size", "map"]
+    prims: [20][]const u8 = ["string", "bool", "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize",
+      "float", "f32", "f64", "duration", "size", "any", "map"]
     for p in prims[..] {
       lsp_add_completion(arena, items, p, "14", "DCF type", "")
     }

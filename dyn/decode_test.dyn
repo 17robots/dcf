@@ -443,3 +443,30 @@ extra: Port = 9000
   mconf := dcf.merge_schemas(arena, s1, s3, &problem) catch nil
   testing.expect(mconf == nil, "merge_schemas rejects duplicate key")
 }
+
+struct FreeformConfig {
+  name: []const u8,
+  extra: *const dcf.Value,
+  metadata: *const dcf.Value,
+}
+
+fn test_any_and_raw_value_decode() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  problem: dcf.Problem
+
+  rules := dcf.schema(arena, "name: string\nextra?: any\nmetadata: any = {}\n", &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  cfg := FreeformConfig{}
+  src := "name = demo\nextra { flag = true, count = 3 }\n"
+  dcf.read(arena, src, rules, &cfg, &problem) catch {
+    testing.expect(false, dcf.describe(arena, &problem))
+    return
+  }
+  testing.expect(bytes.equal(cfg.name, "demo"), "name decoded")
+  testing.expect(cfg.extra != nil && dcf.boolean(dcf.get(cfg.extra, "flag")), "extra decoded as *const dcf.Value")
+  testing.expect(dcf.int64(dcf.get(cfg.extra, "count")) == 3, "extra.count decoded")
+  testing.expect(cfg.metadata != nil && cfg.metadata.kind == dcf.Kind.Table && cfg.metadata.count == 0, "any default decoded")
+}

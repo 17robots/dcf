@@ -45,7 +45,9 @@ comments. In a schema, a comment that starts with `///` is a doc (section 4).
 In a data file, one or more leading `//@schema PATH` comments associate the file
 with schemas (resolved relative to the data file's directory, and merged in
 order—erroring on conflicting keys) for tools such as `dcf check` and `dcf lsp`;
-parsers treat them as ordinary comments.
+`//@schema off` (or `//@schema none`) explicitly opts a freeform file out of
+schema checking and sibling schema auto-discovery. Parsers treat all `//@schema`
+lines as ordinary comments.
 
 ## 2. Values
 
@@ -357,6 +359,7 @@ key[?]: TYPE [= DEFAULT] [min V] [max V] [format NAME]
 | `f32` | as `f64`, and finite after rounding to binary32 |
 | `duration` | a duration literal (`5s`, `100ms`, ...), bounded by duration `min`/`max` |
 | `size` | a byte size literal (`64KiB`, `10MB`, ...), bounded by size `min`/`max` |
+| `any` | any valid DCF value (scalar, list, or nested freeform table) |
 | `Alias` | a previously declared top-level `type` alias |
 | `use PATH` | the root table of an imported schema file |
 | `{ members }` | a table whose keys are exactly these members' (`{}` has none) |
@@ -427,7 +430,7 @@ storage: Local | S3
 (with duration literals), or a size's value (with size literals). For a string
 they bound its length in Unicode scalar values, for a list its item count, and
 for a map its member count; for strings, lists, and maps `min` and `max` must
-be non-negative integers. On `bool`, a bool choice, `{ ... }`, and table
+be non-negative integers. On `bool`, a bool choice, `any`, `{ ... }`, and table
 unions they are errors.
 
 `format NAME` applies to `string` rules and checks a built-in linear-time
@@ -525,7 +528,7 @@ union     = table_ref (ws "|" ws nl* table_ref)+
 table_ref = "{" table_schema "}" | use | ident  -- ident must alias a table
 inner     = type (ws mod)*
 name      = "string" | "bool" | "int" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16"
-          | "u32" | "u64" | "isize" | "usize" | "float" | "f64" | "f32" | "duration" | "size"
+          | "u32" | "u64" | "isize" | "usize" | "float" | "f64" | "f32" | "duration" | "size" | "any"
 choice    = scalar (ws "|" ws nl* scalar)*   -- a lone bare word is a type name
 ```
 

@@ -382,6 +382,7 @@ fn sc_emit_value(s: *Scaffold, rule: *const dcf.Rule, hint_name: []const u8, idx
     dcf.Type.F32, dcf.Type.F64 => { sc_put(s, sc_float_placeholder(rule)) }
     dcf.Type.Duration => { sc_put(s, sc_duration_placeholder(rule)) }
     dcf.Type.Size => { sc_put(s, sc_size_placeholder(rule)) }
+    dcf.Type.Any => { sc_put(s, "{}") }
     dcf.Type.List => {
       need: usize = 0
       if rule.min != nil && !rule.min.negative { need = #cast(usize, rule.min.magnitude) }

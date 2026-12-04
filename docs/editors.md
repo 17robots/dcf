@@ -6,7 +6,7 @@ DCF ships a built-in Language Server (`dcf lsp`) plus official syntax grammars f
 
 Point any editor's LSP client at `dcf lsp` (stdio) to get:
 
-- **Automatic schema discovery:** Reads one or more leading `//@schema <path>` headers (or falls back to `<name>.schema.dcf` / `schema.dcf` in the same directory).
+- **Automatic schema discovery (and freeform opt-out):** Reads one or more leading `//@schema <path>` headers (or falls back to `<name>.schema.dcf` / `schema.dcf` in the same directory). Files with no matching schema — or with `//@schema off` / `//@schema none` at the top — stay freeform with pure syntax diagnostics.
 - **Multi-error live diagnostics:** Reports every schema violation via `dcf.check_all`, plus live revalidation when an imported or referenced schema changes.
 - **Hover docs:** Shows field types, defaults, bounds, formats, and `///` doc comments (including across dotted keys, tagged table unions, and `use`-imported schemas).
 - **Schema-aware completion:** Autocompletes keys, choices, booleans, and tagged-union variant fields, flagging `@deprecated` fields with LSP deprecation tags.

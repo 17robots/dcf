@@ -19,11 +19,13 @@ The `dcf` binary (and its C99 reference twin `dcf-c`) provides validation, scaff
 ## `dcf check`
 
 ```sh
-dcf check app.dcf                                 # auto-discovers //@schema headers
+dcf check app.dcf                                 # syntax-only if no //@schema; auto-discovers //@schema headers
 dcf check base.dcf prod.dcf --schema app.schema.dcf
 dcf check app.dcf --schema base.schema.dcf --schema extra.schema.dcf
 dcf check raw.dcf --no-schema                     # syntax check only, ignore //@schema
 ```
+
+A data file can also declare `//@schema off` (or `//@schema none`) at the top to stay freeform unless an explicit `--schema` flag is passed on the command line.
 
 `dcf check` collects **every** schema violation in one pass (`dcf.check_all` / `dcf_check_all`) instead of stopping at the first error.
 

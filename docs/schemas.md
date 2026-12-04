@@ -1,6 +1,6 @@
 # Schemas & Composition
 
-A `.schema.dcf` file describes every allowed key, its type, whether it is optional (`?`), its default value, its bounds or string format, and its documentation. Unknown keys are rejected by default, catching typos immediately.
+A `.schema.dcf` file is **optional** — plain `.dcf` files work freeform out of the box. When you add a schema, it describes every allowed key, its type, whether it is optional (`?`), its default value, its bounds or string format, and its documentation. Unknown keys are rejected by default, catching typos immediately.
 
 ## Primitive types, defaults and optionals
 
@@ -18,7 +18,21 @@ cache_size: size = 64MiB max 4GiB
 debug: bool = false
 ```
 
-Available scalar types: `string`, `bool`, `int`, `i8`, `i16`, `i32`, `i64`, `isize`, `u8`, `u16`, `u32`, `u64`, `usize`, `float`, `f32`, `f64`, `duration`, and `size`.
+Available scalar types: `string`, `bool`, `int`, `i8`, `i16`, `i32`, `i64`, `isize`, `u8`, `u16`, `u32`, `u64`, `usize`, `float`, `f32`, `f64`, `duration`, and `size`, plus `any` for freeform values.
+
+## Freeform subtrees with `any`
+
+Use `any` when most of a file should be strictly validated, while specific fields hold arbitrary freeform DCF data (scalars, heterogeneous lists, or nested tables with any keys):
+
+```dcf
+name: string min 1
+extra?: any
+metadata: any = {}
+items?: [any]
+plugins?: map { any }
+```
+
+`any` accepts every valid DCF value and rejects `min`/`max`/`format` limits. In `dcf json-schema`, `any` exports as `{}`.
 
 ## Choices and `type` aliases
 

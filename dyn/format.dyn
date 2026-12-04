@@ -294,7 +294,9 @@ fn fmt_emit_comments(f: *Formatter, key_line: usize, indent: usize, first: bool,
   for above >= 1 && bytes.starts_with(fmt_line_text(f, above), "//") {
     above -= 1
   }
-  if !first && above >= 1 && fmt_line_text(f, above).len == 0 { fmt_put(f, "\n") }
+  out_bytes := builder.bytes(&f.output)
+  already_blank := out_bytes.len >= 2 && out_bytes[out_bytes.len - 1] == '\n' && out_bytes[out_bytes.len - 2] == '\n'
+  if !first && !already_blank && above >= 1 && fmt_line_text(f, above).len == 0 { fmt_put(f, "\n") }
   for number in above + 1..key_line {
     text := fmt_line_text(f, number)
     if skip_docs && bytes.starts_with(text, "///") { continue }

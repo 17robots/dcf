@@ -243,7 +243,7 @@ fn home(o: *Out, site: *const Site) {
   // Band 2: Matte graphite "Why DCF?" band
   raw(o, "<section class=\"band band-why\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Why DCF?</h2>\n<div class=\"why-grid\">\n")
   raw(o, "<div class=\"why-card\"><span class=\"why-num\">01</span><h3>Zero Ambiguity</h3><p>Words are strings, numbers are numbers, and <code>true</code>/<code>false</code> are booleans — no YAML &ldquo;Norway problem&rdquo;, no silent type coercion, and clean comments everywhere.</p></div>\n")
-  raw(o, "<div class=\"why-card\"><span class=\"why-num\">02</span><h3>Schemas Built In</h3><p>Validate bounds, choices, tagged table unions, 11 string formats, and constrained map keys with <code>.schema.dcf</code> files — composable via <code>use</code> imports and multi-schema merging.</p></div>\n")
+  raw(o, "<div class=\"why-card\"><span class=\"why-num\">02</span><h3>Optional Schemas</h3><p>Start completely freeform with zero boilerplate, or add <code>.schema.dcf</code> files for bounds, formats, tagged unions, <code>any</code> subtrees, and composable <code>use</code> imports.</p></div>\n")
   raw(o, "<div class=\"why-card\"><span class=\"why-num\">03</span><h3>Complete Tooling</h3><p>Scaffold environment configs with <code>dcf init</code>, preserve comments with <code>dcf fmt</code>, export JSON &amp; JSON Schema, and get instant hover/quick-fix LSP diagnostics in your editor.</p></div>\n")
   raw(o, "</div>\n</div>\n</section>\n")
 

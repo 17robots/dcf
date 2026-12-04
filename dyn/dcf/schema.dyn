@@ -5,7 +5,7 @@ use builder "heap/strings"
 use "heap/mem"
 use "heap/strings"
 
-pub enum Type { String, Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, Duration, Size, List, Table, Map, Union }
+pub enum Type { String, Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, Duration, Size, Any, List, Table, Map, Union }
 
 // An imported schema declaration (`use path.schema.dcf`) inside a table or root.
 pub struct UseDecl {
@@ -330,6 +330,7 @@ pub fn type_name(accepts: Type) []const u8 {
     Type.F64 => { return "f64" }
     Type.Duration => { return "duration" }
     Type.Size => { return "size" }
+    Type.Any => { return "any" }
     Type.List => { return "list" }
     Type.Table => { return "table" }
     Type.Map => { return "map" }
@@ -353,6 +354,7 @@ fn type_named(name: []const u8, found: *bool) Type {
   if bytes.equal(name, "f32") { return Type.F32 }
   if bytes.equal(name, "duration") { return Type.Duration }
   if bytes.equal(name, "size") { return Type.Size }
+  if bytes.equal(name, "any") { return Type.Any }
   found.* = false
   return Type.String
 }
@@ -518,7 +520,7 @@ fn parse_limit(state: *Parser, checker: *Checker, rule: *Rule, name: []const u8,
     try failure(state, strings.format(state.arena, "{} takes a number", name))
   }
   limit := try number(state)
-  if rule.accepts == Type.Bool || rule.accepts == Type.Table || rule.accepts == Type.Union {
+  if rule.accepts == Type.Bool || rule.accepts == Type.Table || rule.accepts == Type.Union || rule.accepts == Type.Any {
     try complain(checker, word_line, word_column, strings.format(checker.arena, "{} does not apply to {}", name, type_name(rule.accepts)))
   }
   if rule.accepts == Type.Duration {
@@ -1430,6 +1432,7 @@ fn check_value(checker: *Checker, value: *const Value, rule: *const Rule) !Err {
       }
       try check_limits(checker, value, rule, value, "the value")
     }
+    Type.Any => {}
     Type.F32, Type.F64 => {
       if value.kind != Kind.Integer && value.kind != Kind.Float {
         try mismatch(checker, value, rule)

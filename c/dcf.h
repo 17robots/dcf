@@ -1018,11 +1018,11 @@ dcf_status dcf_parse(const char *text, size_t length, dcf_document **out, dcf_pr
 
 typedef enum {
   DCF_T_STRING, DCF_T_BOOL, DCF_T_I8, DCF_T_I16, DCF_T_I32, DCF_T_I64, DCF_T_U8, DCF_T_U16, DCF_T_U32, DCF_T_U64,
-  DCF_T_F32, DCF_T_F64, DCF_T_DURATION, DCF_T_SIZE, DCF_T_LIST, DCF_T_TABLE, DCF_T_MAP, DCF_T_UNION
+  DCF_T_F32, DCF_T_F64, DCF_T_DURATION, DCF_T_SIZE, DCF_T_ANY, DCF_T_LIST, DCF_T_TABLE, DCF_T_MAP, DCF_T_UNION
 } dcf_type;
 
 static const char *const dcf_type_names[] = {"string", "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
-                                             "u64", "f32", "f64", "duration", "size", "list", "table", "map", "table"};
+                                             "u64", "f32", "f64", "duration", "size", "any", "list", "table", "map", "table"};
 
 typedef enum {
   DCF_FMT_NONE, DCF_FMT_URL, DCF_FMT_EMAIL, DCF_FMT_IP, DCF_FMT_IPV4, DCF_FMT_IPV6,
@@ -1584,6 +1584,8 @@ static void dcf_check_value(dcf_checker *c, const dcf_value *v, const dcf_rule *
       if (v->kind != DCF_SIZE) { dcf_mismatch(c, v, r); return; }
       dcf_limits(c, v, r, v, "the value");
       break;
+    case DCF_T_ANY:
+      break;
     case DCF_T_F32:
     case DCF_T_F64:
       if (v->kind != DCF_INTEGER && v->kind != DCF_FLOAT) { dcf_mismatch(c, v, r); return; }
@@ -1817,7 +1819,7 @@ static int dcf_builtin_type(const char *name, size_t n, dcf_type *out) {
     {"string", DCF_T_STRING}, {"bool", DCF_T_BOOL}, {"int", DCF_T_I64}, {"i64", DCF_T_I64}, {"isize", DCF_T_I64},
     {"i8", DCF_T_I8}, {"i16", DCF_T_I16}, {"i32", DCF_T_I32}, {"u8", DCF_T_U8}, {"u16", DCF_T_U16},
     {"u32", DCF_T_U32}, {"u64", DCF_T_U64}, {"usize", DCF_T_U64}, {"float", DCF_T_F64}, {"f64", DCF_T_F64},
-    {"f32", DCF_T_F32}, {"duration", DCF_T_DURATION}, {"size", DCF_T_SIZE}};
+    {"f32", DCF_T_F32}, {"duration", DCF_T_DURATION}, {"size", DCF_T_SIZE}, {"any", DCF_T_ANY}};
   for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++)
     if (strlen(builtins[i].name) == n && memcmp(builtins[i].name, name, n) == 0) {
       if (out) *out = builtins[i].type;
@@ -1856,7 +1858,7 @@ static void dcf_parse_limit(dcf_schema_reader *reader, dcf_rule *r, int is_min, 
     dcf_fail(p, "%s takes a number", label);
   }
   dcf_value *limit = dcf_number(p);
-  if (r->type == DCF_T_BOOL || r->type == DCF_T_TABLE || r->type == DCF_T_UNION)
+  if (r->type == DCF_T_BOOL || r->type == DCF_T_TABLE || r->type == DCF_T_UNION || r->type == DCF_T_ANY)
     dcf_complain(c, word_line, word_column, "%s does not apply to %s", label, dcf_type_names[r->type]);
   if (r->type == DCF_T_DURATION) {
     if (limit->kind != DCF_DURATION) dcf_complain(c, limit->line, limit->column, "%s on a duration takes a duration literal", label);

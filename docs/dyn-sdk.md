@@ -88,7 +88,10 @@ fn main() i32 {
 | `size` | `dcf.Size` (`.bytes: u64`) |
 | Choice (`a \| b`) | `[]const u8` or unit `enum` matching variant names |
 | Table / List / Map | Nested `struct`, `[]T` / `[N]T`, `[]dcf.MapEntry<T>` |
+| `any` (freeform subtree) | `*const dcf.Value` (inspect dynamically with `dcf.get` / `dcf.at`) |
 | Optional (`?`) | `*T` or `*const T` (`nil` when absent) |
+
+> **Note:** Schemas are optional in the Dyn SDK too — pass `nil` for `rules` in `dcf.read(arena, text, nil, &settings, &problem)` to decode directly into a struct without a `.schema.dcf` file, or use `dcf.parse` for completely freeform tree access.
 
 ## Multi-error validation, overlays and schema composition
 

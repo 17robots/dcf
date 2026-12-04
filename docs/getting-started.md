@@ -28,9 +28,41 @@ just build   # produces build/dcf and build/dcf-c
 just test    # runs 270+ conformance tests on both implementations
 ```
 
-## Your first schema and config
+## Your first config (no schema required)
 
-Start by describing the shape of your configuration in `app.schema.dcf`:
+Schemas are completely optional in DCF — you can write a plain, freeform `.dcf` file and parse, format, or convert it right away:
+
+```dcf
+// app.dcf
+name = chirp
+port = 18090
+timeout = 5s
+max_body = 4MiB
+
+database {
+  host = localhost
+  path = data/chirp.sqlite3
+}
+
+routes = [
+  { method = GET, path = / }
+  { method = POST, path = /login }
+]
+```
+
+Check syntax, format losslessly, or export to JSON without any schema file:
+
+```sh
+dcf check app.dcf
+dcf fmt --write app.dcf
+dcf json app.dcf --pretty
+```
+
+> **Tip:** If a freeform `.dcf` file lives in a directory that happens to have a `schema.dcf` (or `<name>.schema.dcf`), put `//@schema off` at the top of the file to opt out of sibling schema auto-discovery in `dcf lsp` and `dcf check`.
+
+## Adding a schema when you want validation
+
+Whenever you want required keys, defaults, bounds, string formats, or schema-driven editor completions, describe the shape in `app.schema.dcf`:
 
 ```dcf
 type Port = u16 min 1 max 65535
@@ -50,38 +82,22 @@ routes: [{
   method: GET | POST | PUT | DELETE
   path: string
 }]
+
+/// Optional freeform block inside a validated config.
+metadata?: any
 ```
 
-Now generate a valid starter config straight from the schema with `dcf init`:
+You can validate an existing file with `dcf check app.dcf --schema app.schema.dcf`, or generate a schema-valid starter config straight from the schema with `dcf init`:
 
 ```sh
 dcf init app.schema.dcf -o app.dcf
 ```
 
-`dcf init` writes `app.dcf` with a leading `//@schema app.schema.dcf` directive, schema-valid defaults and placeholders, and commented optional fields:
-
-```dcf
-//@schema app.schema.dcf
-
-// Shown in logs.
-name = "service"
-port = 8080
-timeout = 5s
-max_body = 4MiB
-
-database {
-  host = localhost
-  path = "data/app.sqlite3"
-}
-
-routes = [
-  { method = GET, path = / }
-]
-```
+`dcf init` writes `app.dcf` with a leading `//@schema app.schema.dcf` directive, schema-valid defaults and placeholders, and commented optional fields.
 
 ## Validate, format, and export
 
-Because `app.dcf` begins with `//@schema app.schema.dcf`, `dcf check` discovers the schema automatically:
+Because `app.dcf` begins with `//@schema app.schema.dcf`, `dcf check` discovers the schema automatically (use `--no-schema` to ignore it and run a pure syntax check):
 
 ```sh
 dcf check app.dcf

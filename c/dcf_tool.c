@@ -955,6 +955,11 @@ static size_t extract_schema_headers_c(const char *file_path, const char *source
       while (r < tlen && (trimmed[r] == ' ' || trimmed[r] == '\t')) r++;
       size_t e = tlen;
       while (e > r && (trimmed[e - 1] == ' ' || trimmed[e - 1] == '\t')) e--;
+      if ((e - r == 3 && memcmp(trimmed + r, "off", 3) == 0) ||
+          (e - r == 4 && memcmp(trimmed + r, "none", 4) == 0)) {
+        for (size_t k = 0; k < count; k++) free(out_paths[k]);
+        return 0;
+      }
       if (e >= r + 2 && trimmed[r] == '"' && trimmed[e - 1] == '"') { r++; e--; }
       if (e > r && count < max_paths) {
         char *rel = (char *)malloc(e - r + 1);

@@ -139,6 +139,34 @@ int main(void) {
   dcf_schema_free(dup_s);
   dcf_schema_free(merged);
 
-  puts("PASS dcf_resolve, dcf_merge, dcf_check_all, union resolve, schema use imports, and schema merge");
+  /* Freeform `any` schema type, `map { any }`, `[any]`, and default resolution. */
+  const char *any_sch_src =
+    "name: string\n"
+    "extra?: any\n"
+    "metadata: any = {}\n"
+    "items: [any]\n"
+    "plugins?: map { any }\n";
+  dcf_schema *any_sch = NULL;
+  assert(dcf_schema_parse(any_sch_src, strlen(any_sch_src), &any_sch, &problem) == DCF_OK);
+  const char *any_data_src =
+    "name = app\n"
+    "extra { nested = [1, true, hello] }\n"
+    "items = [1, \"two\", { k = v }]\n"
+    "plugins { a = 1, b { c = true } }\n";
+  dcf_document *any_doc = NULL;
+  assert(dcf_parse(any_data_src, strlen(any_data_src), &any_doc, &problem) == DCF_OK);
+  assert(dcf_resolve(any_doc, any_sch, &problem) == DCF_OK);
+  assert(dcf_get(dcf_root(any_doc), "metadata")->kind == DCF_TABLE);
+  assert(dcf_length(dcf_get(dcf_root(any_doc), "metadata")) == 0);
+  assert(dcf_int64(dcf_get(dcf_get(dcf_root(any_doc), "plugins"), "a")) == 1);
+  dcf_free(any_doc);
+  dcf_schema_free(any_sch);
+
+  /* `any` rejects limits/formats and cannot be shadowed by an alias. */
+  dcf_schema *bad_any = NULL;
+  assert(dcf_schema_parse("x: any min 1\n", 13, &bad_any, &problem) == DCF_SCHEMA);
+  assert(dcf_schema_parse("type any = string\n", 18, &bad_any, &problem) == DCF_SCHEMA);
+
+  puts("PASS dcf_resolve, dcf_merge, dcf_check_all, union resolve, schema use imports, schema merge, and any");
   return 0;
 }

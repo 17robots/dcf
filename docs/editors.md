@@ -1,0 +1,41 @@
+# Editors & LSP
+
+DCF ships a built-in Language Server (`dcf lsp`) plus official syntax grammars for every major editor and code-block renderer.
+
+## What `dcf lsp` provides
+
+Point any editor's LSP client at `dcf lsp` (stdio) to get:
+
+- **Automatic schema discovery:** Reads one or more leading `//@schema <path>` headers (or falls back to `<name>.schema.dcf` / `schema.dcf` in the same directory).
+- **Multi-error live diagnostics:** Reports every schema violation via `dcf.check_all`, plus live revalidation when an imported or referenced schema changes.
+- **Hover docs:** Shows field types, defaults, bounds, formats, and `///` doc comments (including across dotted keys, tagged table unions, and `use`-imported schemas).
+- **Schema-aware completion:** Autocompletes keys, choices, booleans, and tagged-union variant fields, flagging `@deprecated` fields with LSP deprecation tags.
+- **Go to definition:** Jump from keys to their schema rule, from `type` alias uses to their declaration, and across `//@schema` and `use` file paths.
+- **Quick-fix code actions:** One-click fixes to quote invalid bare words and insert missing required schema keys with valid placeholders.
+- **Document symbols & formatting:** Outline view (`documentSymbol`) and lossless comment-preserving formatting (`formatting`).
+
+## Editor setup
+
+### DNA Editor
+First-class `.dcf` and `.schema.dcf` support is **built into DNA (`0.1.0-preview.29+`)**: Tree-sitter highlighting, `dcf lsp` default registration, `:format` via `dcf fmt -`, and native `config.dcf` / `dna.dcf` / `.dcf` theme support.
+
+### VS Code, Zed, Helix, Neovim, Sublime
+Install from [`17robots/dyn-editors`](https://github.com/17robots/dyn-editors) (which bundles both Dyn and DCF support):
+
+- **VS Code / forks:** Install `dyn-*.vsix` from `17robots/dyn-editors` Releases.
+- **Zed:** Install `zed/` dev extension (bundles `tree-sitter-dcf` and `dcf lsp`).
+- **Helix:** Merge `helix/languages.toml` and copy `helix/runtime/queries/dcf/`.
+- **Neovim 0.11+:** Add `neovim/` to `runtimepath` (registers `.dcf` filetype, Tree-sitter queries, and `dcf lsp`).
+
+### Standalone grammars & code-block renderers
+
+- **Tree-sitter:** [`17robots/tree-sitter-dcf`](https://github.com/17robots/tree-sitter-dcf) (ABI 15 parser + `highlights.scm`, `folds.scm`, `indents.scm`, `locals.scm`).
+- **TextMate / Shiki / Highlight.js / PrismJS / Chroma / Pygments / `bat`:** Ready-to-use grammars live in [`17robots/dyn-editors/grammars/`](https://github.com/17robots/dyn-editors/tree/main/grammars).
+
+Install DCF syntax highlighting in **`bat` / `git-delta`** locally:
+
+```sh
+mkdir -p "$(bat --config-dir)/syntaxes"
+cp path/to/dyn-editors/sublime/Dcf.sublime-syntax "$(bat --config-dir)/syntaxes/"
+bat cache --build
+```

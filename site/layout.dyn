@@ -1,0 +1,278 @@
+// Page frame and Home Page for the DCF documentation site.
+
+use "core/bytes"
+use "heap/strings"
+
+const Tagline: []const u8 = "A clean configuration format with first-class schemas, typed units, lossless formatting, and a built-in language server."
+
+const Logo: []const u8 = "<svg class=\"logo\" viewBox=\"0 0 32 32\" aria-hidden=\"true\"><rect width=\"32\" height=\"32\" rx=\"6\"/><path d=\"M11 8.5h-2.5v15H11M21 8.5h2.5v15H21M14.5 16h3\"/></svg>"
+
+const MenuIcon: []const u8 = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></svg>"
+
+const SearchIcon: []const u8 = "<svg class=\"sicon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"M20 20l-3.5-3.5\"/></svg>"
+
+const ThemeIcon: []const u8 = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 3v18\"/><path d=\"M12 7.5l4.5 4.5-4.5 4.5\"/></svg>"
+
+const ThemeScript: []const u8 = "<script>try{var t=localStorage.getItem(\"dcf-theme\");if(t)document.documentElement.dataset.theme=t;if(localStorage.getItem(\"dcf-side\")===\"1\")document.documentElement.classList.add(\"side-collapsed\")}catch(e){}</script>"
+
+const HeroDataSample: []const u8 = "//@schema app.schema.dcf\n\nname = chirp\nport = 18090\ntimeout = 5s\nmax_body = 4MiB\n\ndatabase {\n  host = localhost\n  path = data/chirp.sqlite3\n}\n\nroutes = [\n  { method = GET, path = / }\n  { method = POST, path = /login }\n]\n"
+
+const HeroSchemaSample: []const u8 = "// app.schema.dcf\nuse common.schema.dcf\n\n/// Shown in logs and metrics.\nname: string min 1\nport: Port = 8080\ntimeout: duration = 5s min 100ms\nmax_body: size = 4MiB\n\ndatabase: {\n  host: string format host = localhost\n  path: string min 1\n}\n\nroutes: [{\n  method: GET | POST | PUT | DELETE\n  path: string\n}]\n"
+
+fn section_tab(o: *Out, prefix: []const u8, target: []const u8, label: []const u8, active: bool) {
+  raw(o, "<a href=\"")
+  text(o, prefix)
+  text(o, target)
+  raw(o, "\"")
+  if active { raw(o, " class=\"active\" aria-current=\"true\"") }
+  raw(o, ">")
+  text(o, label)
+  raw(o, "</a>")
+}
+
+fn head(o: *Out, prefix: []const u8, title: []const u8, description: []const u8) {
+  raw(o, "<!doctype html>\n<html lang=\"en\" data-root=\"")
+  text(o, prefix)
+  raw(o, "\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>")
+  text(o, title)
+  raw(o, "</title>\n<meta name=\"description\" content=\"")
+  text(o, description)
+  raw(o, "\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<link rel=\"stylesheet\" href=\"")
+  text(o, prefix)
+  raw(o, "site.css\">\n<link rel=\"icon\" href=\"")
+  text(o, prefix)
+  raw(o, "favicon.svg\" type=\"image/svg+xml\">\n")
+  raw(o, ThemeScript)
+  raw(o, "\n<script src=\"")
+  text(o, prefix)
+  raw(o, "site.js\" defer></script>\n</head>\n")
+}
+
+fn top_bar(o: *Out, prefix: []const u8, active_section: []const u8, has_sidebar: bool) {
+  raw(o, "<a class=\"skip\" href=\"#dcf-content\">Skip to content</a>\n<header class=\"top\">\n<div class=\"top-inner\">\n")
+  if has_sidebar {
+    raw(o, "<button class=\"icon menu\" type=\"button\" title=\"Toggle sidebar\" aria-label=\"Toggle navigation sidebar\" aria-controls=\"dcf-sidebar\" aria-expanded=\"true\">")
+    raw(o, MenuIcon)
+    raw(o, "</button>\n")
+  }
+  raw(o, "<a class=\"brand\" href=\"")
+  text(o, prefix)
+  raw(o, "index.html\">")
+  raw(o, Logo)
+  raw(o, "<span>DCF</span></a>\n<nav class=\"sections\" aria-label=\"Sections\">")
+  section_tab(o, prefix, "docs/getting-started.html#install", "Install", false)
+  section_tab(o, prefix, "docs/getting-started.html", "Guide", bytes.equal(active_section, "guide"))
+  section_tab(o, prefix, "docs/dyn-sdk.html", "SDKs", bytes.equal(active_section, "sdks"))
+  section_tab(o, prefix, "spec.html", "Spec", bytes.equal(active_section, "reference"))
+  raw(o, "</nav>\n<div class=\"search\" role=\"search\">")
+  raw(o, SearchIcon)
+  raw(o, "<input id=\"dcf-search\" type=\"search\" placeholder=\"Search DCF docs...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Search the documentation\" aria-controls=\"dcf-results\"><kbd>/</kbd><div id=\"dcf-panel\" class=\"search-panel\" hidden><div id=\"dcf-search-tabs\" class=\"search-tabs\" role=\"tablist\" aria-label=\"Filter search results\"></div><ul id=\"dcf-results\" role=\"listbox\"></ul><div id=\"dcf-search-foot\" class=\"search-foot\"><span><kbd>&#8593;</kbd><kbd>&#8595;</kbd> navigate</span><span><kbd>&#8629;</kbd> open</span><span><kbd>Esc</kbd> close</span></div></div></div>\n")
+  raw(o, "<button class=\"icon theme\" type=\"button\" title=\"Switch theme (Light / Warm / Dark)\" aria-label=\"Switch color theme\">")
+  raw(o, ThemeIcon)
+  raw(o, "</button>\n<a class=\"repo\" href=\"")
+  raw(o, Repository)
+  raw(o, "\">GitHub</a>\n</div>\n</header>\n")
+}
+
+fn sidebar(o: *Out, site: *const Site, current: usize) {
+  cur := site.pages[current]
+  prefix := root_prefix(o.arena, cur.output)
+  raw(o, "<nav class=\"sidebar\" id=\"dcf-sidebar\" aria-label=\"Documentation\">\n")
+  i: usize = 0
+  for i < site.pages.len {
+    group := site.pages[i].group
+    end := i + 1
+    for end < site.pages.len && bytes.equal(site.pages[end].group, group) {
+      end += 1
+    }
+    raw(o, "<div class=\"nav-section\">\n<p class=\"group\"><span>")
+    text(o, group)
+    raw(o, "</span></p>\n<ul>\n")
+    for idx in i..end {
+      p := site.pages[idx]
+      raw(o, "<li><a href=\"")
+      text(o, prefix)
+      text(o, p.output)
+      raw(o, "\"")
+      if idx == current { raw(o, " aria-current=\"page\"") }
+      raw(o, ">")
+      text(o, p.label)
+      raw(o, "</a></li>\n")
+    }
+    raw(o, "</ul>\n</div>\n")
+    i = end
+  }
+  raw(o, "<div class=\"side-foot\"><a href=\"https://17robots.github.io/dyn/\">Dyn Language &#8599;</a><a href=\"https://github.com/17robots/dna\">DNA Editor &#8599;</a></div>\n")
+  raw(o, "</nav>\n")
+}
+
+fn contents(o: *Out, headings: []const Heading) {
+  raw(o, "<aside class=\"toc\" aria-label=\"On this page\">\n")
+  shown: usize = 0
+  for heading in headings {
+    if heading.level <= 3 { shown += 1 }
+  }
+  if shown > 1 {
+    raw(o, "<p class=\"group\">On this page</p>\n<ul>\n")
+    for heading in headings {
+      if heading.level > 3 { continue }
+      raw(o, "<li class=\"level")
+      number(o, heading.level)
+      raw(o, "\"><a href=\"#")
+      text(o, heading.id)
+      raw(o, "\">")
+      text(o, heading.title)
+      raw(o, "</a></li>\n")
+    }
+    raw(o, "</ul>\n")
+  }
+  raw(o, "</aside>\n")
+}
+
+fn pager_link(o: *Out, prefix: []const u8, page: Page, class: []const u8, label: []const u8) {
+  raw(o, "<a class=\"")
+  raw(o, class)
+  raw(o, "\" href=\"")
+  text(o, prefix)
+  text(o, page.output)
+  raw(o, "\"><span>")
+  raw(o, label)
+  raw(o, "</span>")
+  text(o, page.label)
+  raw(o, "</a>")
+}
+
+fn footer(o: *Out, version: []const u8) {
+  raw(o, "<footer class=\"foot\"><p>Built from the <a href=\"")
+  raw(o, Repository)
+  raw(o, "\">DCF repository</a> (v")
+  text(o, version)
+  raw(o, ") by a static generator written in <a href=\"https://17robots.github.io/dyn/\">Dyn</a>.</p></footer>\n")
+}
+
+fn page_frame(r: *Render, o: *Out, body: []const u8) {
+  site := r.site
+  page := site.pages[r.page]
+  prefix := root_prefix(r.scratch, page.output)
+  head(o, prefix, strings.format(r.scratch, "{} - DCF", page.title), r.description)
+  raw(o, "<body class=\"mode-book\">\n")
+  top_bar(o, prefix, page.section, true)
+  raw(o, "<div class=\"progress\" aria-hidden=\"true\"><div class=\"progress-bar\" id=\"dcf-progress\"></div></div>\n")
+  raw(o, "<div class=\"frame\">\n")
+  sidebar(o, site, r.page)
+  raw(o, "<main id=\"dcf-content\" class=\"main\">\n<article class=\"doc\">\n<p class=\"crumb\">")
+  text(o, page.group)
+  raw(o, "</p>\n")
+  raw(o, body)
+  raw(o, "</article>\n<nav class=\"pager\" aria-label=\"Previous and next\">")
+  if r.page > 0 {
+    pager_link(o, prefix, site.pages[r.page - 1], "previous", "Previous")
+  }
+  if r.page + 1 < site.pages.len {
+    pager_link(o, prefix, site.pages[r.page + 1], "next", "Next")
+  }
+  raw(o, "</nav>\n<p class=\"source\"><a href=\"")
+  raw(o, Repository)
+  raw(o, "/blob/main/")
+  text(o, page.source)
+  raw(o, "\">View page source on GitHub</a></p>\n")
+  footer(o, site.version)
+  raw(o, "</main>\n")
+  contents(o, r.headings.items)
+  raw(o, "</div>\n</body>\n</html>\n")
+}
+
+fn feature_card(o: *Out, href: []const u8, title: []const u8, words: []const u8, cta: []const u8) {
+  raw(o, "<div class=\"domain\"><h3>")
+  text(o, title)
+  raw(o, "</h3><p>")
+  text(o, words)
+  raw(o, "</p><a class=\"domain-link\" href=\"")
+  text(o, href)
+  raw(o, "\">")
+  text(o, cta)
+  raw(o, " &#8594;</a></div>\n")
+}
+
+fn sdk_card(o: *Out, href: []const u8, badge: []const u8, name: []const u8, words: []const u8, meta: []const u8) {
+  raw(o, "<a class=\"eco-card\" href=\"")
+  text(o, href)
+  raw(o, "\"><div class=\"eco-top\"><span class=\"eco-badge\">")
+  text(o, badge)
+  raw(o, "</span><span class=\"eco-arrow\" aria-hidden=\"true\">&#8594;</span></div><h3>")
+  text(o, name)
+  raw(o, "</h3><p>")
+  text(o, words)
+  raw(o, "</p><span class=\"eco-meta\">")
+  text(o, meta)
+  raw(o, "</span></a>\n")
+}
+
+fn home(o: *Out, site: *const Site) {
+  head(o, "", "DCF — Dyn Configuration Format", Tagline)
+  raw(o, "<body class=\"home\">\n")
+  top_bar(o, "", "", false)
+  raw(o, "<main id=\"dcf-content\">\n")
+
+  // Band 1: Hero with version pill, one-line mise install, and dual-tabbed app.dcf / app.schema.dcf showcase
+  raw(o, "<section class=\"band band-hero\">\n<div class=\"band-inner hero\">\n<div class=\"pitch\">\n<a class=\"release-pill\" href=\"changes.html\"><span class=\"dot\" aria-hidden=\"true\"></span><span>v")
+  text(o, site.version)
+  raw(o, "</span><span class=\"sep\" aria-hidden=\"true\">&#183;</span><span>Schema imports &amp; merging &#8594;</span></a>\n<h1>DCF</h1>\n<p class=\"lead\">")
+  text(o, Tagline)
+  raw(o, "</p>\n<p class=\"actions\"><a class=\"button primary\" href=\"docs/getting-started.html\">Get Started</a><a class=\"button\" href=\"spec.html\">Read the Spec</a><a class=\"button\" href=\"docs/cli.html\">CLI Reference</a></p>\n")
+  raw(o, "<div class=\"hero-install\">\n<div class=\"install-box\"><span class=\"prompt\" aria-hidden=\"true\">$</span><code id=\"dcf-install-cmd\">mise use -g github:17robots/dcf@")
+  text(o, site.version)
+  raw(o, "</code><button type=\"button\" class=\"install-copy\" data-copy-target=\"dcf-install-cmd\" aria-label=\"Copy install command\">Copy</button></div>\n<p class=\"install-meta\">Linux x64/ARM64 &#183; macOS ARM64 &#183; Windows x64 &#183; Single binary &amp; C99 header</p>\n</div>\n</div>\n")
+
+  raw(o, "<div class=\"hero-code\">\n<div class=\"hero-window\">\n<div class=\"hero-chrome\"><span class=\"dots\" aria-hidden=\"true\"><i></i><i></i><i></i></span><div class=\"hero-tabs\" role=\"tablist\" aria-label=\"DCF example files\"><button type=\"button\" role=\"tab\" aria-selected=\"true\" class=\"hero-tab active\" data-tab=\"data\">app.dcf</button><button type=\"button\" role=\"tab\" aria-selected=\"false\" class=\"hero-tab\" data-tab=\"schema\">app.schema.dcf</button></div><span class=\"chrome-tag\">validated</span></div>\n")
+  raw(o, "<div class=\"hero-pane\" data-pane=\"data\"><div class=\"code\" data-lang=\"dcf\"><pre><code>")
+  highlight_dcf(o, bytes.trim_right(HeroDataSample))
+  raw(o, "</code></pre></div></div>\n")
+  raw(o, "<div class=\"hero-pane\" data-pane=\"schema\" hidden><div class=\"code\" data-lang=\"dcf\"><pre><code>")
+  highlight_dcf(o, bytes.trim_right(HeroSchemaSample))
+  raw(o, "</code></pre></div></div>\n")
+  raw(o, "<div class=\"hero-term\"><span class=\"t-prompt\">$</span> <span class=\"t-cmd\">dcf check app.dcf</span><span class=\"t-out\">ok (0 errors)</span></div>\n</div>\n</div>\n</div>\n")
+
+  raw(o, "<div class=\"band-inner\">\n<div class=\"stats-bar\">\n")
+  raw(o, "<div class=\"stat\"><span class=\"stat-n\">270+</span><span class=\"stat-l\">Conformance Tests</span></div>\n")
+  raw(o, "<div class=\"stat\"><span class=\"stat-n\">11</span><span class=\"stat-l\">Built-in String Formats</span></div>\n")
+  raw(o, "<div class=\"stat\"><span class=\"stat-n\">2</span><span class=\"stat-l\">Bit-for-bit SDKs (Dyn &amp; C99)</span></div>\n")
+  raw(o, "<div class=\"stat\"><span class=\"stat-n\">0</span><span class=\"stat-l\">External Dependencies</span></div>\n")
+  raw(o, "</div>\n</div>\n</section>\n")
+
+  // Band 2: Matte graphite "Why DCF?" band
+  raw(o, "<section class=\"band band-why\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Why DCF?</h2>\n<div class=\"why-grid\">\n")
+  raw(o, "<div class=\"why-card\"><span class=\"why-num\">01</span><h3>Zero Ambiguity</h3><p>Words are strings, numbers are numbers, and <code>true</code>/<code>false</code> are booleans — no YAML &ldquo;Norway problem&rdquo;, no silent type coercion, and clean comments everywhere.</p></div>\n")
+  raw(o, "<div class=\"why-card\"><span class=\"why-num\">02</span><h3>Schemas Built In</h3><p>Validate bounds, choices, tagged table unions, 11 string formats, and constrained map keys with <code>.schema.dcf</code> files — composable via <code>use</code> imports and multi-schema merging.</p></div>\n")
+  raw(o, "<div class=\"why-card\"><span class=\"why-num\">03</span><h3>Complete Tooling</h3><p>Scaffold environment configs with <code>dcf init</code>, preserve comments with <code>dcf fmt</code>, export JSON &amp; JSON Schema, and get instant hover/quick-fix LSP diagnostics in your editor.</p></div>\n")
+  raw(o, "</div>\n</div>\n</section>\n")
+
+  // Band 3: Core capabilities
+  raw(o, "<section class=\"band band-build\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Designed for Real Configs</h2>\n<p class=\"band-sub\">Everything configuration needs — from human-readable syntax and typed units to overlays and schema composition.</p>\n<div class=\"domain-grid\">\n")
+  feature_card(o, "docs/syntax.html", "Typed Data & Units", "First-class durations (5s, 250ms), byte sizes (4MiB, 64KiB), bare words, triple-quoted strings, dotted keys, and overlay merging.", "Data syntax")
+  feature_card(o, "docs/schemas.html", "Schemas & use Imports", "Type aliases, min/max bounds, 11 linear-time formats, tagged table unions, constrained map keys, and composable use imports.", "Schema guide")
+  feature_card(o, "docs/cli.html", "Scaffolding & Formatting", "Generate dev/prod starter configs from schemas with dcf init, format losslessly with dcf fmt -, and export JSON Schema.", "CLI reference")
+  feature_card(o, "docs/editors.html", "Built-in LSP & Grammars", "Live multi-error diagnostics, quick-fix code actions, @deprecated hints, and Tree-sitter/TextMate grammars for every editor.", "Editors & LSP")
+  raw(o, "</div>\n</div>\n</section>\n")
+
+  // Band 4: SDKs & Implementations
+  raw(o, "<section class=\"band band-ecosystem\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">SDKs &amp; Ecosystem</h2>\n<p class=\"band-sub\">Two differentially-fuzzed implementations (Dyn and single-header C99) guaranteed to agree on every input.</p>\n<div class=\"eco-grid\">\n")
+  sdk_card(o, "docs/dyn-sdk.html", "Pure Dyn", "Dyn SDK (dyn/dcf)", "Decode DCF straight into Dyn structs with dcf.read — supporting dcf.Duration, dcf.Size, optional pointers, maps, and explicit arena ownership.", "Zero C deps · Dyn 0.1.0-preview.64+")
+  sdk_card(o, "docs/c-sdk.html", "Single Header", "C99 SDK (c/dcf.h)", "Drop one MIT-licensed C99 header into any C/C++/FFI project for full parsing, schema validation, use imports, overlays, and default resolution.", "C99 · ASan/UBSan verified")
+  sdk_card(o, "docs/editors.html", "Editors", "LSP & Grammars", "Built into DNA Editor and dyn-editors (VS Code, Zed, Helix, Neovim), plus Highlight.js, PrismJS, Chroma, Pygments, Shiki, and bat.", "dcf lsp · tree-sitter-dcf")
+  raw(o, "</div>\n</div>\n</section>\n")
+
+  // Footer
+  raw(o, "</main>\n<div class=\"band-foot\"><div class=\"band-inner\">\n<div class=\"foot-grid\">\n")
+  raw(o, "<div class=\"foot-brand\"><div class=\"brand\">")
+  raw(o, Logo)
+  raw(o, "<span>DCF</span></div><p>Dyn Configuration Format (v")
+  text(o, site.version)
+  raw(o, "). Built by a zero-dependency static generator written in Dyn.</p></div>\n")
+  raw(o, "<div class=\"foot-col\"><h4>Guide</h4><ul><li><a href=\"docs/getting-started.html\">Getting started</a></li><li><a href=\"docs/syntax.html\">Data syntax</a></li><li><a href=\"docs/schemas.html\">Schemas &amp; composition</a></li><li><a href=\"docs/cli.html\">CLI reference</a></li></ul></div>\n")
+  raw(o, "<div class=\"foot-col\"><h4>SDKs &amp; Spec</h4><ul><li><a href=\"docs/dyn-sdk.html\">Dyn SDK</a></li><li><a href=\"docs/c-sdk.html\">C99 SDK</a></li><li><a href=\"spec.html\">DCF 0.4 specification</a></li><li><a href=\"changes.html\">Changelog</a></li></ul></div>\n")
+  raw(o, "<div class=\"foot-col\"><h4>17robots</h4><ul><li><a href=\"")
+  raw(o, Repository)
+  raw(o, "\">DCF on GitHub</a></li><li><a href=\"https://17robots.github.io/dyn/\">Dyn Language</a></li><li><a href=\"https://github.com/17robots/dna\">DNA Editor</a></li><li><a href=\"https://github.com/17robots/tree-sitter-dcf\">tree-sitter-dcf</a></li></ul></div>\n")
+  raw(o, "</div>\n</div></div>\n</body>\n</html>\n")
+}

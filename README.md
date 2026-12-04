@@ -1,5 +1,7 @@
 # DCF
 
+**Documentation:** [17robots.github.io/dcf](https://17robots.github.io/dcf/)
+
 DCF is a configuration format with schemas. Words are strings, numbers are
 numbers, and `true` and `false` are bools; the text never turns one into
 another by guessing. A schema says which keys a file must have, their types,

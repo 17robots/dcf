@@ -16,3 +16,11 @@ test: build
 
 differential: build
     python3 tests/differential.py build/dcf build/dcf-c 3000
+
+site:
+    mkdir -p build
+    {{dyn}} build site --release --output build/dcf-site
+    build/dcf-site . build/site
+
+test-site:
+    python3 tests/site.py

@@ -76,7 +76,7 @@ are published on [GitHub Releases](https://github.com/17robots/dcf/releases),
 or install via [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g github:17robots/dcf@0.6.0
+mise use -g github:17robots/dcf@0.12.1
 ```
 
 Or build from source with Dyn (`0.1.0-preview.67+`) and a C99 compiler:
@@ -114,9 +114,12 @@ dcf init app.schema.dcf -o prod.dcf --minimal        # required keys only (omit 
 dcf init app.schema.dcf -o full.dcf --include-optional
 ```
 
-Every generated file includes `//@schema` for automatic `dcf lsp` completion
-and hover docs, uses schema-valid placeholders (respecting `min`, `max`,
-choices, `format`, and tagged table unions), and passes `dcf check` immediately.
+Every generated file includes `//@schema` for automatic `dcf lsp` completion,
+hover docs, go-to-definition (`gd`), Find All References, Safe Rename, and
+unknown-reference diagnostics across `$path`, `${input.*}`, `${ref.*}`,
+`${data.*}`, `${module.*}`, and `depends_on` (respecting `min`, `max`, choices,
+`format`, and discriminated table unions with open fallback arms), and passes
+`dcf check` immediately.
 
 Build it with `just build`; the binary is `build/dcf`. It needs a current Dyn
 compiler and a C99 compiler for `dcf-c`.

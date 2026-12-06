@@ -506,6 +506,23 @@ fn lsp_resolve_ref_expr(expr: []const u8, data_root: *const dcf.Value) *const dc
         if hit.kind != dcf.Kind.Missing { return hit }
       }
     }
+  } else if bytes.starts_with(expr, "module.") {
+    rest := expr[7..]
+    dot := rest.len
+    for i in 0..rest.len {
+      if rest[i] == '.' {
+        dot = i
+        break
+      }
+    }
+    mname := lsp_trim_ws(rest[..dot])
+    if mname.len > 0 {
+      mtbl := dcf.get(data_root, "modules")
+      if mtbl.kind == dcf.Kind.Table {
+        hit := dcf.get(mtbl, mname)
+        if hit.kind != dcf.Kind.Missing { return hit }
+      }
+    }
   }
   return nil
 }
@@ -618,6 +635,22 @@ fn lsp_collect_ref_warnings(arena: *mem.Arena, node: *const dcf.Value, root: *co
                 dname := lsp_trim_ws(rest[..dot])
                 if dname.len > 0 && dcf.get(dtbl, dname).kind == dcf.Kind.Missing {
                   lsp_add_ref_warning(arena, node, strings.format(arena, "unknown data reference \"{}\"", dname), diags)
+                }
+              }
+            } else if bytes.starts_with(expr, "module.") {
+              mtbl := dcf.get(root, "modules")
+              if mtbl.kind == dcf.Kind.Table {
+                rest := expr[7..]
+                dot := rest.len
+                for j in 0..rest.len {
+                  if rest[j] == '.' {
+                    dot = j
+                    break
+                  }
+                }
+                mname := lsp_trim_ws(rest[..dot])
+                if mname.len > 0 && dcf.get(mtbl, mname).kind == dcf.Kind.Missing {
+                  lsp_add_ref_warning(arena, node, strings.format(arena, "unknown module reference \"{}\"", mname), diags)
                 }
               }
             }
@@ -2258,11 +2291,13 @@ fn lsp_complete_dollar_ref(arena: *mem.Arena, items: *json.Value, rhs: []const u
     parent_path := lsp_trim_ws(ref_expr[..last_dot])
     target = lsp_walk_dotted_value(data_root, parent_path)
     if (target == nil || target.kind != dcf.Kind.Table) && is_interp {
-      // Friendly template aliases (`${input.*}` -> `inputs`, `${ref.*}` -> `resources`)
+      // Friendly template aliases (`${input.*}` -> `inputs`, `${ref.*}` -> `resources`, `${module.*}` -> `modules`)
       if bytes.equal(parent_path, "input") {
         target = dcf.get(data_root, "inputs")
       } else if bytes.equal(parent_path, "ref") {
         target = dcf.get(data_root, "resources")
+      } else if bytes.equal(parent_path, "module") {
+        target = dcf.get(data_root, "modules")
       }
     }
   }
@@ -2484,6 +2519,16 @@ fn lsp_symbol_from_expr(expr: []const u8) LspSymbolRef {
     end: usize = 0
     for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
     if end > 0 { return LspSymbolRef{ section: "resources", name: rest[..end] } }
+  } else if bytes.starts_with(expr, "module.") {
+    rest := expr[7..]
+    end: usize = 0
+    for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
+    if end > 0 { return LspSymbolRef{ section: "modules", name: rest[..end] } }
+  } else if bytes.starts_with(expr, "modules.") {
+    rest := expr[8..]
+    end: usize = 0
+    for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
+    if end > 0 { return LspSymbolRef{ section: "modules", name: rest[..end] } }
   }
   return LspSymbolRef{}
 }
@@ -2561,10 +2606,10 @@ fn lsp_symbol_at(doc_text: []const u8, line0: usize, col0: usize, data_root: *co
     }
   }
 
-  // 4. At a declaration key directly inside `resources`, `inputs`, `locals`, or `data`
+  // 4. At a declaration key directly inside `resources`, `inputs`, `locals`, `data`, or `modules`
   val_at := lsp_data_value_at(doc_text, line0, col0, data_root)
   if val_at != nil && val_at.key.len > 0 {
-    sections: [4][]const u8 = ["resources", "inputs", "locals", "data"]
+    sections: [5][]const u8 = ["resources", "inputs", "locals", "data", "modules"]
     for sec in sections {
       stbl := dcf.get(data_root, sec)
       if lsp_is_direct_child(stbl, val_at) { return LspSymbolRef{ section: sec, name: val_at.key } }
@@ -2649,6 +2694,8 @@ fn lsp_collect_symbol_spans(
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
         } else if bytes.equal(sym.section, "locals") && (lsp_match_prefix_sym(code, i + 2, "locals.", sym.name, &ms) || lsp_match_prefix_sym(code, i + 2, "local.", sym.name, &ms)) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
+        } else if bytes.equal(sym.section, "modules") && lsp_match_prefix_sym(code, i + 2, "module.", sym.name, &ms) {
+          lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
         }
         i += 2
         continue
@@ -2662,6 +2709,8 @@ fn lsp_collect_symbol_spans(
         } else if bytes.equal(sym.section, "resources") && lsp_match_prefix_sym(code, i + 1, "resources.", sym.name, &ms) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
         } else if bytes.equal(sym.section, "data") && lsp_match_prefix_sym(code, i + 1, "data.", sym.name, &ms) {
+          lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
+        } else if bytes.equal(sym.section, "modules") && lsp_match_prefix_sym(code, i + 1, "modules.", sym.name, &ms) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
         }
       }

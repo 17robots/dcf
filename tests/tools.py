@@ -2267,6 +2267,33 @@ def test_fallback_union_and_lsp_narrowing():
             loc_edits = recv_lsp(proc)["result"]["changes"][ref_uri]
             assert sorted(e["range"]["start"]["line"] for e in loc_edits) == [4, 12], loc_edits
 
+            # 12. `${module.*}` completion, hover, definition, references, rename, and unknown-module warning
+            mod_src = (
+                'modules {\n'
+                '  net { source = "./vpc.dcf", cidr = "10.0.0.0/16" }\n'
+                '}\n'
+                'resources {\n'
+                '  app {\n'
+                '    subnet = "${module.net.subnet_id}"\n'
+                '    bad = "${module.missing.id}"\n'
+                '  }\n'
+                '}\n'
+            )
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": ref_uri, "version": 5},
+                "contentChanges": [{"text": mod_src}],
+            }})
+            mod_diags = [d["message"] for d in recv_lsp(proc)["params"]["diagnostics"]]
+            assert any('unknown module reference "missing"' in m for m in mod_diags), mod_diags
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 22, "method": "textDocument/rename", "params": {
+                "textDocument": {"uri": ref_uri},
+                "position": {"line": 5, "character": 24},
+                "newName": "network",
+            }})
+            mod_edits = recv_lsp(proc)["result"]["changes"][ref_uri]
+            assert sorted(e["range"]["start"]["line"] for e in mod_edits) == [1, 5], mod_edits
+
             send_lsp(proc, {"jsonrpc": "2.0", "id": 10, "method": "shutdown", "params": None})
             assert recv_lsp(proc)["id"] == 10
             send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})

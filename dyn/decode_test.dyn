@@ -697,3 +697,41 @@ fn test_encode_and_schema_of_roundtrip() {
   }
   testing.expect(round2.port == 3000 && bytes.equal(round2.name, "hello world"), "format_value roundtrip")
 }
+
+fn test_general_unions_and_open_tables() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+
+  schema_src := "type Ingress = { host: string min 1, path: string = \"/\" }\ningress: string min 1 | Ingress = \"localhost/\"\ncmd: string min 1 | [string] min 1\nspec: { kind: string, ...: any }\n"
+  rules := dcf.parse_schema(arena, schema_src) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+
+  // Table variant gets default `path = "/"` filled by resolve!
+  v1 := dcf.parse_value(arena, "ingress { host = \"api.local\" }\ncmd = [\"sh\", \"-c\", \"ok\"]\nspec { kind = postgres, storage = 10GiB }\n") catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  prob: dcf.Problem
+  r1 := dcf.resolve(arena, v1, rules, &prob) catch {
+    testing.expect(false, dcf.describe(arena, &prob))
+    return
+  }
+  ing := dcf.get(r1, "ingress")
+  testing.expect(ing.kind == dcf.Kind.Table, "union table variant")
+  testing.expect(bytes.equal(dcf.text(dcf.get(ing, "path")), "/"), "union table variant default filled")
+  testing.expect(dcf.size_bytes(dcf.get(dcf.get(r1, "spec"), "storage")) == 10737418240, "open table extra key")
+
+  // String shorthand variant passes cleanly too!
+  v2 := dcf.parse_value(arena, "cmd = \"echo hi\"\nspec { kind = redis, maxmemory = \"256mb\" }\n") catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  r2 := dcf.resolve(arena, v2, rules, &prob) catch {
+    testing.expect(false, dcf.describe(arena, &prob))
+    return
+  }
+  testing.expect(bytes.equal(dcf.text(dcf.get(r2, "ingress")), "localhost/"), "union scalar default filled")
+  testing.expect(bytes.equal(dcf.text(dcf.get(r2, "cmd")), "echo hi"), "union string variant")
+}

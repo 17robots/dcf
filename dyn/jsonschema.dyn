@@ -150,7 +150,15 @@ fn rule_to_json_schema(arena: *mem.Arena, rule: *const dcf.Rule, aliases: *const
       }
       json.add_member(obj, "properties", props)
       if req_count > 0 { json.add_member(obj, "required", req) }
-      json.add_member(obj, "additionalProperties", json.push_bool(arena, false))
+      if rule.rest != nil {
+        if rule.rest.accepts == dcf.Type.Any {
+          json.add_member(obj, "additionalProperties", json.push_bool(arena, true))
+        } else {
+          json.add_member(obj, "additionalProperties", rule_to_json_schema(arena, rule.rest, aliases, true))
+        }
+      } else {
+        json.add_member(obj, "additionalProperties", json.push_bool(arena, false))
+      }
     }
     _ => {
       json.add_member(obj, "type", json.push_string(arena, "integer"))
@@ -213,6 +221,14 @@ pub fn schema_to_json_schema(arena: *mem.Arena, rules: *const dcf.Schema) []cons
   }
   json.add_member(out, "properties", props)
   if req_count > 0 { json.add_member(out, "required", req) }
-  json.add_member(out, "additionalProperties", json.push_bool(arena, false))
+  if rules.root.rest != nil {
+    if rules.root.rest.accepts == dcf.Type.Any {
+      json.add_member(out, "additionalProperties", json.push_bool(arena, true))
+    } else {
+      json.add_member(out, "additionalProperties", rule_to_json_schema(arena, rules.root.rest, rules.aliases, true))
+    }
+  } else {
+    json.add_member(out, "additionalProperties", json.push_bool(arena, false))
+  }
   return json.encode_pretty(arena, out, 2)
 }

@@ -270,6 +270,10 @@ fn fmt_last_line_of_rule(r: *const dcf.Rule) usize {
     }
     f = f.next
   }
+  if r.rest != nil && !r.rest.from_use {
+    sub := fmt_last_line_of_rule(r.rest)
+    if sub > best { best = sub }
+  }
   v := r.variants
   for v != nil {
     sub := fmt_last_line_of_rule(v)
@@ -655,7 +659,7 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
   }
   case rule.accepts {
     dcf.Type.Table => {
-      has_own := rule.uses != nil
+      has_own := rule.uses != nil || (rule.rest != nil && !rule.rest.from_use)
       chk := rule.fields
       for chk != nil && !has_own {
         if !chk.from_use { has_own = true }
@@ -681,6 +685,10 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
         }
         field = field.next
       }
+      if rule.rest != nil && !rule.rest.from_use {
+        fmt_schema_rest(f, rule.rest, aliases, indent + 2, first, false)
+        first = false
+      }
       _ = fmt_emit_block_trailing_comments(f, rule.line, fmt_last_line_of_rule(rule), indent + 2, true, true)
       fmt_indent(f, indent)
       fmt_put(f, "}")
@@ -690,6 +698,7 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
       for v != nil {
         if v != rule.variants { fmt_put(f, " | ") }
         fmt_rule_type(f, v, aliases, indent, true)
+        fmt_rule_limits(f, v, aliases, true)
         v = v.next
       }
     }
@@ -742,6 +751,23 @@ fn fmt_rule_limits(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Ali
   }
 }
 
+fn fmt_schema_rest(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, first: bool, top: bool) {
+  fmt_emit_comments(f, rule.line, indent, first, top, true)
+  fmt_doc_lines(f, rule.doc, indent)
+  fmt_indent(f, indent)
+  fmt_put(f, "...: ")
+  fmt_rule_type(f, rule, aliases, indent, true)
+  fmt_rule_limits(f, rule, aliases, true)
+  if (rule.accepts != dcf.Type.Table && rule.accepts != dcf.Type.Union) || rule.use_path.len > 0 || rule.alias_name.len > 0 {
+    ic := fmt_inline_comment(f, rule.line)
+    if ic.len > 0 {
+      fmt_put(f, " ")
+      fmt_put(f, ic)
+    }
+  }
+  fmt_put(f, "\n")
+}
+
 fn fmt_schema_rule(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, first: bool, top: bool) {
   fmt_emit_comments(f, rule.line, indent, first, top, true)
   fmt_doc_lines(f, rule.doc, indent)
@@ -789,9 +815,9 @@ pub fn format_schema_with_loader(arena: *mem.Arena, source: []const u8, base_pat
     }
     alias = alias.next
   }
-  has_own_fields := false
+  has_own_fields := rules.root.rest != nil && !rules.root.rest.from_use
   fld_chk := rules.root.fields
-  for fld_chk != nil {
+  for fld_chk != nil && !has_own_fields {
     if !fld_chk.from_use {
       has_own_fields = true
       break
@@ -831,6 +857,10 @@ pub fn format_schema_with_loader(arena: *mem.Arena, source: []const u8, base_pat
     }
     field = field.next
   }
+  if rules.root.rest != nil && !rules.root.rest.from_use {
+    fmt_schema_rest(&f, rules.root.rest, rules.aliases, 0, first, true)
+    first = false
+  }
   if first {
     last := f.starts.len
     for last >= 1 && fmt_line_text(&f, last).len == 0 {
@@ -859,6 +889,10 @@ pub fn format_schema_with_loader(arena: *mem.Arena, source: []const u8, base_pat
         if sub > last_line { last_line = sub }
       }
       fld = fld.next
+    }
+    if rules.root.rest != nil && !rules.root.rest.from_use {
+      sub := fmt_last_line_of_rule(rules.root.rest)
+      if sub > last_line { last_line = sub }
     }
     fmt_emit_trailing_comments(&f, last_line, true)
   }

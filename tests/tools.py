@@ -1621,6 +1621,224 @@ def test_refs_and_dot_imports():
     print("PASS refs ($path, $\"...\", late-bound extend ./path, cycle/missing errors across dcf + dcf-c)")
 
 
+def test_general_unions_and_open_tables():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        schema_src = (
+            "type Ingress = {\n"
+            "  host: string min 1\n"
+            '  path: string = "/"\n'
+            "}\n"
+            "\n"
+            "type CopyStep = {\n"
+            '  kind: "copy"\n'
+            "  src: string min 1\n"
+            "  dst: string min 1\n"
+            "}\n"
+            "\n"
+            "type RunStep = {\n"
+            '  kind: "run"\n'
+            "  cmd: string min 1\n"
+            "}\n"
+            "\n"
+            "type TableStep = CopyStep | RunStep\n"
+            "type Step = string min 1 | TableStep\n"
+            "\n"
+            "type FlagEntry = {\n"
+            "  enabled: bool = true\n"
+            "  note?: string\n"
+            "}\n"
+            "\n"
+            'ingress: string min 1 | Ingress = "localhost/"\n'
+            "cmd: string min 1 | [string] min 1\n"
+            "port: u16 min 1 | string\n"
+            "steps?: [Step]\n"
+            "meta: {\n"
+            '  env: string = "dev"\n'
+            "  ...: string min 1\n"
+            "}\n"
+            "spec: {\n"
+            "  kind: string\n"
+            "  ...: any\n"
+            "}\n"
+            "flags?: {\n"
+            "  ...: FlagEntry\n"
+            "}\n"
+        )
+        schema_path = root / "app.schema.dcf"
+        schema_path.write_text(schema_src, encoding="utf-8")
+
+        # 1. Valid shorthand form (scalars + open table extras + nested union table)
+        short_path = root / "short.dcf"
+        short_path.write_text(
+            "//@schema ./app.schema.dcf\n"
+            'cmd = "echo hi"\n'
+            "port = 8080\n"
+            "steps = [\n"
+            '  "apk add curl",\n'
+            '  { kind = copy, src = "./app", dst = "/app" },\n'
+            '  { kind = run, cmd = "chmod +x /app" },\n'
+            "]\n"
+            "meta { team = core, region = us-east }\n"
+            'spec { kind = postgres, version = "16", storage = 10GiB, replicas = 2 }\n'
+            "flags { dark_mode { note = beta } }\n",
+            encoding="utf-8",
+        )
+
+        # 2. Valid structured form (Ingress table + list cmd + string port)
+        full_path = root / "full.dcf"
+        full_path.write_text(
+            "//@schema ./app.schema.dcf\n"
+            'ingress { host = "api.example.com" }\n'
+            'cmd = ["sh", "-c", "echo hi"]\n'
+            'port = "8080:80"\n'
+            "meta { env = prod }\n"
+            "spec { kind = redis }\n",
+            encoding="utf-8",
+        )
+
+        for binary in (DCF, DCF_C):
+            r1 = run(binary, "check", str(short_path))
+            assert r1.returncode == 0, f"{binary} check short.dcf failed: {r1.stderr}"
+            r2 = run(binary, "check", str(full_path))
+            assert r2.returncode == 0, f"{binary} check full.dcf failed: {r2.stderr}"
+
+            j1 = run(binary, "json", str(short_path), "--schema", str(schema_path), "--resolve")
+            assert j1.returncode == 0, f"{binary} json --resolve short.dcf failed: {j1.stderr}"
+            d1 = json.loads(j1.stdout)
+            assert d1["ingress"] == "localhost/", d1
+            assert d1["meta"]["env"] == "dev" and d1["meta"]["team"] == "core", d1
+            assert d1["spec"]["version"] == "16" and d1["spec"]["replicas"] == 2, d1
+            assert d1["flags"]["dark_mode"]["enabled"] is True, d1
+
+            j2 = run(binary, "json", str(full_path), "--schema", str(schema_path), "--resolve")
+            assert j2.returncode == 0, f"{binary} json --resolve full.dcf failed: {j2.stderr}"
+            d2 = json.loads(j2.stdout)
+            assert d2["ingress"] == {"host": "api.example.com", "path": "/"}, d2
+            assert d2["cmd"] == ["sh", "-c", "echo hi"], d2
+            assert d2["port"] == "8080:80", d2
+
+        # 3. Negative data cases (both dcf and dcf-c must reject)
+        bad_cases = [
+            ("bad_union_kind.dcf", 'ingress = 123\ncmd = "ok"\nport = 80\nmeta {}\nspec { kind = x }\n'),
+            ("bad_union_min.dcf", 'cmd = ""\nport = 80\nmeta {}\nspec { kind = x }\n'),
+            ("bad_union_list_min.dcf", 'cmd = []\nport = 80\nmeta {}\nspec { kind = x }\n'),
+            ("bad_rest_type.dcf", 'cmd = "ok"\nport = 80\nmeta { extra = 123 }\nspec { kind = x }\n'),
+            ("bad_rest_min.dcf", 'cmd = "ok"\nport = 80\nmeta { extra = "" }\nspec { kind = x }\n'),
+            ("bad_step_tag.dcf", 'cmd = "ok"\nport = 80\nsteps = [{ kind = nope }]\nmeta {}\nspec { kind = x }\n'),
+        ]
+        for fname, body in bad_cases:
+            p = root / fname
+            p.write_text("//@schema ./app.schema.dcf\n" + body, encoding="utf-8")
+            for binary in (DCF, DCF_C):
+                r = run(binary, "check", str(p))
+                assert r.returncode != 0, f"{binary} unexpectedly accepted {fname}"
+
+        # 4. Negative schema cases (both dcf and dcf-c must reject)
+        bad_schemas = [
+            ("dup_kind.schema.dcf", "x: string | string min 1\n"),
+            ("map_and_tbl.schema.dcf", "x: map { string } | { a: string }\n"),
+            ("untagged_2tbl.schema.dcf", "x: string | { a: string } | { b: string }\n"),
+            ("dup_rest.schema.dcf", "a: string\n...: string\n...: any\n"),
+        ]
+        for fname, body in bad_schemas:
+            p = root / fname
+            p.write_text(body, encoding="utf-8")
+            for binary in (DCF, DCF_C):
+                r = run(binary, "schema", str(p))
+                assert r.returncode != 0, f"{binary} unexpectedly accepted bad schema {fname}"
+
+        # 5. Root open table + `extend` overriding `...:`
+        (root / "base_open.schema.dcf").write_text("name: string\n...: string\n", encoding="utf-8")
+        (root / "ext_open.schema.dcf").write_text("extend ./base_open.schema.dcf\n...: any\n", encoding="utf-8")
+        (root / "ext_data.dcf").write_text(
+            "//@schema ./ext_open.schema.dcf\nname = ok\nextra_num = 42\n", encoding="utf-8"
+        )
+        for binary in (DCF, DCF_C):
+            r = run(binary, "check", str(root / "ext_data.dcf"))
+            assert r.returncode == 0, f"{binary} failed extend open table override: {r.stderr}"
+
+        # 6. fmt --schema round-trip + idempotence, schema --resolve, json-schema, init
+        f1 = run(DCF, "fmt", "--schema", str(schema_path))
+        assert f1.returncode == 0, f"fmt --schema failed: {f1.stderr}"
+        assert "...: string min 1" in f1.stdout and "...: any" in f1.stdout, f1.stdout
+        assert "string min 1 | Ingress" in f1.stdout, f1.stdout
+        fmt_file = root / "formatted.schema.dcf"
+        fmt_file.write_text(f1.stdout, encoding="utf-8")
+        f2 = run(DCF, "fmt", "--schema", str(fmt_file))
+        assert f2.returncode == 0 and f2.stdout == f1.stdout, "fmt --schema not idempotent on Tier 2 syntax"
+
+        res_s = run(DCF, "resolve", str(root / "ext_open.schema.dcf"), "--schema-file")
+        assert res_s.returncode == 0 and "...: any" in res_s.stdout, res_s.stdout
+
+        js = run(DCF, "json-schema", str(schema_path))
+        assert js.returncode == 0, f"json-schema failed: {js.stderr}"
+        jso = json.loads(js.stdout)
+        assert jso["properties"]["meta"]["additionalProperties"] == {"type": "string", "minLength": 1}, jso["properties"]["meta"]
+        assert jso["properties"]["spec"]["additionalProperties"] is True, jso["properties"]["spec"]
+        assert jso["additionalProperties"] is False, jso
+        assert len(jso["properties"]["ingress"]["oneOf"]) == 2, jso["properties"]["ingress"]
+
+        init_out = root / "scaffold.dcf"
+        ri = run(DCF, "init", str(schema_path), "-o", str(init_out))
+        assert ri.returncode == 0, f"dcf init failed: {ri.stderr}"
+        sc_text = init_out.read_text(encoding="utf-8")
+        assert "variant table (: )" not in sc_text, sc_text
+        assert run(DCF, "check", str(init_out)).returncode == 0, f"init output invalid:\n{sc_text}"
+
+        # 7. LSP hover + completion for general unions and open tables
+        data_uri = full_path.as_uri()
+        sch_uri = schema_path.as_uri()
+        lsp_data_src = (
+            "//@schema ./app.schema.dcf\n"
+            "ingress {\n"
+            "  \n"
+            "}\n"
+            'cmd = "ok"\n'
+            "port = 80\n"
+            "meta { extra = ok }\n"
+            "spec { kind = pg, custom = 123 }\n"
+        )
+        proc = subprocess.Popen([DCF, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
+            assert recv_lsp(proc)["id"] == 1
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": data_uri, "languageId": "dcf", "version": 1, "text": lsp_data_src}
+            }})
+            _ = recv_lsp(proc)  # publishDiagnostics
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {
+                "textDocument": {"uri": data_uri}, "position": {"line": 1, "character": 2}
+            }})
+            hover_val = recv_lsp(proc)["result"]["contents"]["value"]
+            assert "string | Ingress" in hover_val, hover_val
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": data_uri}, "position": {"line": 2, "character": 2}
+            }})
+            comp_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "host" in comp_labels and "path" in comp_labels, comp_labels
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": sch_uri, "languageId": "dcf", "version": 1, "text": "name: string\n\n"}
+            }})
+            _ = recv_lsp(proc)  # publishDiagnostics
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": sch_uri}, "position": {"line": 1, "character": 0}
+            }})
+            sch_comp_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "...:" in sch_comp_labels, sch_comp_labels
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": None})
+            assert recv_lsp(proc)["id"] == 5
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+            proc.wait(timeout=5)
+            assert proc.returncode == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    print("PASS general type unions + open tables (...: TYPE) across dcf, dcf-c, fmt, resolve, json-schema, init, lsp")
+
+
 test_merge_and_resolve()
 test_fmt()
 test_init()
@@ -1633,3 +1851,4 @@ test_freeform_and_any()
 test_data_use_and_extend()
 test_codegen()
 test_refs_and_dot_imports()
+test_general_unions_and_open_tables()

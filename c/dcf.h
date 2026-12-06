@@ -1575,7 +1575,7 @@ typedef struct dcf_rule {
   dcf_format fmt;
   int required;
   const dcf_value *def, *min, *max, *one_of;
-  struct dcf_rule *fields, *next, *item, *value, *key_rule, *variants;
+  struct dcf_rule *fields, *next, *item, *value, *key_rule, *rest, *variants;
   const char *tag_key;
   size_t tag_key_length;
   unsigned line, column;
@@ -2041,7 +2041,11 @@ static void dcf_check_table(dcf_checker *c, const dcf_value *table, const dcf_ru
     dcf_rule *f = dcf_find_rule(r, m->key, m->key_length);
     dcf_push(c, m->key, m->key_length, 0, 0);
     if (!f) {
-      dcf_complain(c, m->key_line, m->key_column, "no rule for key \"%.*s\"", (int)m->key_length, m->key);
+      if (r->rest) {
+        dcf_check_value(c, m, r->rest);
+      } else {
+        dcf_complain(c, m->key_line, m->key_column, "no rule for key \"%.*s\"", (int)m->key_length, m->key);
+      }
       dcf_pop(c);
       continue;
     }
@@ -2053,10 +2057,67 @@ static void dcf_check_table(dcf_checker *c, const dcf_value *table, const dcf_ru
       dcf_complain(c, table->line, table->column, "missing required key \"%.*s\"", (int)f->name_length, f->name);
 }
 
+static unsigned char dcf_variant_kind_bucket(dcf_type t) {
+  switch (t) {
+    case DCF_T_STRING: return 1;
+    case DCF_T_BOOL: return 2;
+    case DCF_T_F32:
+    case DCF_T_F64: return 4;
+    case DCF_T_DURATION: return 5;
+    case DCF_T_SIZE: return 6;
+    case DCF_T_LIST: return 7;
+    case DCF_T_TABLE: return 8;
+    case DCF_T_MAP: return 9;
+    case DCF_T_ANY: return 10;
+    case DCF_T_UNION: return 11;
+    default: return 3;
+  }
+}
+
+static int dcf_value_matches_variant_kind(dcf_kind vk, dcf_type t) {
+  switch (t) {
+    case DCF_T_STRING: return vk == DCF_STRING;
+    case DCF_T_BOOL: return vk == DCF_BOOL;
+    case DCF_T_F32:
+    case DCF_T_F64: return vk == DCF_FLOAT || vk == DCF_INTEGER;
+    case DCF_T_DURATION: return vk == DCF_DURATION;
+    case DCF_T_SIZE: return vk == DCF_SIZE;
+    case DCF_T_LIST: return vk == DCF_LIST;
+    case DCF_T_TABLE:
+    case DCF_T_MAP: return vk == DCF_TABLE;
+    case DCF_T_ANY: return 1;
+    case DCF_T_UNION: return 0;
+    default: return vk == DCF_INTEGER;
+  }
+}
+
+static const dcf_rule *dcf_find_union_variant_for_kind(const dcf_rule *r, dcf_kind vk) {
+  if (vk == DCF_INTEGER) {
+    for (const dcf_rule *v = r->variants; v; v = v->next)
+      if (dcf_variant_kind_bucket(v->type) == 3) return v;
+  }
+  for (const dcf_rule *v = r->variants; v; v = v->next)
+    if (dcf_value_matches_variant_kind(vk, v->type)) return v;
+  return NULL;
+}
+
+static void dcf_mismatch_union(dcf_checker *c, const dcf_value *v, const dcf_rule *r) {
+  char expected[200];
+  size_t used = 0;
+  expected[0] = 0;
+  for (const dcf_rule *u = r->variants; u && used < sizeof(expected); u = u->next) {
+    int n = snprintf(expected + used, sizeof(expected) - used, "%s%s", used ? " | " : "", dcf_type_names[u->type]);
+    if (n < 0) break;
+    used += (size_t)n;
+  }
+  dcf_complain(c, v->line, v->column, "expected %s, found %s", expected, dcf_kind_name(v->kind));
+}
+
 static const dcf_rule *dcf_match_union_variant(const dcf_value *table, const dcf_rule *r) {
   const dcf_value *tag = dcf_get_n(table, r->tag_key, r->tag_key_length);
   if (tag->kind == DCF_MISSING) return NULL;
   for (const dcf_rule *v = r->variants; v; v = v->next) {
+    if (v->type != DCF_T_TABLE) continue;
     const dcf_rule *tf = dcf_find_rule(v, r->tag_key, r->tag_key_length);
     if (!tf || !tf->one_of) continue;
     for (const dcf_value *choice = tf->one_of->first; choice; choice = choice->next)
@@ -2080,6 +2141,7 @@ static void dcf_check_union(dcf_checker *c, const dcf_value *table, const dcf_ru
   size_t used = 0;
   allowed[0] = 0;
   for (const dcf_rule *v = r->variants; v && used < sizeof(allowed); v = v->next) {
+    if (v->type != DCF_T_TABLE) continue;
     const dcf_rule *tf = dcf_find_rule(v, r->tag_key, r->tag_key_length);
     if (!tf || !tf->one_of) continue;
     for (const dcf_value *choice = tf->one_of->first; choice && used < sizeof(allowed); choice = choice->next) {
@@ -2148,8 +2210,13 @@ static void dcf_check_value(dcf_checker *c, const dcf_value *v, const dcf_rule *
       dcf_check_table(c, v, r);
       break;
     case DCF_T_UNION:
-      if (v->kind != DCF_TABLE) { dcf_mismatch(c, v, r); return; }
-      dcf_check_union(c, v, r);
+      if (v->kind == DCF_TABLE && r->tag_key_length > 0) {
+        dcf_check_union(c, v, r);
+      } else {
+        const dcf_rule *mv = dcf_find_union_variant_for_kind(r, v->kind);
+        if (!mv) { dcf_mismatch_union(c, v, r); return; }
+        dcf_check_value(c, v, mv);
+      }
       break;
     case DCF_T_MAP:
       if (v->kind != DCF_TABLE) { dcf_mismatch(c, v, r); return; }
@@ -2270,7 +2337,7 @@ static void dcf_docs(dcf_parser *p, dcf_doc *doc) {
   if (doc->present && p->line != doc->last_line + 1) dcf_misplaced_doc(p, doc);
 }
 
-static dcf_rule *dcf_type_members(dcf_schema_reader *r, unsigned char closing);
+static dcf_rule *dcf_type_members(dcf_schema_reader *r, unsigned char closing, dcf_rule **rest_out);
 static int dcf_parse_schema_into(dcf_document *document, const char *text, size_t length, const char *current_path,
                                  dcf_import_ctx *imp, dcf_rule *out_root, dcf_alias **out_aliases, dcf_problem *problem);
 
@@ -2518,18 +2585,157 @@ static dcf_rule *dcf_parse_container(dcf_schema_reader *reader, int is_map) {
   return inner;
 }
 
-static dcf_rule *dcf_parse_single_table_variant(dcf_schema_reader *reader) {
+static void dcf_copy_alias_into_rule(dcf_rule *r, const dcf_alias *alias) {
+  r->type = alias->rule->type;
+  r->fmt = alias->rule->fmt;
+  r->min = alias->rule->min;
+  r->max = alias->rule->max;
+  r->one_of = alias->rule->one_of;
+  r->fields = alias->rule->fields;
+  r->item = alias->rule->item;
+  r->value = alias->rule->value;
+  r->key_rule = alias->rule->key_rule;
+  r->rest = alias->rule->rest;
+  r->variants = alias->rule->variants;
+  r->tag_key = alias->rule->tag_key;
+  r->tag_key_length = alias->rule->tag_key_length;
+}
+
+static size_t dcf_skip_space_pos(const char *src, size_t len, size_t pos) {
+  while (pos < len && (src[pos] == ' ' || src[pos] == '\t')) pos++;
+  return pos;
+}
+
+static size_t dcf_skip_blank_pos(const char *src, size_t len, size_t pos) {
+  while (pos < len) {
+    if (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\n' || src[pos] == '\r') {
+      pos++;
+    } else if (src[pos] == '/' && pos + 1 < len && src[pos + 1] == '/') {
+      pos += 2;
+      while (pos < len && src[pos] != '\n' && src[pos] != '\r') pos++;
+    } else {
+      break;
+    }
+  }
+  return pos;
+}
+
+static int dcf_peek_pipe_after_modifiers(const char *src, size_t len, size_t pos, int *saw_mod) {
+  *saw_mod = 0;
+  size_t p = pos;
+  for (;;) {
+    p = dcf_skip_space_pos(src, len, p);
+    if (p >= len) return 0;
+    if (src[p] == '|') return 1;
+    if (!dcf_key_start((unsigned char)src[p])) return 0;
+    size_t wstart = p;
+    while (p < len && dcf_key_byte((unsigned char)src[p])) p++;
+    size_t wn = p - wstart;
+    if (!((wn == 3 && (memcmp(src + wstart, "min", 3) == 0 || memcmp(src + wstart, "max", 3) == 0)) ||
+          (wn == 6 && memcmp(src + wstart, "format", 6) == 0)))
+      return 0;
+    p = dcf_skip_space_pos(src, len, p);
+    if (p >= len) return 0;
+    size_t arg_start = p;
+    while (p < len && src[p] != ' ' && src[p] != '\t' && src[p] != '\n' && src[p] != '\r' &&
+           src[p] != '|' && src[p] != ',' && src[p] != '}' && src[p] != ']' && src[p] != ')')
+      p++;
+    if (p == arg_start) return 0;
+    *saw_mod = 1;
+  }
+}
+
+static int dcf_union_tail_has_type_arm(const char *src, size_t len, size_t pos, const dcf_alias *aliases) {
+  size_t p = pos;
+  while (p < len && src[p] == '|') {
+    p++;
+    p = dcf_skip_blank_pos(src, len, p);
+    if (p >= len) return 0;
+    unsigned char ch = (unsigned char)src[p];
+    if (ch == '{' || ch == '[') return 1;
+    if (!dcf_key_start(ch)) return 0;
+    size_t wstart = p;
+    while (p < len && dcf_key_byte((unsigned char)src[p])) p++;
+    size_t wn = p - wstart;
+    const char *w = src + wstart;
+    size_t p_after = dcf_skip_space_pos(src, len, p);
+    if (wn == 3 && memcmp(w, "map", 3) == 0 && p_after < len && (src[p_after] == '{' || src[p_after] == '('))
+      return 1;
+    if (wn == 3 && memcmp(w, "use", 3) == 0 && p_after < len &&
+        (src[p_after] == '"' || (src[p_after] != '|' && src[p_after] != ',' && src[p_after] != '\n' &&
+                                 src[p_after] != '\r' && src[p_after] != '}' && src[p_after] != ']')))
+      return 1;
+    if (dcf_find_alias(aliases, w, wn)) return 1;
+    dcf_type tmp;
+    if (!dcf_builtin_type(w, wn, &tmp)) return 0;
+    p = p_after;
+    if (p < len && dcf_key_start((unsigned char)src[p])) {
+      size_t mstart = p;
+      while (p < len && dcf_key_byte((unsigned char)src[p])) p++;
+      size_t mn = p - mstart;
+      if ((mn == 3 && (memcmp(src + mstart, "min", 3) == 0 || memcmp(src + mstart, "max", 3) == 0)) ||
+          (mn == 6 && memcmp(src + mstart, "format", 6) == 0))
+        return 1;
+      return 0;
+    }
+    if (p >= len || src[p] != '|') break;
+  }
+  return 0;
+}
+
+static void dcf_parse_inline_modifiers(dcf_schema_reader *reader, dcf_rule *r) {
+  dcf_parser *p = reader->p;
+  for (;;) {
+    dcf_schema_space(p);
+    if (!dcf_key_start(dcf_peek(p))) break;
+    size_t save = p->at;
+    unsigned wline = p->line, wcol = dcf_column_at(p, p->at);
+    while (dcf_key_byte(dcf_peek(p))) p->at++;
+    const char *mname = p->source + save;
+    size_t mn = p->at - save;
+    if (mn == 3 && (memcmp(mname, "min", 3) == 0 || memcmp(mname, "max", 3) == 0)) {
+      dcf_parse_limit(reader, r, mname[1] == 'i', wline, wcol);
+    } else if (mn == 6 && memcmp(mname, "format", 6) == 0) {
+      dcf_parse_format(reader, r, wline, wcol);
+    } else {
+      p->at = save;
+      break;
+    }
+  }
+}
+
+static dcf_rule *dcf_parse_single_union_variant(dcf_schema_reader *reader) {
   dcf_parser *p = reader->p;
   dcf_checker *c = reader->c;
   dcf_rule *v = (dcf_rule *)dcf_need(p, sizeof(dcf_rule));
   v->line = p->line;
   v->column = dcf_column_at(p, p->at);
-  if (dcf_peek(p) == '{') {
+  unsigned char ch = dcf_peek(p);
+  if (ch == '{') {
     p->at++;
     dcf_enter(p);
     v->type = DCF_T_TABLE;
-    v->fields = dcf_type_members(reader, '}');
+    v->fields = dcf_type_members(reader, '}', &v->rest);
     p->depth--;
+    return v;
+  }
+  if (ch == '[') {
+    v->type = DCF_T_LIST;
+    v->item = dcf_parse_container(reader, 0);
+    dcf_parse_inline_modifiers(reader, v);
+    dcf_validate(c, v);
+    return v;
+  }
+  if (p->at + 4 <= p->length && (memcmp(p->source + p->at, "map{", 4) == 0 || memcmp(p->source + p->at, "map(", 4) == 0)) {
+    p->at += 3;
+    v->type = DCF_T_MAP;
+    if (dcf_peek(p) == '(') {
+      v->key_rule = dcf_parse_map_key(reader);
+      dcf_schema_space(p);
+    }
+    v->value = dcf_parse_container(reader, 1);
+    dcf_parse_inline_modifiers(reader, v);
+    dcf_validate(c, v);
     return v;
   }
   if (dcf_word_start(p)) {
@@ -2546,34 +2752,102 @@ static dcf_rule *dcf_parse_single_table_variant(dcf_schema_reader *reader) {
         dcf_load_imported_schema(reader, v->line, v->column, ipath, &sub_root, &sub_aliases);
         v->type = DCF_T_TABLE;
         v->fields = sub_root.fields;
+        v->rest = sub_root.rest;
         return v;
       }
     }
+    if (n == 3 && memcmp(name, "map", 3) == 0) {
+      dcf_schema_space(p);
+      v->type = DCF_T_MAP;
+      if (dcf_peek(p) == '(') {
+        v->key_rule = dcf_parse_map_key(reader);
+        dcf_schema_space(p);
+      }
+      v->value = dcf_parse_container(reader, 1);
+      dcf_parse_inline_modifiers(reader, v);
+      dcf_validate(c, v);
+      return v;
+    }
+    if (dcf_builtin_type(name, n, &v->type)) {
+      dcf_parse_inline_modifiers(reader, v);
+      dcf_validate(c, v);
+      return v;
+    }
     const dcf_alias *alias = dcf_find_alias(reader->aliases_head, name, n);
-    if (alias && alias->rule->type == DCF_T_TABLE) {
-      v->type = DCF_T_TABLE;
-      v->fields = alias->rule->fields;
+    if (alias) {
+      dcf_copy_alias_into_rule(v, alias);
       return v;
     }
   }
-  dcf_complain(c, v->line, v->column, "each variant of a table union must be a table schema");
+  dcf_complain(c, v->line, v->column, "each variant of a type union must be a valid type or table schema");
   return v;
 }
 
+static void dcf_append_union_variant(dcf_parser *p, dcf_rule **head, dcf_rule **tail, dcf_rule *v) {
+  if (v->type == DCF_T_UNION && v->variants) {
+    for (dcf_rule *sub = v->variants; sub; sub = sub->next) {
+      dcf_rule *copy = (dcf_rule *)dcf_need(p, sizeof(dcf_rule));
+      *copy = *sub;
+      copy->next = NULL;
+      if (*tail) (*tail)->next = copy; else *head = copy;
+      *tail = copy;
+    }
+    return;
+  }
+  v->next = NULL;
+  if (*tail) (*tail)->next = v; else *head = v;
+  *tail = v;
+}
+
 static void dcf_finalize_union(dcf_checker *c, dcf_rule *u) {
-  const dcf_rule *first = u->variants;
-  for (const dcf_rule *cand = first->fields; cand; cand = cand->next) {
+  size_t table_count = 0;
+  int has_map = 0;
+  unsigned char seen[16];
+  memset(seen, 0, sizeof(seen));
+  for (const dcf_rule *v = u->variants; v; v = v->next) {
+    if (v->type == DCF_T_TABLE) {
+      table_count++;
+    } else if (v->type == DCF_T_MAP) {
+      if (has_map) {
+        dcf_complain(c, v->line, v->column, "union has duplicate map variant");
+        return;
+      }
+      has_map = 1;
+    } else {
+      unsigned char b = dcf_variant_kind_bucket(v->type);
+      if (seen[b]) {
+        dcf_complain(c, v->line, v->column, "union has duplicate variant for type \"%s\"", dcf_type_names[v->type]);
+        return;
+      }
+      seen[b] = 1;
+    }
+  }
+  if (has_map && table_count > 0) {
+    dcf_complain(c, u->line, u->column, "a union cannot combine map and table variants");
+    return;
+  }
+  if (table_count <= 1) {
+    u->tag_key = NULL;
+    u->tag_key_length = 0;
+    return;
+  }
+  const dcf_rule *first_tbl = NULL;
+  for (const dcf_rule *v = u->variants; v; v = v->next) {
+    if (v->type == DCF_T_TABLE) { first_tbl = v; break; }
+  }
+  for (const dcf_rule *cand = first_tbl->fields; cand; cand = cand->next) {
     if (!cand->required || !cand->one_of || !cand->one_of->first) continue;
     dcf_kind tag_kind = cand->one_of->first->kind;
     int ok = 1;
-    for (const dcf_rule *v = first->next; v && ok; v = v->next) {
+    for (const dcf_rule *v = first_tbl->next; v && ok; v = v->next) {
+      if (v->type != DCF_T_TABLE) continue;
       const dcf_rule *vf = dcf_find_rule(v, cand->name, cand->name_length);
       if (!vf || !vf->required || !vf->one_of || !vf->one_of->first || vf->one_of->first->kind != tag_kind) {
         ok = 0;
         break;
       }
-      /* Check pairwise disjointness against all earlier variants. */
-      for (const dcf_rule *prev = first; prev != v && ok; prev = prev->next) {
+      for (const dcf_rule *prev = first_tbl; prev != v && ok; prev = prev->next) {
+        if (prev->type != DCF_T_TABLE) continue;
         const dcf_rule *pf = dcf_find_rule(prev, cand->name, cand->name_length);
         for (const dcf_value *a = pf->one_of->first; a && ok; a = a->next)
           for (const dcf_value *b = vf->one_of->first; b && ok; b = b->next)
@@ -2590,30 +2864,28 @@ static void dcf_finalize_union(dcf_checker *c, dcf_rule *u) {
                "a table union needs a shared required choice field with distinct values across variants");
 }
 
-static dcf_rule *dcf_finish_table_union(dcf_schema_reader *reader, dcf_rule *first_variant) {
+static dcf_rule *dcf_finish_type_union(dcf_schema_reader *reader, dcf_rule *first_variant) {
   dcf_parser *p = reader->p;
   dcf_rule *u = (dcf_rule *)dcf_need(p, sizeof(dcf_rule));
   u->type = DCF_T_UNION;
   u->line = first_variant->line;
   u->column = first_variant->column;
-  first_variant->next = NULL;
-  u->variants = first_variant;
-  dcf_rule *tail = first_variant;
+  dcf_rule *head = NULL, *tail = NULL;
+  dcf_append_union_variant(p, &head, &tail, first_variant);
   while (dcf_peek(p) == '|') {
     p->at++;
     dcf_schema_blank(p);
-    dcf_rule *v = dcf_parse_single_table_variant(reader);
-    v->next = NULL;
-    tail->next = v;
-    tail = v;
+    dcf_rule *v = dcf_parse_single_union_variant(reader);
+    dcf_append_union_variant(p, &head, &tail, v);
     dcf_schema_space(p);
   }
+  u->variants = head;
   dcf_finalize_union(reader->c, u);
   return u;
 }
 
-/* TYPE: a scalar or alias name, { members }, { ... } | { ... }, [TYPE limits],
-   map [(KEY)] { TYPE limits }, or a choice v1 | v2. */
+/* TYPE: a scalar or alias name, use PATH, { members }, [TYPE limits],
+   map [(KEY)] { TYPE limits }, a general type union T1 | T2, or a choice v1 | v2. */
 static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
   dcf_parser *p = reader->p;
   dcf_checker *c = reader->c;
@@ -2625,15 +2897,24 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
     p->at++;
     dcf_enter(p);
     r->type = DCF_T_TABLE;
-    r->fields = dcf_type_members(reader, '}');
+    r->fields = dcf_type_members(reader, '}', &r->rest);
     p->depth--;
     dcf_schema_space(p);
-    if (dcf_peek(p) == '|') return dcf_finish_table_union(reader, r);
+    if (dcf_peek(p) == '|') return dcf_finish_type_union(reader, r);
     return r;
   }
   if (ch == '[') {
     r->type = DCF_T_LIST;
     r->item = dcf_parse_container(reader, 0);
+    int saw_mod = 0;
+    if (dcf_peek_pipe_after_modifiers(p->source, p->length, p->at, &saw_mod)) {
+      if (saw_mod) {
+        dcf_parse_inline_modifiers(reader, r);
+        dcf_validate(c, r);
+      }
+      dcf_schema_space(p);
+      return dcf_finish_type_union(reader, r);
+    }
     return r;
   }
   if (p->at + 4 <= p->length && (memcmp(p->source + p->at, "map{", 4) == 0 || memcmp(p->source + p->at, "map(", 4) == 0)) {
@@ -2644,6 +2925,15 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
       dcf_schema_space(p);
     }
     r->value = dcf_parse_container(reader, 1);
+    int saw_mod = 0;
+    if (dcf_peek_pipe_after_modifiers(p->source, p->length, p->at, &saw_mod)) {
+      if (saw_mod) {
+        dcf_parse_inline_modifiers(reader, r);
+        dcf_validate(c, r);
+      }
+      dcf_schema_space(p);
+      return dcf_finish_type_union(reader, r);
+    }
     return r;
   }
   if (p->at + 4 <= p->length && memcmp(p->source + p->at, "map[", 4) == 0) {
@@ -2664,8 +2954,9 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
         dcf_load_imported_schema(reader, r->line, r->column, ipath, &sub_root, &sub_aliases);
         r->type = DCF_T_TABLE;
         r->fields = sub_root.fields;
+        r->rest = sub_root.rest;
         dcf_schema_space(p);
-        if (dcf_peek(p) == '|') return dcf_finish_table_union(reader, r);
+        if (dcf_peek(p) == '|') return dcf_finish_type_union(reader, r);
         return r;
       }
       if (n == 3 && memcmp(name, "map", 3) == 0) {
@@ -2675,32 +2966,42 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
           dcf_schema_space(p);
         }
         r->value = dcf_parse_container(reader, 1);
+        int saw_mod = 0;
+        if (dcf_peek_pipe_after_modifiers(p->source, p->length, p->at, &saw_mod)) {
+          if (saw_mod) {
+            dcf_parse_inline_modifiers(reader, r);
+            dcf_validate(c, r);
+          }
+          dcf_schema_space(p);
+          return dcf_finish_type_union(reader, r);
+        }
         return r;
       }
-      if (dcf_builtin_type(name, n, &r->type)) return r;
+      if (dcf_builtin_type(name, n, &r->type)) {
+        int saw_mod = 0;
+        if (dcf_peek_pipe_after_modifiers(p->source, p->length, p->at, &saw_mod) && saw_mod) {
+          dcf_parse_inline_modifiers(reader, r);
+          dcf_validate(c, r);
+          dcf_schema_space(p);
+          return dcf_finish_type_union(reader, r);
+        }
+        return r;
+      }
       const dcf_alias *alias = dcf_find_alias(reader->aliases_head, name, n);
       if (alias) {
-        r->type = alias->rule->type;
-        r->fmt = alias->rule->fmt;
-        r->min = alias->rule->min;
-        r->max = alias->rule->max;
-        r->one_of = alias->rule->one_of;
-        r->fields = alias->rule->fields;
-        r->item = alias->rule->item;
-        r->value = alias->rule->value;
-        r->key_rule = alias->rule->key_rule;
-        r->variants = alias->rule->variants;
-        r->tag_key = alias->rule->tag_key;
-        r->tag_key_length = alias->rule->tag_key_length;
+        dcf_copy_alias_into_rule(r, alias);
         return r;
       }
       dcf_complain(c, r->line, r->column, "unknown type \"%.*s\"", (int)(n > 64 ? 64 : n), name);
     }
-    const dcf_alias *table_alias = dcf_find_alias(reader->aliases_head, name, n);
-    if (table_alias && table_alias->rule->type == DCF_T_TABLE) {
-      r->type = DCF_T_TABLE;
-      r->fields = table_alias->rule->fields;
-      return dcf_finish_table_union(reader, r);
+    const dcf_alias *type_alias = dcf_find_alias(reader->aliases_head, name, n);
+    if (type_alias) {
+      dcf_copy_alias_into_rule(r, type_alias);
+      return dcf_finish_type_union(reader, r);
+    }
+    if (dcf_builtin_type(name, n, &r->type) &&
+        dcf_union_tail_has_type_arm(p->source, p->length, p->at, reader->aliases_head)) {
+      return dcf_finish_type_union(reader, r);
     }
     p->at = start;
   } else if (ch != '"' && ch != '`' && ch != '-' && !dcf_digit(ch) && ch != '.') {
@@ -2905,7 +3206,7 @@ static dcf_rule *dcf_type_member(dcf_schema_reader *reader, dcf_rule *siblings, 
   return r;
 }
 
-static void dcf_parse_use_splice(dcf_schema_reader *reader, unsigned char closing, dcf_rule **first, dcf_rule **last, const dcf_doc *doc, int is_extend) {
+static void dcf_parse_use_splice(dcf_schema_reader *reader, unsigned char closing, dcf_rule **first, dcf_rule **last, dcf_rule **rest_out, const dcf_doc *doc, int is_extend) {
   dcf_parser *p = reader->p;
   if (doc->present) dcf_misplaced_doc(p, doc);
   unsigned use_line = p->line, use_col = dcf_column_at(p, p->at);
@@ -2963,10 +3264,18 @@ static void dcf_parse_use_splice(dcf_schema_reader *reader, unsigned char closin
       *last = copy;
     }
   }
+  if (sub_root.rest) {
+    dcf_rule *rcopy = (dcf_rule *)dcf_need(p, sizeof(dcf_rule));
+    *rcopy = *sub_root.rest;
+    rcopy->overridable = is_extend;
+    rcopy->next = NULL;
+    if (!*rest_out || (*rest_out)->overridable) *rest_out = rcopy;
+  }
 }
 
-static dcf_rule *dcf_type_members(dcf_schema_reader *reader, unsigned char closing) {
+static dcf_rule *dcf_type_members(dcf_schema_reader *reader, unsigned char closing, dcf_rule **rest_out) {
   dcf_parser *p = reader->p;
+  dcf_checker *c = reader->c;
   dcf_rule *first = NULL, *last = NULL;
   dcf_doc doc;
   dcf_docs(p, &doc);
@@ -2983,9 +3292,43 @@ static dcf_rule *dcf_type_members(dcf_schema_reader *reader, unsigned char closi
     }
     if (dcf_peek(p) == ',') dcf_fail(p, "expected a key");
     if (dcf_is_use_start(p)) {
-      dcf_parse_use_splice(reader, closing, &first, &last, &doc, 0);
+      dcf_parse_use_splice(reader, closing, &first, &last, rest_out, &doc, 0);
     } else if (dcf_is_extend_start(p)) {
-      dcf_parse_use_splice(reader, closing, &first, &last, &doc, 1);
+      dcf_parse_use_splice(reader, closing, &first, &last, rest_out, &doc, 1);
+    } else if (p->at + 3 <= p->length && memcmp(p->source + p->at, "...", 3) == 0) {
+      unsigned rest_line = p->line, rest_col = dcf_column_at(p, p->at);
+      if (*rest_out && !(*rest_out)->overridable) {
+        dcf_fail_at(p, rest_line, rest_col, "open table rule \"...\" appears twice");
+      }
+      p->at += 3;
+      dcf_schema_space(p);
+      if (dcf_peek(p) != ':') dcf_fail(p, "expected \":\" after \"...\"");
+      p->at++;
+      dcf_schema_space(p);
+      dcf_rule *rr = dcf_parse_type(reader);
+      rr->name = "...";
+      rr->name_length = 3;
+      rr->line = rest_line;
+      rr->column = rest_col;
+      for (;;) {
+        dcf_schema_space(p);
+        if (!dcf_key_start(dcf_peek(p))) break;
+        unsigned wline = p->line, wcol = dcf_column_at(p, p->at);
+        size_t wstart = p->at;
+        while (dcf_key_byte(dcf_peek(p))) p->at++;
+        const char *mname = p->source + wstart;
+        size_t mn = p->at - wstart;
+        if (mn == 3 && (memcmp(mname, "min", 3) == 0 || memcmp(mname, "max", 3) == 0)) {
+          dcf_parse_limit(reader, rr, mname[1] == 'i', wline, wcol);
+        } else if (mn == 6 && memcmp(mname, "format", 6) == 0) {
+          dcf_parse_format(reader, rr, wline, wcol);
+        } else {
+          dcf_fail_at(p, wline, wcol, "unknown modifier \"%.*s\": expected min, max, or format",
+                      (int)(mn > 64 ? 64 : mn), mname);
+        }
+      }
+      dcf_validate(c, rr);
+      *rest_out = rr;
     } else if (closing == 0 && dcf_is_type_alias_start(p)) {
       dcf_parse_type_alias(reader);
     } else {
@@ -3068,7 +3411,7 @@ static int dcf_parse_schema_into(dcf_document *document, const char *text, size_
     return 0;
   }
   dcf_begin(p);
-  out_root->fields = dcf_type_members(&reader, 0);
+  out_root->fields = dcf_type_members(&reader, 0, &out_root->rest);
   *out_aliases = reader.aliases_head;
   free(p);
   free(c);
@@ -3150,7 +3493,7 @@ dcf_status dcf_schema_parse_with_loader(const char *text, size_t length, const c
     return status;
   }
   dcf_begin(p);
-  schema->root.fields = dcf_type_members(&reader, 0);
+  schema->root.fields = dcf_type_members(&reader, 0, &schema->root.rest);
   schema->aliases = reader.aliases_head;
   free(p);
   free(c);
@@ -3250,8 +3593,20 @@ static int dcf_fill_value(dcf_document *document, dcf_value *v, const dcf_rule *
       }
       if (!dcf_fill_value(document, member, f)) return 0;
     }
-  } else if (r->type == DCF_T_UNION && v->kind == DCF_TABLE) {
-    const dcf_rule *matched = dcf_match_union_variant(v, r);
+    if (r->rest) {
+      for (dcf_value *m = v->first; m; m = m->next) {
+        if (!dcf_find_rule(r, m->key, m->key_length)) {
+          if (!dcf_fill_value(document, m, r->rest)) return 0;
+        }
+      }
+    }
+  } else if (r->type == DCF_T_UNION) {
+    const dcf_rule *matched = NULL;
+    if (v->kind == DCF_TABLE && r->tag_key_length > 0) {
+      matched = dcf_match_union_variant(v, r);
+    } else {
+      matched = dcf_find_union_variant_for_kind(r, v->kind);
+    }
     if (matched && !dcf_fill_value(document, v, matched)) return 0;
   } else if (r->type == DCF_T_LIST && v->kind == DCF_LIST && r->item) {
     for (dcf_value *item = v->first; item; item = item->next)
@@ -3343,6 +3698,7 @@ static dcf_rule *dcf_copy_rule(dcf_document *doc, const dcf_rule *src) {
   if (src->item && !(dst->item = dcf_copy_rule(doc, src->item))) return NULL;
   if (src->value && !(dst->value = dcf_copy_rule(doc, src->value))) return NULL;
   if (src->key_rule && !(dst->key_rule = dcf_copy_rule(doc, src->key_rule))) return NULL;
+  if (src->rest && !(dst->rest = dcf_copy_rule(doc, src->rest))) return NULL;
   dcf_rule *ftail = NULL;
   for (const dcf_rule *f = src->fields; f; f = f->next) {
     dcf_rule *fc = dcf_copy_rule(doc, f);
@@ -3433,6 +3789,11 @@ dcf_status dcf_schema_merge(const dcf_schema *base, const dcf_schema *extra,
     }
   }
   merged->root.fields = fhead;
+  const dcf_rule *src_rest = extra->root.rest ? extra->root.rest : base->root.rest;
+  if (src_rest) {
+    merged->root.rest = dcf_copy_rule(doc, src_rest);
+    if (!merged->root.rest) { dcf_schema_free(merged); return DCF_OUT_OF_MEMORY; }
+  }
   *out = merged;
   return DCF_OK;
 }

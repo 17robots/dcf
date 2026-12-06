@@ -19,7 +19,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: []const u8 = "0.7.2"
+const Version: []const u8 = "0.8.0"
 const MaxFile: usize = 64 * mem.MiB
 
 struct SchemaPrefixEntry {
@@ -802,7 +802,7 @@ fn resolve_append_type(arena: *mem.Arena, out: *builder.Builder, rule: *const dc
   }
   case rule.accepts {
     dcf.Type.Table => {
-      if rule.fields == nil {
+      if rule.fields == nil && rule.rest == nil {
         builder.append(arena, out, "{}")
         return
       }
@@ -811,6 +811,14 @@ fn resolve_append_type(arena: *mem.Arena, out: *builder.Builder, rule: *const dc
       for f != nil {
         resolve_append_field(arena, out, f, indent + 2)
         f = f.next
+      }
+      if rule.rest != nil {
+        resolve_append_doc(arena, out, rule.rest.doc, indent + 2)
+        resolve_append_indent(arena, out, indent + 2)
+        builder.append(arena, out, "...: ")
+        resolve_append_type(arena, out, rule.rest, indent + 2)
+        resolve_append_modifiers(arena, out, rule.rest)
+        builder.append(arena, out, "\n")
       }
       resolve_append_indent(arena, out, indent)
       builder.append(arena, out, "}")
@@ -843,6 +851,7 @@ fn resolve_append_type(arena: *mem.Arena, out: *builder.Builder, rule: *const dc
       for v != nil {
         if v != rule.variants { builder.append(arena, out, " | ") }
         resolve_append_type(arena, out, v, indent)
+        if v.alias_name.len == 0 { resolve_append_modifiers(arena, out, v) }
         v = v.next
       }
     }
@@ -893,13 +902,20 @@ fn format_resolved_schema(arena: *mem.Arena, rules: *const dcf.Schema) []const u
     builder.append(arena, &out, "\n")
     a = a.next
   }
-  if has_aliases && rules.root.fields != nil {
+  if has_aliases && (rules.root.fields != nil || rules.root.rest != nil) {
     builder.append(arena, &out, "\n")
   }
   f := rules.root.fields
   for f != nil {
     resolve_append_field(arena, &out, f, 0)
     f = f.next
+  }
+  if rules.root.rest != nil {
+    resolve_append_doc(arena, &out, rules.root.rest.doc, 0)
+    builder.append(arena, &out, "...: ")
+    resolve_append_type(arena, &out, rules.root.rest, 0)
+    resolve_append_modifiers(arena, &out, rules.root.rest)
+    builder.append(arena, &out, "\n")
   }
   return builder.bytes(&out)
 }

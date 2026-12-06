@@ -1,5 +1,28 @@
 # Changes
 
+## 0.8.0
+
+- **General type unions (`T1 | T2 | ...`):**
+  - Schemas can now union scalars, lists, maps, tables, `use` schemas, and
+    `type` aliases (e.g. `ingress?: string min 1 | Ingress`,
+    `cmd: string min 1 | [string] min 1`, `steps?: [string | CopyStep | RunStep]`)
+    across both the Dyn and C99 SDKs, `dcf resolve`, `dcf fmt --schema`,
+    `dcf json-schema`, `dcf init`, and `dcf lsp`.
+  - Unions with 0 or 1 table variants discriminate cleanly by DCF value kind
+    with no tag field required; unions with 2+ table variants continue to
+    require a shared required choice discriminator across table variants.
+  - Pure bare-word choices (`GET | POST`, `string | bool | map`) remain 100%
+    backwards-compatible literal string choices.
+- **Open-table rest rules (`...: TYPE`):**
+  - Any `{ ... }` table or root `.schema.dcf` can now declare `...: TYPE`
+    (with optional `min`/`max`/`format` modifiers, e.g. `...: any` or
+    `...: string min 1`) so known fields stay strictly typed while undeclared
+    keys are validated against `TYPE` (and filled by `resolve`).
+  - Inherited across `use` / `extend` (and overridable via `extend`), formatted
+    in `dcf fmt --schema`, emitted as JSON Schema `additionalProperties` in
+    `dcf json-schema`, and supported in `dcf lsp` (including `.schema.dcf`
+    completion).
+
 ## 0.6.0
 
 - **Native intra-document references (`$path` & `$"...${path}..."`):**

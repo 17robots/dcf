@@ -481,23 +481,65 @@ path: `C:\temp` | "two words" | plain
 - Every value must pass the member's other rules (`min`, `max`, integer range),
   and data must equal one of them.
 
-### Tagged table unions
+### Type unions
 
-A union of two or more table schemas (or `type` aliases for tables) separated
-by `|` accepts a table matching exactly one variant:
+A union of two or more types separated by `|` accepts a value matching one of
+the variants:
 
 ```dcf
-type Local = { kind: "local", path: string min 1 }
-type S3 = { kind: "s3", bucket: string min 1, region: string = us-east-1 }
-storage: Local | S3
+type Ingress = { host: string min 1, path: string = "/" }
+type CopyStep = { kind: "copy", src: string min 1, dst: string min 1 }
+type RunStep = { kind: "run", cmd: string min 1 }
+
+ingress?: string min 1 | Ingress
+cmd: string min 1 | [string] min 1
+steps?: [string min 1 | CopyStep | RunStep]
 ```
 
-- Every variant must be a table schema.
-- All variants must share a required choice field (such as `kind: "local"` vs
-  `kind: "s3"`) whose allowed values have the same scalar kind and are pairwise
-  disjoint across variants. That field is the discriminator.
-- A union table is checked against the single variant matching its
-  discriminator value, and `resolve` fills defaults from that variant.
+- A `|` expression is a type union whenever at least one arm is a structured
+  type (`{ ... }`, `[...]`, `map { ... }`, `use PATH`), a `type` alias, or a
+  built-in type with inline `min`/`max`/`format` modifiers. When every arm is a
+  bare word without modifiers (such as `GET | POST` or `string | bool | map`),
+  it remains a literal string choice.
+- Nested union `type` aliases flatten automatically (`type TableStep = CopyStep | RunStep`, `type Step = string | TableStep`).
+- Non-table variants are discriminated by DCF value kind; duplicate kinds (or
+  combining `map { ... }` and `{ ... }` in the same union) are schema errors.
+- If a union has **0 or 1 table variants**, DCF value kind discriminates every
+  variant unambiguously with no tag field required.
+- If a union has **2 or more table variants**, all table variants must share a
+  required choice field (such as `kind: "copy"` vs `kind: "run"`) whose allowed
+  values have the same scalar kind and are pairwise disjoint across variants.
+  That field is the discriminator for table values.
+- A value is checked against the single matching variant, and `resolve` fills
+  defaults from that variant.
+
+### Open tables (`...: TYPE`)
+
+By default, a `{ ... }` table (and a schema's top level) is closed: any key not
+explicitly listed is an error. Adding a rest rule `...: TYPE` (with optional
+`min`/`max`/`format` modifiers) keeps known fields strictly typed while
+validating any additional undeclared keys against `TYPE`:
+
+```dcf
+type Resource = {
+  kind: string min 1
+  name: string min 1
+  ...: any
+}
+
+labels: {
+  env: string = "dev"
+  ...: string min 1
+}
+```
+
+- Known fields are still validated strictly (including required checks and
+  defaults).
+- Any undeclared key in the table is validated against the `...:` rule, and
+  `resolve` fills defaults inside values matched by `...:`.
+- `...:` may appear at most once per table (unless overriding an inherited rule
+  from `extend`), is inherited across `use`/`extend` and schema merges, and
+  maps to JSON Schema `additionalProperties`.
 
 ### Limits and string formats
 

@@ -246,6 +246,38 @@ int main(void) {
   dcf_free(wdoc1);
   dcf_free(wdoc2);
 
-  puts("PASS dcf_resolve, dcf_merge, dcf_check_all, union resolve, schema use imports, schema merge, any, data use, and dcf_write");
+  /* General type unions + open tables (`...: TYPE`) under ASan/UBSan. */
+  const char *t2_schema_src =
+    "type Ingress = { host: string min 1, path: string = \"/\" }\n"
+    "type Flag = { enabled: bool = true }\n"
+    "ingress: string min 1 | Ingress = \"localhost/\"\n"
+    "cmd: string min 1 | [string] min 1\n"
+    "spec: { kind: string, ...: any }\n"
+    "flags?: { ...: Flag }\n";
+  dcf_schema *t2_schema = NULL;
+  assert(dcf_schema_parse(t2_schema_src, strlen(t2_schema_src), &t2_schema, &problem) == DCF_OK);
+
+  const char *t2_data1 =
+    "ingress { host = \"api.local\" }\n"
+    "cmd = [\"sh\", \"-c\", \"ok\"]\n"
+    "spec { kind = postgres, replicas = 3 }\n"
+    "flags { dark {} }\n";
+  dcf_document *t2_doc1 = NULL;
+  assert(dcf_parse(t2_data1, strlen(t2_data1), &t2_doc1, &problem) == DCF_OK);
+  assert(dcf_resolve(t2_doc1, t2_schema, &problem) == DCF_OK);
+  assert(strcmp(dcf_string(dcf_get(dcf_get(dcf_root(t2_doc1), "ingress"), "path"), NULL), "/") == 0);
+  assert(dcf_uint64(dcf_get(dcf_get(dcf_root(t2_doc1), "spec"), "replicas")) == 3);
+  assert(dcf_bool(dcf_get(dcf_get(dcf_get(dcf_root(t2_doc1), "flags"), "dark"), "enabled")) == 1);
+  dcf_free(t2_doc1);
+
+  const char *t2_data2 = "cmd = \"echo hi\"\nspec { kind = redis }\n";
+  dcf_document *t2_doc2 = NULL;
+  assert(dcf_parse(t2_data2, strlen(t2_data2), &t2_doc2, &problem) == DCF_OK);
+  assert(dcf_resolve(t2_doc2, t2_schema, &problem) == DCF_OK);
+  assert(strcmp(dcf_string(dcf_get(dcf_root(t2_doc2), "ingress"), NULL), "localhost/") == 0);
+  dcf_free(t2_doc2);
+  dcf_schema_free(t2_schema);
+
+  puts("PASS dcf_resolve, dcf_merge, dcf_check_all, union resolve, schema use imports, schema merge, any, data use, general unions, open tables, and dcf_write");
   return 0;
 }

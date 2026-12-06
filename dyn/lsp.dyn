@@ -1467,38 +1467,349 @@ fn lsp_complete_schema_dir(arena: *mem.Arena, items: *json.Value, base_dir: []co
   }
 }
 
-fn lsp_complete_schema_directive(arena: *mem.Arena, items: *json.Value, before: []const u8) bool {
+fn lsp_complete_rel_dir(arena: *mem.Arena, items: *json.Value, base_dir: []const u8, rel_prefix: []const u8, schema_only: bool) {
+  dir := base_dir
+  if dir.len == 0 { dir = "." }
+  entries := fs.list(arena, dir) catch { return }
+  for e in entries {
+    if e.name.len == 0 || e.name[0] == '.' { continue }
+    full := strings.format(arena, "{}/{}", dir, e.name)
+    meta := fs.link_metadata(full) catch { continue }
+    if fs.is_directory(meta) {
+      label := strings.format(arena, "{}{}/", rel_prefix, e.name)
+      lsp_add_completion(arena, items, label, "19", full, "Directory")
+      continue
+    }
+    if fs.is_file(meta) {
+      is_schema := bytes.ends_with(e.name, ".schema.dcf")
+      is_dcf := bytes.ends_with(e.name, ".dcf")
+      if (schema_only && is_schema) || (!schema_only && is_dcf && !is_schema) {
+        label := strings.format(arena, "{}{}", rel_prefix, e.name)
+        lsp_add_completion(arena, items, label, "17", full, "")
+      }
+    }
+  }
+}
+
+fn lsp_complete_path_arg(arena: *mem.Arena, items: *json.Value, doc_uri: []const u8, raw_arg: []const u8, schema_only: bool) {
+  arg := raw_arg
+  if arg.len > 0 && arg[0] == '"' { arg = arg[1..] }
+  // Case 1: `$<prefix>/...` -> list schemas inside that registered prefix
+  if arg.len >= 2 && arg[0] == '$' {
+    slash: usize = arg.len
+    for i in 1..arg.len {
+      if arg[i] == '/' {
+        slash = i
+        break
+      }
+    }
+    if slash < arg.len {
+      pname := arg[1..slash]
+      base := lookup_schema_prefix(arena, pname)
+      if base.len > 0 {
+        lsp_complete_schema_dir(arena, items, base, "")
+      }
+      return
+    }
+  }
+  // Case 2: relative path `./...` or `../...` -> list matching files/dirs relative to current document
+  if bytes.starts_with(arg, "./") || bytes.starts_with(arg, "../") {
+    last_slash: usize = arg.len
+    for i in 0..arg.len {
+      if arg[i] == '/' { last_slash = i }
+    }
+    rel_dir := arg[..last_slash + 1]
+    file_path := normalize_path(arena, uri_to_path(arena, doc_uri))
+    base_dir := resolve_relative_path(arena, file_path, rel_dir)
+    lsp_complete_rel_dir(arena, items, base_dir, "", schema_only)
+    return
+  }
+  // Case 3: empty or `$<partial>` -> suggest registered `$prefix/` AND sibling files
+  if schema_only || (arg.len > 0 && arg[0] == '$') {
+    prefixes: [64]SchemaPrefixPair
+    count := collect_all_schema_prefixes(arena, prefixes[..])
+    for i in 0..count {
+      label := strings.format(arena, "${}/", prefixes[i].name)
+      lsp_add_completion(arena, items, label, "19", prefixes[i].dir, "Registered DCF schema prefix")
+    }
+  }
+  if arg.len == 0 || arg[0] != '$' {
+    file_path := normalize_path(arena, uri_to_path(arena, doc_uri))
+    doc_dir := cli_path_dirname(file_path)
+    lsp_complete_rel_dir(arena, items, doc_dir, "./", schema_only)
+  }
+}
+
+fn lsp_complete_schema_directive(arena: *mem.Arena, items: *json.Value, doc_uri: []const u8, before: []const u8) bool {
   trimmed := lsp_trim_ws(before)
   if !bytes.starts_with(trimmed, "//@schema") { return false }
   if trimmed.len <= 9 { return true }
   if trimmed[9] != ' ' && trimmed[9] != '\t' { return false }
   rest := lsp_trim_ws(trimmed[10..])
-  // Case 1: typing `$<prefix>/...` -> list schemas inside that prefix
-  if rest.len >= 2 && rest[0] == '$' {
-    slash: usize = rest.len
-    for i in 1..rest.len {
-      if rest[i] == '/' {
-        slash = i
+  lsp_complete_path_arg(arena, items, doc_uri, rest, true)
+  return true
+}
+
+fn lsp_complete_use_or_extend(arena: *mem.Arena, items: *json.Value, doc_uri: []const u8, before: []const u8, schema_only: bool) bool {
+  trimmed := lsp_trim_ws(before)
+  rest: []const u8 = ""
+  if bytes.starts_with(trimmed, "use ") || bytes.starts_with(trimmed, "use\t") {
+    rest = lsp_trim_ws(trimmed[4..])
+  } else if bytes.starts_with(trimmed, "extend ") || bytes.starts_with(trimmed, "extend\t") {
+    rest = lsp_trim_ws(trimmed[7..])
+  } else {
+    return false
+  }
+  // Do not trigger on `use = ...` or `extend = ...` field assignments
+  if rest.len > 0 && (rest[0] == '=' || rest[0] == ':' || rest[0] == '?') { return false }
+  lsp_complete_path_arg(arena, items, doc_uri, rest, schema_only)
+  return true
+}
+
+fn lsp_blank_line0(arena: *mem.Arena, text: []const u8, target_line0: usize) []const u8 {
+  out: builder.Builder
+  line_idx: usize = 0
+  at: usize = 0
+  for at < text.len {
+    start := at
+    for at < text.len && text[at] != '\n' { at += 1 }
+    if line_idx == target_line0 {
+      for _ in start..at { builder.append(arena, &out, " ") }
+    } else {
+      builder.append(arena, &out, text[start..at])
+    }
+    if at < text.len && text[at] == '\n' {
+      builder.append(arena, &out, "\n")
+      at += 1
+    }
+    line_idx += 1
+  }
+  return builder.bytes(&out)
+}
+
+fn lsp_parse_schema_lenient(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, line0: usize) *const dcf.Schema {
+  prob: dcf.Problem
+  rules := lsp_parse_schema_doc(arena, server, uri, text, &prob) catch nil
+  if rules != nil { return rules }
+  cleaned := lsp_blank_line0(arena, text, line0)
+  return lsp_parse_schema_doc(arena, server, uri, cleaned, &prob) catch nil
+}
+
+fn lsp_add_schema_types(arena: *mem.Arena, items: *json.Value, rules: *const dcf.Schema) {
+  lsp_add_completion(arena, items, "string", "14", "UTF-8 string", "")
+  lsp_add_completion(arena, items, "bool", "14", "boolean (true | false)", "")
+  lsp_add_completion(arena, items, "int", "14", "signed 64-bit integer (alias for i64)", "")
+  lsp_add_completion(arena, items, "i8", "14", "signed 8-bit integer", "")
+  lsp_add_completion(arena, items, "i16", "14", "signed 16-bit integer", "")
+  lsp_add_completion(arena, items, "i32", "14", "signed 32-bit integer", "")
+  lsp_add_completion(arena, items, "i64", "14", "signed 64-bit integer", "")
+  lsp_add_completion(arena, items, "u8", "14", "unsigned 8-bit integer", "")
+  lsp_add_completion(arena, items, "u16", "14", "unsigned 16-bit integer", "")
+  lsp_add_completion(arena, items, "u32", "14", "unsigned 32-bit integer", "")
+  lsp_add_completion(arena, items, "u64", "14", "unsigned 64-bit integer", "")
+  lsp_add_completion(arena, items, "isize", "14", "signed integer", "")
+  lsp_add_completion(arena, items, "usize", "14", "unsigned integer", "")
+  lsp_add_completion(arena, items, "float", "14", "64-bit floating point (alias for f64)", "")
+  lsp_add_completion(arena, items, "f32", "14", "32-bit floating point", "")
+  lsp_add_completion(arena, items, "f64", "14", "64-bit floating point", "")
+  lsp_add_completion(arena, items, "duration", "14", "duration literal (e.g. 500ms, 30s, 5m)", "")
+  lsp_add_completion(arena, items, "size", "14", "byte size literal (e.g. 256MiB, 10GB)", "")
+  lsp_add_completion(arena, items, "any", "14", "untyped / freeform value", "")
+  lsp_add_completion(arena, items, "map", "14", "map { ValueType } — dynamic key-value table", "")
+  if rules != nil {
+    alias := rules.aliases
+    for alias != nil {
+      lsp_add_completion(arena, items, alias.name, "7", dcf.type_name(alias.rule.accepts), alias.doc)
+      alias = alias.next
+    }
+  }
+}
+
+fn lsp_add_union_choices_from_expr(arena: *mem.Arena, items: *json.Value, expr: []const u8) bool {
+  // Checks if `expr` contains `|` separating enum-like choices (e.g. `oci | process` or `"a" | "b"`).
+  has_pipe := false
+  for ch in expr {
+    if ch == '|' {
+      has_pipe = true
+      break
+    }
+  }
+  if !has_pipe { return false }
+  pos: usize = 0
+  added := false
+  for pos < expr.len {
+    end := pos
+    for end < expr.len && expr[end] != '|' { end += 1 }
+    tok := lsp_trim_ws(expr[pos..end])
+    pos = end + 1
+    if tok.len == 0 { continue }
+    if tok.len >= 2 && tok[0] == '"' && tok[tok.len - 1] == '"' {
+      tok = tok[1..tok.len - 1]
+    }
+    if tok.len > 0 {
+      lsp_add_completion(arena, items, tok, "12", "union choice default", "")
+      added = true
+    }
+  }
+  return added
+}
+
+fn lsp_complete_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u8, doc_text: []const u8, line0: usize, before: []const u8) *json.Value {
+  items := json.push_array(arena)
+  trimmed := lsp_trim_ws(before)
+
+  // 1. Doc comment annotations (e.g. `/// @deprecated`)
+  if bytes.starts_with(trimmed, "//") {
+    if bytes.contains(trimmed, "@") {
+      lsp_add_completion(arena, items, "@deprecated", "14", "Mark field deprecated in LSP diagnostics", "")
+    }
+    return items
+  }
+
+  // 2. Schema `use` / `extend` path completion (`$desk/`, `$dam/`, `./...`)
+  if lsp_complete_use_or_extend(arena, items, uri, before, true) { return items }
+
+  // 3. Context-aware completion after `format `
+  if bytes.ends_with(before, "format ") || bytes.ends_with(trimmed, "format") {
+    lsp_add_completion(arena, items, "url", "12", "HTTP(S) URL", "")
+    lsp_add_completion(arena, items, "email", "12", "Email address", "")
+    lsp_add_completion(arena, items, "ip", "12", "IPv4 or IPv6 address", "")
+    lsp_add_completion(arena, items, "ipv4", "12", "IPv4 address", "")
+    lsp_add_completion(arena, items, "ipv6", "12", "IPv6 address", "")
+    lsp_add_completion(arena, items, "host", "12", "Hostname or IP", "")
+    lsp_add_completion(arena, items, "hostport", "12", "host:port pair", "")
+    lsp_add_completion(arena, items, "semver", "12", "Semantic version (e.g. 1.2.3)", "")
+    lsp_add_completion(arena, items, "date", "12", "ISO date (YYYY-MM-DD)", "")
+    lsp_add_completion(arena, items, "rfc3339", "12", "RFC 3339 timestamp", "")
+    lsp_add_completion(arena, items, "uuid", "12", "UUID string", "")
+    return items
+  }
+
+  // Find active segment after the last '{' or ',' on this line.
+  seg_start: usize = 0
+  for i in 0..before.len {
+    if before[i] == '{' || before[i] == ',' { seg_start = i + 1 }
+  }
+  seg := before[seg_start..]
+  seg_trim := lsp_trim_ws(seg)
+
+  // Check if we're in a `type Name = ...` declaration.
+  if bytes.starts_with(seg_trim, "type ") || bytes.starts_with(seg_trim, "type\t") {
+    eq_pos := seg_trim.len
+    for i in 0..seg_trim.len {
+      if seg_trim[i] == '=' {
+        eq_pos = i
         break
       }
     }
-    if slash < rest.len {
-      pname := rest[1..slash]
-      base := lookup_schema_prefix(arena, pname)
-      if base.len > 0 {
-        lsp_complete_schema_dir(arena, items, base, "")
-      }
-      return true
+    if eq_pos < seg_trim.len {
+      rules := lsp_parse_schema_lenient(arena, server, uri, doc_text, line0)
+      lsp_add_schema_types(arena, items, rules)
+      return items
+    }
+    return items
+  }
+
+  // Look for `:` separating field name from type expression.
+  colon_pos := seg.len
+  for i in 0..seg.len {
+    if seg[i] == ':' {
+      colon_pos = i
+      break
     }
   }
-  // Case 2: typing after `//@schema ` or `//@schema $...` -> suggest registered `$prefix/`
-  prefixes: [64]SchemaPrefixPair
-  count := collect_all_schema_prefixes(arena, prefixes[..])
-  for i in 0..count {
-    label := strings.format(arena, "${}/", prefixes[i].name)
-    lsp_add_completion(arena, items, label, "19", prefixes[i].dir, "Registered DCF schema prefix")
+
+  // 4. Statement/field-name position (before `:`)
+  if colon_pos >= seg.len {
+    lsp_add_completion(arena, items, "type", "14", "type Name = ... — define reusable type alias", "")
+    lsp_add_completion(arena, items, "use", "14", "use <path> — import types or fields from another schema", "")
+    lsp_add_completion(arena, items, "extend", "14", "extend <path> — inherit and override fields from a base schema", "")
+    // Also suggest inherited fields if this schema extends a base schema!
+    rules := lsp_parse_schema_lenient(arena, server, uri, doc_text, line0)
+    if rules != nil {
+      f := rules.root.fields
+      for f != nil {
+        if f.from_use {
+          lsp_add_completion(arena, items, f.name, "5", dcf.type_name(f.accepts), f.doc)
+        }
+        f = f.next
+      }
+    }
+    return items
   }
-  return true
+
+  // After `:`: analyze `rhs = seg[colon_pos + 1..]`
+  rhs := seg[colon_pos + 1..]
+  rhs_trim := lsp_trim_ws(rhs)
+
+  // 5. Default value position (`field: <type> = ...`)
+  eq_pos := rhs.len
+  for i in 0..rhs.len {
+    if rhs[i] == '=' {
+      eq_pos = i
+      break
+    }
+  }
+  if eq_pos < rhs.len {
+    type_part := lsp_trim_ws(rhs[..eq_pos])
+    if bytes.equal(type_part, "bool") {
+      lsp_add_completion(arena, items, "true", "12", "bool default", "")
+      lsp_add_completion(arena, items, "false", "12", "bool default", "")
+      return items
+    }
+    if lsp_add_union_choices_from_expr(arena, items, type_part) { return items }
+    return items
+  }
+
+  // 6. Type position vs modifier position after `:`
+  // Type position if empty, ends with `[`, `|`, `{`, or has no space after first type word yet.
+  in_type_pos := rhs_trim.len == 0
+  if !in_type_pos {
+    last_ch := rhs_trim[rhs_trim.len - 1]
+    if last_ch == '[' || last_ch == '|' || last_ch == '{' {
+      in_type_pos = true
+    } else {
+      // Find end of first non-ws token in rhs
+      t0: usize = 0
+      for t0 < rhs.len && (rhs[t0] == ' ' || rhs[t0] == '\t') { t0 += 1 }
+      t1 := t0
+      for t1 < rhs.len && rhs[t1] != ' ' && rhs[t1] != '\t' { t1 += 1 }
+      if t1 >= rhs.len {
+        in_type_pos = true
+      } else {
+        // Also check `map { <type>` where `t0..t1` is `map`
+        first_tok := rhs[t0..t1]
+        if bytes.equal(first_tok, "map") { in_type_pos = true }
+      }
+    }
+  }
+
+  if in_type_pos {
+    rules := lsp_parse_schema_lenient(arena, server, uri, doc_text, line0)
+    lsp_add_schema_types(arena, items, rules)
+    return items
+  }
+
+  // 7. Modifier position after a type (e.g. `port: u16 `, `name: string `, `items: [string] `)
+  t0: usize = 0
+  for t0 < rhs.len && (rhs[t0] == ' ' || rhs[t0] == '\t') { t0 += 1 }
+  t1 := t0
+  for t1 < rhs.len && rhs[t1] != ' ' && rhs[t1] != '\t' && rhs[t1] != ']' { t1 += 1 }
+  base_tok := rhs[t0..t1]
+  if bytes.equal(base_tok, "string") {
+    lsp_add_completion(arena, items, "min", "14", "minimum string length", "")
+    lsp_add_completion(arena, items, "max", "14", "maximum string length", "")
+    lsp_add_completion(arena, items, "format", "14", "built-in string format validator", "")
+    lsp_add_completion(arena, items, "required", "14", "require field explicitly", "")
+  } else if bytes.equal(base_tok, "bool") {
+    lsp_add_completion(arena, items, "required", "14", "require field explicitly", "")
+  } else {
+    lsp_add_completion(arena, items, "min", "14", "minimum value / length", "")
+    lsp_add_completion(arena, items, "max", "14", "maximum value / length", "")
+    lsp_add_completion(arena, items, "format", "14", "string format validator", "")
+    lsp_add_completion(arena, items, "required", "14", "require field explicitly", "")
+  }
+  return items
 }
 
 fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
@@ -1514,37 +1825,11 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
   prefix_end := col0
   if prefix_end > line.len { prefix_end = line.len }
   before := line[..prefix_end]
-  if lsp_complete_schema_directive(arena, items, before) { return items }
+  if lsp_complete_schema_directive(arena, items, uri, before) { return items }
   if lsp_is_schema_uri(uri) {
-    // Context-aware completion after `format `
-    trimmed := lsp_trim_ws(before)
-    if bytes.ends_with(before, "format ") || bytes.ends_with(trimmed, "format") {
-      fmts: [11][]const u8 = ["url", "email", "ip", "ipv4", "ipv6", "host", "hostport", "semver", "date", "rfc3339", "uuid"]
-      for f in fmts[..] {
-        lsp_add_completion(arena, items, f, "12", "string format", "")
-      }
-      return items
-    }
-    prims: [20][]const u8 = ["string", "bool", "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize",
-      "float", "f32", "f64", "duration", "size", "any", "map"]
-    for p in prims[..] {
-      lsp_add_completion(arena, items, p, "14", "DCF type", "")
-    }
-    mods: [6][]const u8 = ["min", "max", "format", "type", "use", "extend"]
-    for m in mods[..] {
-      lsp_add_completion(arena, items, m, "14", "DCF schema keyword", "")
-    }
-    prob: dcf.Problem
-    rules := lsp_parse_schema_doc(arena, server, uri, doc.text, &prob) catch nil
-    if rules != nil {
-      alias := rules.aliases
-      for alias != nil {
-        lsp_add_completion(arena, items, alias.name, "7", dcf.type_name(alias.rule.accepts), alias.doc)
-        alias = alias.next
-      }
-    }
-    return items
+    return lsp_complete_schema_doc(arena, server, uri, doc.text, line0, before)
   }
+  if lsp_complete_use_or_extend(arena, items, uri, before, false) { return items }
   rules := lsp_load_schema_for(arena, server, uri, doc.text)
   scope: *const dcf.Rule = nil
   if rules != nil {
@@ -2101,6 +2386,10 @@ pub fn run_lsp() i32 {
       json.add(triggers, json.push_string(req_arena, "."))
       json.add(triggers, json.push_string(req_arena, "$"))
       json.add(triggers, json.push_string(req_arena, "/"))
+      json.add(triggers, json.push_string(req_arena, "@"))
+      json.add(triggers, json.push_string(req_arena, "|"))
+      json.add(triggers, json.push_string(req_arena, "["))
+      json.add(triggers, json.push_string(req_arena, "\""))
       json.add_member(comp, "triggerCharacters", triggers)
       json.add_member(caps, "completionProvider", comp)
       info := json.push_object(req_arena)

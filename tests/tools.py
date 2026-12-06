@@ -421,6 +421,94 @@ def test_lsp():
             fmt_labels = {item["label"] for item in fmt_comp["result"]}
             assert {"url", "email", "ipv4", "uuid"}.issubset(fmt_labels), f"missing format completions: {fmt_labels}"
 
+            # Context-aware schema authoring autocomplete:
+            # (a) Type position on incomplete line still resolves local type alias `Port` + built-ins
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": {"uri": schema_uri},
+                    "contentChanges": [{"text": schema_text + "listen: \n"}],
+                },
+            })
+            _ = recv_lsp(proc)  # schema diags
+            _ = recv_lsp(proc)  # data diags
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": schema_uri}, "position": {"line": 5, "character": 8}},
+            })
+            type_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert {"string", "duration", "size", "Port"}.issubset(type_labels), f"missing schema type completions: {type_labels}"
+
+            # (b) Modifier position after `string ` suggests `min`, `max`, `format`
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": {"uri": schema_uri},
+                    "contentChanges": [{"text": schema_text + "host: string \n"}],
+                },
+            })
+            _ = recv_lsp(proc)
+            _ = recv_lsp(proc)
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 15,
+                "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": schema_uri}, "position": {"line": 5, "character": 13}},
+            })
+            mod_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert {"min", "max", "format"}.issubset(mod_labels) and "u16" not in mod_labels, f"bad modifier completions: {mod_labels}"
+
+            # (c) Default value completion for inline union `tier: free | pro = ` and `bool = `
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": {"uri": schema_uri},
+                    "contentChanges": [{"text": schema_text + "tier: free | pro = \nflag: bool = \n/// @\nuse ./\n"}],
+                },
+            })
+            _ = recv_lsp(proc)
+            _ = recv_lsp(proc)
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 16,
+                "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": schema_uri}, "position": {"line": 5, "character": 19}},
+            })
+            union_def_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert {"free", "pro"}.issubset(union_def_labels), f"missing union default completions: {union_def_labels}"
+
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 17,
+                "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": schema_uri}, "position": {"line": 6, "character": 13}},
+            })
+            bool_def_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert {"true", "false"}.issubset(bool_def_labels), f"missing bool default completions: {bool_def_labels}"
+
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 18,
+                "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": schema_uri}, "position": {"line": 7, "character": 5}},
+            })
+            ann_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "@deprecated" in ann_labels, f"missing @deprecated completion: {ann_labels}"
+
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 19,
+                "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": schema_uri}, "position": {"line": 8, "character": 6}},
+            })
+            use_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "app.schema.dcf" in use_labels, f"missing relative schema use completion: {use_labels}"
+
             send_lsp(proc, {"jsonrpc": "2.0", "id": 6, "method": "shutdown"})
             assert recv_lsp(proc)["id"] == 6
             send_lsp(proc, {"jsonrpc": "2.0", "method": "exit"})

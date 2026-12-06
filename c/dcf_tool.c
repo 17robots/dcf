@@ -887,6 +887,21 @@ static char *normalize_path_c(const char *path) {
 
 static char *resolve_relative_path_c(const char *from_file, const char *target) {
   if (!target || !target[0]) return NULL;
+  if (target[0] == '~' && (target[1] == '/' || target[1] == '\\')) {
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) home = getenv("USERPROFILE");
+    if (home && home[0]) {
+      size_t hlen = strlen(home);
+      size_t rlen = strlen(target + 1);
+      char *joined = (char *)malloc(hlen + rlen + 1);
+      if (!joined) return NULL;
+      memcpy(joined, home, hlen);
+      memcpy(joined + hlen, target + 1, rlen + 1);
+      char *norm = normalize_path_c(joined);
+      free(joined);
+      return norm;
+    }
+  }
   if (is_abs_path_c(target)) return normalize_path_c(target);
   size_t dir_len = 0;
   int found_sep = 0;

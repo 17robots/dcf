@@ -19,7 +19,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: []const u8 = "0.6.0"
+const Version: []const u8 = "0.6.1"
 const MaxFile: usize = 64 * mem.MiB
 
 fn print_help() i32 {
@@ -113,6 +113,16 @@ fn normalize_path(arena: *mem.Arena, path: []const u8) []const u8 {
 
 fn resolve_relative_path(arena: *mem.Arena, from_file: []const u8, target: []const u8) []const u8 {
   if target.len == 0 { return "" }
+  if target.len >= 2 && target[0] == '~' && (target[1] == '/' || target[1] == '\\') {
+    empty_h: []u8
+    home := process.environment(arena, "HOME") catch empty_h
+    if home.len == 0 {
+      home = process.environment(arena, "USERPROFILE") catch empty_h
+    }
+    if home.len > 0 {
+      return normalize_path(arena, strings.format(arena, "{}{}", home, target[1..]))
+    }
+  }
   if is_abs_path(target) { return normalize_path(arena, target) }
   dir := cli_path_dirname(from_file)
   if dir.len == 0 || bytes.equal(dir, ".") { return normalize_path(arena, target) }

@@ -388,7 +388,7 @@ fn gen_alloc_name(names: *GenNames, base: []const u8) []const u8 {
   return candidate
 }
 
-// Finds the tag value string of a union variant rule.
+// Finds the tag value string of a union variant rule, or "" for an untagged fallback arm.
 fn gen_union_variant_tag(variant: *const dcf.Rule, tag_key: []const u8) []const u8 {
   f := variant.fields
   for f != nil {
@@ -397,7 +397,7 @@ fn gen_union_variant_tag(variant: *const dcf.Rule, tag_key: []const u8) []const 
     }
     f = f.next
   }
-  return "variant"
+  return ""
 }
 
 fn gen_variant_has_payload(variant: *const dcf.Rule, tag_key: []const u8) bool {
@@ -474,9 +474,13 @@ fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const
 
   it := r.one_of.first
   first_variant: []const u8 = ""
+  has_first := false
   for it != nil {
     vname := gen_alloc_name(&vnames, gen_pascal(g.arena, it.text))
-    if first_variant.len == 0 { first_variant = vname }
+    if !has_first {
+      first_variant = vname
+      has_first = true
+    }
     builder.append(g.arena, &g.types_out, strings.format(g.arena, "  {},\n", vname))
     builder.append(g.arena, &fn_body, strings.format(g.arena, "  if bytes.equal(s, {}) {{ return {}.{} }}\n", gen_escape_string(g.arena, it.text), enum_name, vname))
     it = it.next
@@ -505,28 +509,45 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const 
 
   fallback_ret: []const u8 = ""
   has_fallback := false
+  has_explicit_fallback := false
   v := r.variants
   for v != nil {
     tag_val := gen_union_variant_tag(v, r.tag_key)
-    vname := gen_alloc_name(&vnames, gen_pascal(g.arena, tag_val))
+    raw_vname := tag_val
+    if raw_vname.len == 0 {
+      if v.alias_name.len > 0 { raw_vname = v.alias_name } else { raw_vname = "other" }
+    }
+    vname := gen_alloc_name(&vnames, gen_pascal(g.arena, raw_vname))
     if gen_variant_has_payload(v, r.tag_key) {
       struct_hint := strings.format(g.arena, "{}{}", enum_name, vname)
       sname := dyn_gen_table_struct(g, v, struct_hint, r.tag_key)
       builder.append(g.arena, &enum_def, strings.format(g.arena, "  {}({}),\n", vname, sname))
       ret_expr := strings.format(g.arena, "{}.{}(decode_struct_{}(arena, v))", enum_name, vname, gen_snake(g.arena, sname))
-      if !has_fallback {
+      if tag_val.len == 0 {
         fallback_ret = ret_expr
         has_fallback = true
+        has_explicit_fallback = true
+      } else {
+        if !has_fallback && !has_explicit_fallback {
+          fallback_ret = ret_expr
+          has_fallback = true
+        }
+        builder.append(g.arena, &fn_body, strings.format(g.arena, "  if bytes.equal(tag, {}) {{ return {} }}\n", gen_escape_string(g.arena, tag_val), ret_expr))
       }
-      builder.append(g.arena, &fn_body, strings.format(g.arena, "  if bytes.equal(tag, {}) {{ return {} }}\n", gen_escape_string(g.arena, tag_val), ret_expr))
     } else {
       builder.append(g.arena, &enum_def, strings.format(g.arena, "  {},\n", vname))
       ret_expr := strings.format(g.arena, "{}.{}", enum_name, vname)
-      if !has_fallback {
+      if tag_val.len == 0 {
         fallback_ret = ret_expr
         has_fallback = true
+        has_explicit_fallback = true
+      } else {
+        if !has_fallback && !has_explicit_fallback {
+          fallback_ret = ret_expr
+          has_fallback = true
+        }
+        builder.append(g.arena, &fn_body, strings.format(g.arena, "  if bytes.equal(tag, {}) {{ return {} }}\n", gen_escape_string(g.arena, tag_val), ret_expr))
       }
-      builder.append(g.arena, &fn_body, strings.format(g.arena, "  if bytes.equal(tag, {}) {{ return {} }}\n", gen_escape_string(g.arena, tag_val), ret_expr))
     }
     v = v.next
   }
@@ -930,11 +951,16 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8
 
   vnames := GenNames{ arena: g.arena }
   has_any_payload := false
+  fallback_tail: []const u8 = "  return DCF_OK;\n"
   v := r.variants
   idx: usize = 0
   for v != nil {
     tag_val := gen_union_variant_tag(v, r.tag_key)
-    vfield := gen_alloc_name(&vnames, gen_c_ident(g.arena, tag_val))
+    raw_vfield := tag_val
+    if raw_vfield.len == 0 {
+      if v.alias_name.len > 0 { raw_vfield = v.alias_name } else { raw_vfield = "other" }
+    }
+    vfield := gen_alloc_name(&vnames, gen_c_ident(g.arena, raw_vfield))
     tconst := strings.format(g.arena, "{}_{}", upper, gen_upper_snake(g.arena, vfield))
     builder.append(g.arena, &tdef, strings.format(g.arena, "  {} = {},\n", tconst, idx))
     if gen_variant_has_payload(v, r.tag_key) {
@@ -942,12 +968,20 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8
       vhint := strings.format(g.arena, "{}_{}", hint, vfield)
       vstruct := c_gen_table_struct(g, v, vhint, r.tag_key, false)
       builder.append(g.arena, &udef, strings.format(g.arena, "    {} {};\n", vstruct, vfield))
-      builder.append(g.arena, &fn_body, strings.format(g.arena, "  if (strcmp(tag, {}) == 0) {{\n    out->tag = {};\n    return {}_decode(v, &out->as.{});\n  }}\n", gen_escape_string(g.arena, tag_val), tconst, vstruct, vfield))
+      if tag_val.len == 0 {
+        fallback_tail = strings.format(g.arena, "  out->tag = {};\n  return {}_decode(v, &out->as.{});\n", tconst, vstruct, vfield)
+      } else {
+        builder.append(g.arena, &fn_body, strings.format(g.arena, "  if (strcmp(tag, {}) == 0) {{\n    out->tag = {};\n    return {}_decode(v, &out->as.{});\n  }}\n", gen_escape_string(g.arena, tag_val), tconst, vstruct, vfield))
+      }
       if c_gen_needs_free(v) {
         builder.append(g.arena, &fr_body, strings.format(g.arena, "    case {}: {}_free(&v->as.{}); break;\n", tconst, vstruct, vfield))
       }
     } else {
-      builder.append(g.arena, &fn_body, strings.format(g.arena, "  if (strcmp(tag, {}) == 0) {{ out->tag = {}; return DCF_OK; }}\n", gen_escape_string(g.arena, tag_val), tconst))
+      if tag_val.len == 0 {
+        fallback_tail = strings.format(g.arena, "  out->tag = {};\n  return DCF_OK;\n", tconst)
+      } else {
+        builder.append(g.arena, &fn_body, strings.format(g.arena, "  if (strcmp(tag, {}) == 0) {{ out->tag = {}; return DCF_OK; }}\n", gen_escape_string(g.arena, tag_val), tconst))
+      }
     }
     idx += 1
     v = v.next
@@ -960,7 +994,8 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8
   builder.append(g.arena, &g.types_out, builder.bytes(&tdef))
   builder.append(g.arena, &g.types_out, builder.bytes(&udef))
 
-  builder.append(g.arena, &fn_body, "  return DCF_OK;\n}\n\n")
+  builder.append(g.arena, &fn_body, fallback_tail)
+  builder.append(g.arena, &fn_body, "}\n\n")
   builder.append(g.arena, &g.funcs_out, builder.bytes(&fn_body))
 
   builder.append(g.arena, &fr_body, "    default: break;\n  }\n}\n\n")

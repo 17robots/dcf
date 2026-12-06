@@ -1839,6 +1839,259 @@ def test_general_unions_and_open_tables():
     print("PASS general type unions + open tables (...: TYPE) across dcf, dcf-c, fmt, resolve, json-schema, init, lsp")
 
 
+def test_fallback_union_and_lsp_narrowing():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        schema_path = root / "resources.schema.dcf"
+        schema_path.write_text(
+            'type AwsVpc = {\n'
+            '  /// Resource kind for AWS VPC\n'
+            '  kind: "aws.vpc"\n'
+            '  /// IPv4 CIDR block for the VPC\n'
+            '  cidr_block: string\n'
+            '  enable_dns_hostnames: bool = true\n'
+            '  opts?: {\n'
+            '    dns_support?: bool\n'
+            '  }\n'
+            '}\n'
+            'type AwsEc2 = {\n'
+            '  /// Resource kind for AWS EC2\n'
+            '  kind: "aws.ec2_instance"\n'
+            '  /// Amazon Machine Image ID\n'
+            '  ami: string\n'
+            '  instance_type: string = "t3.micro"\n'
+            '  opts?: {\n'
+            '    monitoring?: bool\n'
+            '  }\n'
+            '}\n'
+            'type GenericResource = {\n'
+            '  kind: string min 1\n'
+            '  depends_on?: [string]\n'
+            '  ...: any\n'
+            '}\n'
+            'type Resource = AwsVpc | AwsEc2 | GenericResource\n'
+            'resources: map { Resource }\n',
+            encoding="utf-8",
+        )
+
+        # Fallback-first ordering must work identically
+        schema_first = root / "fallback_first.schema.dcf"
+        schema_first.write_text(
+            'type GenericResource = { kind: string min 1, ...: any }\n'
+            'type AwsVpc = { kind: "aws.vpc", cidr_block: string }\n'
+            'resources: map { GenericResource | AwsVpc }\n',
+            encoding="utf-8",
+        )
+
+        # Duplicate fallback arm must be rejected by both dcf and dcf-c
+        dup_fallback = root / "dup_fallback.schema.dcf"
+        dup_fallback.write_text(
+            'type A = { kind: "a", x: i64 }\n'
+            'type F1 = { kind: string, ...: any }\n'
+            'type F2 = { kind: string, ...: any }\n'
+            'item: A | F1 | F2\n',
+            encoding="utf-8",
+        )
+
+        valid_data = root / "valid.dcf"
+        valid_data.write_text(
+            '//@schema ./resources.schema.dcf\n'
+            'resources {\n'
+            '  vpc {\n'
+            '    kind = "aws.vpc"\n'
+            '    cidr_block = "10.0.0.0/16"\n'
+            '  }\n'
+            '  web {\n'
+            '    kind = "aws.ec2_instance"\n'
+            '    ami = "ami-12345"\n'
+            '  }\n'
+            '  custom {\n'
+            '    kind = "acme.widget"\n'
+            '    size = 42\n'
+            '    nested { ok = true }\n'
+            '  }\n'
+            '}\n',
+            encoding="utf-8",
+        )
+
+        bad_known = root / "bad_known.dcf"
+        bad_known.write_text(
+            '//@schema ./resources.schema.dcf\n'
+            'resources {\n'
+            '  vpc {\n'
+            '    kind = "aws.vpc"\n'
+            '    cidr = "10.0.0.0/16"\n'
+            '  }\n'
+            '}\n',
+            encoding="utf-8",
+        )
+
+        bad_empty_tag = root / "bad_empty_tag.dcf"
+        bad_empty_tag.write_text(
+            '//@schema ./resources.schema.dcf\n'
+            'resources {\n'
+            '  custom {\n'
+            '    kind = ""\n'
+            '  }\n'
+            '}\n',
+            encoding="utf-8",
+        )
+
+        bad_int_tag = root / "bad_int_tag.dcf"
+        bad_int_tag.write_text(
+            '//@schema ./resources.schema.dcf\n'
+            'resources {\n'
+            '  custom {\n'
+            '    kind = 42\n'
+            '  }\n'
+            '}\n',
+            encoding="utf-8",
+        )
+
+        for label, exe in [("dcf", DCF), ("dcf-c", DCF_C)]:
+            r_ok = run(exe, "check", str(valid_data))
+            assert r_ok.returncode == 0, f"{label} rejected valid fallback union:\n{r_ok.stderr}"
+
+            r_ff = run(exe, "check", str(valid_data), "--schema", str(schema_first))
+            assert r_ff.returncode == 0, f"{label} rejected fallback-first union:\n{r_ff.stderr}"
+
+            r_bad_known = run(exe, "check", str(bad_known))
+            assert r_bad_known.returncode != 0, f"{label} swallowed typo in known variant into fallback!"
+            assert "cidr_block" in r_bad_known.stderr or "cidr" in r_bad_known.stderr, r_bad_known.stderr
+
+            r_bad_empty = run(exe, "check", str(bad_empty_tag))
+            assert r_bad_empty.returncode != 0, f"{label} accepted empty kind against min 1"
+
+            r_bad_int = run(exe, "check", str(bad_int_tag))
+            assert r_bad_int.returncode != 0, f"{label} accepted integer kind against string"
+
+            r_dup = run(exe, "check", str(valid_data), "--schema", str(dup_fallback))
+            assert r_dup.returncode != 0, f"{label} accepted duplicate fallback arm!"
+
+            # Resolve must apply defaults from the matched tagged variant
+            r_res = run(exe, "json", str(valid_data), "--schema", str(schema_path), "--resolve")
+            assert r_res.returncode == 0, f"{label} resolve failed:\n{r_res.stderr}"
+            doc = json.loads(r_res.stdout)
+            assert doc["resources"]["vpc"]["enable_dns_hostnames"] is True, doc
+            assert doc["resources"]["web"]["instance_type"] == "t3.micro", doc
+            assert doc["resources"]["custom"]["size"] == 42, doc
+
+        # Codegen on fallback union must succeed without empty variant names
+        r_gdyn = run(DCF, "gen", "dyn", str(schema_path), "--root", "Stack")
+        assert r_gdyn.returncode == 0 and "GenericResource" in r_gdyn.stdout, r_gdyn.stderr
+        r_gc = run(DCF, "gen", "c", str(schema_path), "--root", "Stack")
+        assert r_gc.returncode == 0 and "generic_resource" in r_gc.stdout, r_gc.stderr
+
+        # LSP tag_key narrowing: completion (keys, kind values, nested tables) + hover
+        lsp_path = root / "lsp_stack.dcf"
+        lsp_src = (
+            '//@schema ./resources.schema.dcf\n'
+            'resources {\n'
+            '  vpc {\n'
+            '    kind = "aws.vpc"\n'
+            '    cidr_block = "10.0.0.0/16"\n'
+            '    \n'
+            '    opts {\n'
+            '      \n'
+            '    }\n'
+            '  }\n'
+            '  web {\n'
+            '    kind = "aws.ec2_instance"\n'
+            '    ami = "ami-999"\n'
+            '    \n'
+            '    opts {\n'
+            '      \n'
+            '    }\n'
+            '  }\n'
+            '  custom {\n'
+            '    kind = "acme.widget"\n'
+            '    \n'
+            '  }\n'
+            '}\n'
+        )
+        lsp_path.write_text(lsp_src, encoding="utf-8")
+        lsp_uri = lsp_path.as_uri()
+
+        proc = subprocess.Popen([DCF, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
+            assert recv_lsp(proc)["id"] == 1
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": lsp_uri, "languageId": "dcf", "version": 1, "text": lsp_src}
+            }})
+            _ = recv_lsp(proc)  # publishDiagnostics
+
+            # 1. Keys inside vpc (line 5) -> AwsVpc fields only
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": lsp_uri}, "position": {"line": 5, "character": 4}
+            }})
+            vpc_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "cidr_block" in vpc_labels and "enable_dns_hostnames" in vpc_labels, vpc_labels
+            assert "ami" not in vpc_labels and "instance_type" not in vpc_labels, vpc_labels
+
+            # 2. Nested opts inside vpc (line 7) -> dns_support, NOT monitoring
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": lsp_uri}, "position": {"line": 7, "character": 6}
+            }})
+            vpc_opts = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "dns_support" in vpc_opts and "monitoring" not in vpc_opts, vpc_opts
+
+            # 3. Keys inside web (line 13) -> AwsEc2 fields only
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": lsp_uri}, "position": {"line": 13, "character": 4}
+            }})
+            web_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "ami" in web_labels and "instance_type" in web_labels, web_labels
+            assert "cidr_block" not in web_labels and "enable_dns_hostnames" not in web_labels, web_labels
+
+            # 4. Nested opts inside web (line 15) -> monitoring, NOT dns_support
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 5, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": lsp_uri}, "position": {"line": 15, "character": 6}
+            }})
+            web_opts = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "monitoring" in web_opts and "dns_support" not in web_opts, web_opts
+
+            # 5. Keys inside custom (line 20) -> GenericResource fields only
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 6, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": lsp_uri}, "position": {"line": 20, "character": 4}
+            }})
+            custom_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "depends_on" in custom_labels, custom_labels
+            assert "cidr_block" not in custom_labels and "ami" not in custom_labels, custom_labels
+
+            # 6. Value completion on `kind = ` (line 3, col 11) -> ALL known literal kinds!
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 7, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": lsp_uri}, "position": {"line": 3, "character": 11}
+            }})
+            kind_vals = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "aws.vpc" in kind_vals and "aws.ec2_instance" in kind_vals, kind_vals
+
+            # 7. Hover on cidr_block (line 4) and ami (line 12) shows variant-specific docs
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 8, "method": "textDocument/hover", "params": {
+                "textDocument": {"uri": lsp_uri}, "position": {"line": 4, "character": 6}
+            }})
+            h_vpc = recv_lsp(proc)["result"]["contents"]["value"]
+            assert "IPv4 CIDR block for the VPC" in h_vpc, h_vpc
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 9, "method": "textDocument/hover", "params": {
+                "textDocument": {"uri": lsp_uri}, "position": {"line": 12, "character": 5}
+            }})
+            h_ec2 = recv_lsp(proc)["result"]["contents"]["value"]
+            assert "Amazon Machine Image ID" in h_ec2, h_ec2
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 10, "method": "shutdown", "params": None})
+            assert recv_lsp(proc)["id"] == 10
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+            proc.wait(timeout=5)
+            assert proc.returncode == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    print("PASS discriminated union fallback open arm + LSP tag_key narrowing (dcf + dcf-c)")
+
+
 test_merge_and_resolve()
 test_fmt()
 test_init()
@@ -1852,3 +2105,4 @@ test_data_use_and_extend()
 test_codegen()
 test_refs_and_dot_imports()
 test_general_unions_and_open_tables()
+test_fallback_union_and_lsp_narrowing()

@@ -2116,14 +2116,19 @@ static void dcf_mismatch_union(dcf_checker *c, const dcf_value *v, const dcf_rul
 static const dcf_rule *dcf_match_union_variant(const dcf_value *table, const dcf_rule *r) {
   const dcf_value *tag = dcf_get_n(table, r->tag_key, r->tag_key_length);
   if (tag->kind == DCF_MISSING) return NULL;
+  const dcf_rule *fallback = NULL;
   for (const dcf_rule *v = r->variants; v; v = v->next) {
     if (v->type != DCF_T_TABLE) continue;
     const dcf_rule *tf = dcf_find_rule(v, r->tag_key, r->tag_key_length);
-    if (!tf || !tf->one_of) continue;
-    for (const dcf_value *choice = tf->one_of->first; choice; choice = choice->next)
-      if (dcf_same(tag, choice)) return v;
+    if (!tf) continue;
+    if (tf->one_of) {
+      for (const dcf_value *choice = tf->one_of->first; choice; choice = choice->next)
+        if (dcf_same(tag, choice)) return v;
+    } else if (!fallback) {
+      fallback = v;
+    }
   }
-  return NULL;
+  return fallback;
 }
 
 static void dcf_check_union(dcf_checker *c, const dcf_value *table, const dcf_rule *r) {
@@ -2831,33 +2836,51 @@ static void dcf_finalize_union(dcf_checker *c, dcf_rule *u) {
     u->tag_key_length = 0;
     return;
   }
-  const dcf_rule *first_tbl = NULL;
+  const dcf_rule *seeds[2] = {NULL, NULL};
   for (const dcf_rule *v = u->variants; v; v = v->next) {
-    if (v->type == DCF_T_TABLE) { first_tbl = v; break; }
-  }
-  for (const dcf_rule *cand = first_tbl->fields; cand; cand = cand->next) {
-    if (!cand->required || !cand->one_of || !cand->one_of->first) continue;
-    dcf_kind tag_kind = cand->one_of->first->kind;
-    int ok = 1;
-    for (const dcf_rule *v = first_tbl->next; v && ok; v = v->next) {
-      if (v->type != DCF_T_TABLE) continue;
-      const dcf_rule *vf = dcf_find_rule(v, cand->name, cand->name_length);
-      if (!vf || !vf->required || !vf->one_of || !vf->one_of->first || vf->one_of->first->kind != tag_kind) {
-        ok = 0;
-        break;
-      }
-      for (const dcf_rule *prev = first_tbl; prev != v && ok; prev = prev->next) {
-        if (prev->type != DCF_T_TABLE) continue;
-        const dcf_rule *pf = dcf_find_rule(prev, cand->name, cand->name_length);
-        for (const dcf_value *a = pf->one_of->first; a && ok; a = a->next)
-          for (const dcf_value *b = vf->one_of->first; b && ok; b = b->next)
-            if (dcf_same(a, b)) ok = 0;
-      }
+    if (v->type == DCF_T_TABLE) {
+      if (!seeds[0]) seeds[0] = v;
+      else { seeds[1] = v; break; }
     }
-    if (ok) {
-      u->tag_key = cand->name;
-      u->tag_key_length = cand->name_length;
-      return;
+  }
+  for (int si = 0; si < 2; si++) {
+    const dcf_rule *seed = seeds[si];
+    if (!seed) continue;
+    for (const dcf_rule *cand = seed->fields; cand; cand = cand->next) {
+      if (!cand->required || !cand->one_of || !cand->one_of->first) continue;
+      dcf_kind tag_kind = cand->one_of->first->kind;
+      int ok = 1;
+      size_t tagged_count = 0;
+      size_t fallback_count = 0;
+      for (const dcf_rule *v = u->variants; v && ok; v = v->next) {
+        if (v->type != DCF_T_TABLE) continue;
+        const dcf_rule *vf = dcf_find_rule(v, cand->name, cand->name_length);
+        if (!vf || !vf->required) { ok = 0; break; }
+        if (vf->one_of && vf->one_of->first) {
+          if (vf->one_of->first->kind != tag_kind) { ok = 0; break; }
+          for (const dcf_rule *prev = u->variants; prev != v && ok; prev = prev->next) {
+            if (prev->type != DCF_T_TABLE) continue;
+            const dcf_rule *pf = dcf_find_rule(prev, cand->name, cand->name_length);
+            if (!pf || !pf->one_of) continue;
+            for (const dcf_value *a = pf->one_of->first; a && ok; a = a->next)
+              for (const dcf_value *b = vf->one_of->first; b && ok; b = b->next)
+                if (dcf_same(a, b)) ok = 0;
+          }
+          tagged_count++;
+        } else {
+          if (vf->one_of || vf->type == DCF_T_ANY || !dcf_value_matches_variant_kind(tag_kind, vf->type)) {
+            ok = 0;
+            break;
+          }
+          fallback_count++;
+          if (fallback_count > 1) { ok = 0; break; }
+        }
+      }
+      if (ok && tagged_count >= 1) {
+        u->tag_key = cand->name;
+        u->tag_key_length = cand->name_length;
+        return;
+      }
     }
   }
   dcf_complain(c, u->line, u->column,

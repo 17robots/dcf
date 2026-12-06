@@ -346,24 +346,35 @@ fn lsp_deprecated_reason(doc: []const u8) []const u8 {
   return reason
 }
 
+fn lsp_narrow_union_scope(scope: *const dcf.Rule, scope_val: *const dcf.Value) *const dcf.Rule {
+  if scope == nil || scope.accepts != dcf.Type.Union || scope.tag_key.len == 0 { return scope }
+  if scope_val == nil || scope_val.kind != dcf.Kind.Table { return scope }
+  matched := dcf.match_union_variant(scope_val, scope)
+  if matched != nil { return matched }
+  return scope
+}
+
+fn lsp_list_item_at(list_val: *const dcf.Value, index: usize) *const dcf.Value {
+  if list_val == nil || list_val.kind != dcf.Kind.List { return nil }
+  it := list_val.first
+  i: usize = 0
+  for it != nil {
+    if i == index { return it }
+    it = it.next
+    i += 1
+  }
+  return nil
+}
+
 fn lsp_collect_deprecated(arena: *mem.Arena, value: *const dcf.Value, rule: *const dcf.Rule, diags: *json.Value) {
   if value == nil || rule == nil { return }
   if rule.accepts == dcf.Type.Union {
     if value.kind == dcf.Kind.Table {
       if rule.tag_key.len > 0 {
-        tag_val := dcf.get(value, rule.tag_key)
-        if tag_val != nil {
-          v := rule.variants
-          for v != nil {
-            if v.accepts == dcf.Type.Table {
-              tf := lsp_find_field(v, rule.tag_key)
-              if tf != nil && tf.one_of != nil && tf.one_of.first != nil && bytes.equal(tf.one_of.first.text, tag_val.text) {
-                lsp_collect_deprecated(arena, value, v, diags)
-                return
-              }
-            }
-            v = v.next
-          }
+        matched := dcf.match_union_variant(value, rule)
+        if matched != nil {
+          lsp_collect_deprecated(arena, value, matched, diags)
+          return
         }
       } else {
         v := rule.variants
@@ -578,10 +589,16 @@ fn lsp_key_before_open(text: []const u8, at: usize) []const u8 {
 }
 
 // Walks braces/brackets up to (line0, col0) to find the enclosing schema rule.
-fn lsp_enclosing_rule(text: []const u8, line0: usize, col0: usize, rules: *const dcf.Schema) *const dcf.Rule {
+// When `data_root` is available, discriminated table unions are narrowed along parent frames
+// so nested blocks inherit the active variant's schema.
+fn lsp_enclosing_rule(text: []const u8, line0: usize, col0: usize, rules: *const dcf.Schema, data_root: *const dcf.Value) *const dcf.Rule {
   stack: [64]*const dcf.Rule
+  val_stack: [64]*const dcf.Value
+  list_idx: [64]usize
   top: usize = 0
   stack[0] = &rules.root
+  val_stack[0] = data_root
+  list_idx[0] = 0
   cur_line: usize = 0
   cur_col: usize = 0
   at: usize = 0
@@ -662,10 +679,19 @@ fn lsp_enclosing_rule(text: []const u8, line0: usize, col0: usize, rules: *const
       }
       continue
     }
+    if c == ',' {
+      if val_stack[top] != nil && val_stack[top].kind == dcf.Kind.List {
+        list_idx[top] += 1
+      }
+      at += 1
+      cur_col += 1
+      continue
+    }
     if c == '{' {
       kname := lsp_key_before_open(text, at)
       next_rule: *const dcf.Rule = nil
-      parent := stack[top]
+      next_val: *const dcf.Value = nil
+      parent := lsp_narrow_union_scope(stack[top], val_stack[top])
       if parent != nil {
         if parent.accepts == dcf.Type.List {
           next_rule = parent.item
@@ -673,6 +699,14 @@ fn lsp_enclosing_rule(text: []const u8, line0: usize, col0: usize, rules: *const
           next_rule = parent.value
         } else if kname.len > 0 {
           next_rule = lsp_walk_dotted_field(parent, kname)
+        }
+      }
+      pval := val_stack[top]
+      if pval != nil {
+        if pval.kind == dcf.Kind.List {
+          next_val = lsp_list_item_at(pval, list_idx[top])
+        } else if pval.kind == dcf.Kind.Table && kname.len > 0 {
+          next_val = lsp_walk_dotted_value(pval, kname)
         }
       }
       if next_rule != nil && next_rule.accepts == dcf.Type.Union && next_rule.tag_key.len == 0 {
@@ -688,6 +722,8 @@ fn lsp_enclosing_rule(text: []const u8, line0: usize, col0: usize, rules: *const
       if top + 1 < 64 {
         top += 1
         stack[top] = next_rule
+        val_stack[top] = next_val
+        list_idx[top] = 0
       }
       at += 1
       cur_col += 1
@@ -696,7 +732,8 @@ fn lsp_enclosing_rule(text: []const u8, line0: usize, col0: usize, rules: *const
     if c == '[' {
       kname := lsp_key_before_open(text, at)
       next_rule: *const dcf.Rule = nil
-      parent := stack[top]
+      next_val: *const dcf.Value = nil
+      parent := lsp_narrow_union_scope(stack[top], val_stack[top])
       if parent != nil {
         if parent.accepts == dcf.Type.List {
           next_rule = parent.item
@@ -704,6 +741,14 @@ fn lsp_enclosing_rule(text: []const u8, line0: usize, col0: usize, rules: *const
           next_rule = parent.value
         } else if kname.len > 0 {
           next_rule = lsp_walk_dotted_field(parent, kname)
+        }
+      }
+      pval := val_stack[top]
+      if pval != nil {
+        if pval.kind == dcf.Kind.List {
+          next_val = lsp_list_item_at(pval, list_idx[top])
+        } else if pval.kind == dcf.Kind.Table && kname.len > 0 {
+          next_val = lsp_walk_dotted_value(pval, kname)
         }
       }
       if next_rule != nil && next_rule.accepts == dcf.Type.Union {
@@ -719,6 +764,8 @@ fn lsp_enclosing_rule(text: []const u8, line0: usize, col0: usize, rules: *const
       if top + 1 < 64 {
         top += 1
         stack[top] = next_rule
+        val_stack[top] = next_val
+        list_idx[top] = 0
       }
       at += 1
       cur_col += 1
@@ -825,7 +872,7 @@ fn lsp_rule_summary(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
 
 // Resolves the schema rule for the key hovered/clicked on `line` at `col0`.
 // Returns nil if `col0` is past `=` (in value position) or inside a comment.
-fn lsp_data_key_rule_at(doc_text: []const u8, line0: usize, col0: usize, rules: *const dcf.Schema) *const dcf.Rule {
+fn lsp_data_key_rule_at(doc_text: []const u8, line0: usize, col0: usize, rules: *const dcf.Schema, data_root: *const dcf.Value) *const dcf.Rule {
   line := lsp_line_at(doc_text, line0)
   // Find segment start after last '{' or ',' before col0 on this line.
   seg_start: usize = 0
@@ -840,8 +887,10 @@ fn lsp_data_key_rule_at(doc_text: []const u8, line0: usize, col0: usize, rules: 
   }
   word := lsp_word_at(line, col0)
   if word.len == 0 { return nil }
-  scope := lsp_enclosing_rule(doc_text, line0, seg_start, rules)
+  scope := lsp_enclosing_rule(doc_text, line0, seg_start, rules, data_root)
   if scope == nil { return nil }
+  scope_val := lsp_enclosing_value(doc_text, line0, seg_start, data_root)
+  scope = lsp_narrow_union_scope(scope, scope_val)
   // Extract key path from seg_start up to '=' or '{' or ',' or end of line.
   lhs_end := seg_start
   for lhs_end < line.len && line[lhs_end] != '=' && line[lhs_end] != '{' && line[lhs_end] != ',' && line[lhs_end] != '}' {
@@ -1019,8 +1068,10 @@ fn lsp_walk_dotted_value(scope: *const dcf.Value, dotted: []const u8) *const dcf
 fn lsp_enclosing_value(text: []const u8, target_line: usize, target_col: usize, root: *const dcf.Value) *const dcf.Value {
   if root == nil { return nil }
   stack: [64]*const dcf.Value
+  list_idx: [64]usize
   top: usize = 0
   stack[0] = root
+  list_idx[0] = 0
   cur_line: usize = 0
   cur_col: usize = 0
   at: usize = 0
@@ -1096,25 +1147,49 @@ fn lsp_enclosing_value(text: []const u8, target_line: usize, target_col: usize, 
       }
       continue
     }
+    if c == ',' {
+      if stack[top] != nil && stack[top].kind == dcf.Kind.List {
+        list_idx[top] += 1
+      }
+      at += 1
+      cur_col += 1
+      continue
+    }
     if c == '{' {
       kname := lsp_key_before_open(text, at)
       next_val: *const dcf.Value = nil
       parent := stack[top]
-      if parent != nil && parent.kind == dcf.Kind.Table && kname.len > 0 {
-        next_val = lsp_walk_dotted_value(parent, kname)
+      if parent != nil {
+        if parent.kind == dcf.Kind.List {
+          next_val = lsp_list_item_at(parent, list_idx[top])
+        } else if parent.kind == dcf.Kind.Table && kname.len > 0 {
+          next_val = lsp_walk_dotted_value(parent, kname)
+        }
       }
       if top + 1 < 64 {
         top += 1
         stack[top] = next_val
+        list_idx[top] = 0
       }
       at += 1
       cur_col += 1
       continue
     }
     if c == '[' {
+      kname := lsp_key_before_open(text, at)
+      next_val: *const dcf.Value = nil
+      parent := stack[top]
+      if parent != nil {
+        if parent.kind == dcf.Kind.List {
+          next_val = lsp_list_item_at(parent, list_idx[top])
+        } else if parent.kind == dcf.Kind.Table && kname.len > 0 {
+          next_val = lsp_walk_dotted_value(parent, kname)
+        }
+      }
       if top + 1 < 64 {
         top += 1
-        stack[top] = nil
+        stack[top] = next_val
+        list_idx[top] = 0
       }
       at += 1
       cur_col += 1
@@ -1421,7 +1496,7 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
       if word.len > 0 {
         rules := lsp_load_schema_for(arena, server, uri, doc.text)
         if rules != nil {
-          field := lsp_data_key_rule_at(doc.text, line0, col0, rules)
+          field := lsp_data_key_rule_at(doc.text, line0, col0, rules, resolved_root)
           if field != nil {
             sig := strings.format(arena, "```dcf\n{}\n```", lsp_rule_summary(arena, field))
             if field.doc.len > 0 { md = strings.format(arena, "{}\n\n{}", sig, field.doc) } else { md = sig }
@@ -1944,9 +2019,13 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
   }
   if lsp_complete_use_or_extend(arena, items, uri, before, false) { return items }
   rules := lsp_load_schema_for(arena, server, uri, doc.text)
+  data_root := lsp_parse_data_tolerant(arena, server, uri, doc.text, line0)
+  scope_val := lsp_enclosing_value(doc.text, line0, col0, data_root)
+  raw_scope: *const dcf.Rule = nil
   scope: *const dcf.Rule = nil
   if rules != nil {
-    scope = lsp_enclosing_rule(doc.text, line0, col0, rules)
+    raw_scope = lsp_enclosing_rule(doc.text, line0, col0, rules, data_root)
+    scope = lsp_narrow_union_scope(raw_scope, scope_val)
     if scope != nil && scope.accepts == dcf.Type.List {
       lsp_complete_value_for_rule(arena, items, scope.item)
       return items
@@ -1967,12 +2046,12 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
     }
   }
   if eq_pos < seg.len {
-    if scope != nil {
+    if raw_scope != nil {
       lhs := lsp_trim_ws(seg[..eq_pos])
-      if scope.accepts == dcf.Type.Union && scope.tag_key.len > 0 && bytes.equal(lhs, scope.tag_key) {
-        v := scope.variants
+      if raw_scope.accepts == dcf.Type.Union && raw_scope.tag_key.len > 0 && bytes.equal(lhs, raw_scope.tag_key) {
+        v := raw_scope.variants
         for v != nil {
-          tag_field := lsp_find_field(v, scope.tag_key)
+          tag_field := lsp_find_field(v, raw_scope.tag_key)
           lsp_complete_value_for_rule(arena, items, tag_field)
           v = v.next
         }
@@ -1994,8 +2073,6 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
       target_scope := lsp_walk_dotted_field(scope, key_prefix[..last_dot])
       lsp_complete_fields_of(arena, items, target_scope)
     }
-    data_root := lsp_parse_data_tolerant(arena, server, uri, doc.text, line0)
-    scope_val := lsp_enclosing_value(doc.text, line0, col0, data_root)
     if scope_val != nil {
       target_val := lsp_walk_dotted_value(scope_val, key_prefix[..last_dot])
       lsp_complete_data_keys(arena, items, target_val)
@@ -2006,8 +2083,6 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
   if scope != nil {
     lsp_complete_fields_of(arena, items, scope)
   }
-  data_root := lsp_parse_data_tolerant(arena, server, uri, doc.text, line0)
-  scope_val := lsp_enclosing_value(doc.text, line0, col0, data_root)
   lsp_complete_data_keys(arena, items, scope_val)
   return items
 }
@@ -2117,7 +2192,8 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
     if hcount == 0 { return json.push_null(arena) }
     rules := lsp_load_schema_for(arena, server, uri, doc.text)
     if rules == nil { return json.push_null(arena) }
-    field := lsp_data_key_rule_at(doc.text, line0, col0, rules)
+    def_root := lsp_parse_data_tolerant(arena, server, uri, doc.text, line0)
+    field := lsp_data_key_rule_at(doc.text, line0, col0, rules, def_root)
     if field == nil { return json.push_null(arena) }
     target_path := field.source_path
     if target_path.len == 0 { target_path = headers[0].resolved_path }
@@ -2406,7 +2482,10 @@ fn lsp_handle_code_action(arena: *mem.Arena, server: *LspServer, params: *const 
       if end_q == 0 || end_q >= rest.len { continue }
       missing_key := rest[..end_q]
       line := lsp_line_at(doc.text, line0)
-      scope := lsp_enclosing_rule(doc.text, line0, col0, rules)
+      data_root := lsp_parse_data_tolerant(arena, server, uri, doc.text, line0)
+      scope := lsp_enclosing_rule(doc.text, line0, col0, rules, data_root)
+      scope_val := lsp_enclosing_value(doc.text, line0, col0, data_root)
+      scope = lsp_narrow_union_scope(scope, scope_val)
       // If diagnostic points at a table key's line (`db {`), enter that table's rule.
       open_brace := bytes.find_byte(line, '{') catch line.len
       if open_brace < line.len {
@@ -2414,7 +2493,13 @@ fn lsp_handle_code_action(arena: *mem.Arena, server: *LspServer, params: *const 
         if k.len > 0 && k[k.len - 1] == '=' { k = lsp_trim_ws(k[..k.len - 1]) }
         if k.len > 0 {
           child := lsp_walk_dotted_field(scope, k)
-          if child != nil { scope = child }
+          if child != nil {
+            scope = child
+            if scope_val != nil {
+              child_val := lsp_walk_dotted_value(scope_val, k)
+              scope = lsp_narrow_union_scope(scope, child_val)
+            }
+          }
         }
       }
       field := lsp_find_field(scope, missing_key)

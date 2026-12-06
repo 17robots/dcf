@@ -2,6 +2,7 @@
 use "dcf"
 use "core/bytes"
 use "core/parse"
+use "heap/container/array"
 use "heap/encoding/json"
 use "core/io"
 use "std/console"
@@ -2422,6 +2423,340 @@ fn lsp_find_data_use_path_on_line(v: *const dcf.Value, target_line: usize) []con
   return ""
 }
 
+struct LspSymbolRef {
+  section: []const u8,
+  name: []const u8,
+}
+
+struct LspSpan {
+  line0: usize,
+  start0: usize,
+  end0: usize,
+}
+
+fn lsp_is_sym_char(c: u8) bool {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+fn lsp_is_direct_child(parent: *const dcf.Value, target: *const dcf.Value) bool {
+  if parent == nil || target == nil || parent.kind != dcf.Kind.Table { return false }
+  c := parent.first
+  for c != nil {
+    if c == target { return true }
+    c = c.next
+  }
+  return false
+}
+
+fn lsp_symbol_from_expr(expr: []const u8) LspSymbolRef {
+  if bytes.starts_with(expr, "ref.") {
+    rest := expr[4..]
+    end: usize = 0
+    for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
+    if end > 0 { return LspSymbolRef{ section: "resources", name: rest[..end] } }
+  } else if bytes.starts_with(expr, "input.") {
+    rest := expr[6..]
+    end: usize = 0
+    for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
+    if end > 0 { return LspSymbolRef{ section: "inputs", name: rest[..end] } }
+  } else if bytes.starts_with(expr, "data.") {
+    rest := expr[5..]
+    end: usize = 0
+    for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
+    if end > 0 { return LspSymbolRef{ section: "data", name: rest[..end] } }
+  } else if bytes.starts_with(expr, "locals.") {
+    rest := expr[7..]
+    end: usize = 0
+    for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
+    if end > 0 { return LspSymbolRef{ section: "locals", name: rest[..end] } }
+  } else if bytes.starts_with(expr, "local.") {
+    rest := expr[6..]
+    end: usize = 0
+    for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
+    if end > 0 { return LspSymbolRef{ section: "locals", name: rest[..end] } }
+  } else if bytes.starts_with(expr, "inputs.") {
+    rest := expr[7..]
+    end: usize = 0
+    for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
+    if end > 0 { return LspSymbolRef{ section: "inputs", name: rest[..end] } }
+  } else if bytes.starts_with(expr, "resources.") {
+    rest := expr[10..]
+    end: usize = 0
+    for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
+    if end > 0 { return LspSymbolRef{ section: "resources", name: rest[..end] } }
+  }
+  return LspSymbolRef{}
+}
+
+fn lsp_symbol_at(doc_text: []const u8, line0: usize, col0: usize, data_root: *const dcf.Value) LspSymbolRef {
+  if data_root == nil || data_root.kind != dcf.Kind.Table { return LspSymbolRef{} }
+  line := lsp_line_at(doc_text, line0)
+  if line.len == 0 { return LspSymbolRef{} }
+  pos := col0
+  if pos >= line.len { pos = line.len - 1 }
+
+  // 1. Inside `${ ... }`
+  open_idx := line.len
+  scan := pos
+  for {
+    if scan > 0 && line[scan - 1] == '$' && line[scan] == '{' {
+      open_idx = scan - 1
+      break
+    }
+    if scan + 1 < line.len && line[scan] == '$' && line[scan + 1] == '{' {
+      open_idx = scan
+      break
+    }
+    if line[scan] == '}' && scan < pos { break }
+    if scan == 0 { break }
+    scan -= 1
+  }
+  if open_idx < line.len {
+    close_idx := open_idx + 2
+    for close_idx < line.len && line[close_idx] != '}' { close_idx += 1 }
+    if close_idx < line.len && pos >= open_idx && pos <= close_idx {
+      expr := lsp_trim_ws(line[open_idx + 2..close_idx])
+      sym := lsp_symbol_from_expr(expr)
+      if sym.name.len > 0 { return sym }
+    }
+  }
+
+  // 2. On bare `$path` (e.g. `$locals.servers`)
+  start := pos
+  for start > 0 && lsp_is_ref_char(line[start - 1]) { start -= 1 }
+  if start > 0 && line[start - 1] == '$' {
+    end := pos
+    for end < line.len && lsp_is_ref_char(line[end]) { end += 1 }
+    if end > start {
+      sym := lsp_symbol_from_expr(line[start..end])
+      if sym.name.len > 0 { return sym }
+    }
+  } else if line[start] == '$' {
+    end := start + 1
+    for end < line.len && lsp_is_ref_char(line[end]) { end += 1 }
+    if end > start + 1 {
+      sym := lsp_symbol_from_expr(line[start + 1..end])
+      if sym.name.len > 0 { return sym }
+    }
+  }
+
+  // 3. On `depends_on = <res>` or `depends_on = [<res>, ...]`
+  eq_idx := line.len
+  for i in 0..line.len {
+    if line[i] == '=' {
+      eq_idx = i
+      break
+    }
+  }
+  if eq_idx < line.len && pos > eq_idx {
+    lhs := lsp_trim_ws(line[..eq_idx])
+    if bytes.equal(lhs, "depends_on") {
+      w := lsp_word_at(line, pos)
+      if w.len > 0 {
+        rtbl := dcf.get(data_root, "resources")
+        if rtbl.kind == dcf.Kind.Table && dcf.get(rtbl, w).kind != dcf.Kind.Missing {
+          return LspSymbolRef{ section: "resources", name: w }
+        }
+      }
+    }
+  }
+
+  // 4. At a declaration key directly inside `resources`, `inputs`, `locals`, or `data`
+  val_at := lsp_data_value_at(doc_text, line0, col0, data_root)
+  if val_at != nil && val_at.key.len > 0 {
+    sections: [4][]const u8 = ["resources", "inputs", "locals", "data"]
+    for sec in sections {
+      stbl := dcf.get(data_root, sec)
+      if lsp_is_direct_child(stbl, val_at) { return LspSymbolRef{ section: sec, name: val_at.key } }
+    }
+  }
+  return LspSymbolRef{}
+}
+
+fn lsp_push_span_unique(spans: *array.Array<LspSpan>, line0: usize, start0: usize, end0: usize) {
+  for s in spans.items {
+    if s.line0 == line0 && s.start0 == start0 && s.end0 == end0 { return }
+  }
+  array.push(spans, LspSpan{ line0: line0, start0: start0, end0: end0 })
+}
+
+fn lsp_match_prefix_sym(line: []const u8, pos: usize, prefix: []const u8, name: []const u8, out_start: *usize) bool {
+  if pos + prefix.len + name.len > line.len { return false }
+  if !bytes.equal(line[pos..pos + prefix.len], prefix) { return false }
+  ns := pos + prefix.len
+  ne := ns + name.len
+  if !bytes.equal(line[ns..ne], name) { return false }
+  if ne < line.len && lsp_is_sym_char(line[ne]) { return false }
+  out_start.* = ns
+  return true
+}
+
+fn lsp_collect_symbol_spans(
+  arena: *mem.Arena,
+  doc_text: []const u8,
+  data_root: *const dcf.Value,
+  sym: LspSymbolRef,
+  include_decl: bool,
+) []LspSpan {
+  spans := array.make<LspSpan>(arena)
+  if sym.section.len == 0 || sym.name.len == 0 { return spans.items }
+
+  if include_decl && data_root != nil && data_root.kind == dcf.Kind.Table {
+    stbl := dcf.get(data_root, sym.section)
+    if stbl.kind == dcf.Kind.Table {
+      decl := dcf.get(stbl, sym.name)
+      if decl.kind != dcf.Kind.Missing && decl.key_line > 0 {
+        dl0 := decl.key_line - 1
+        dc0: usize = 0
+        if decl.key_column > 0 { dc0 = decl.key_column - 1 }
+        lsp_push_span_unique(&spans, dl0, dc0, dc0 + sym.name.len)
+      }
+    }
+  }
+
+  line_start: usize = 0
+  line0: usize = 0
+  for line_start <= doc_text.len {
+    line_end := line_start
+    for line_end < doc_text.len && doc_text[line_end] != '\n' { line_end += 1 }
+    line := doc_text[line_start..line_end]
+
+    // Determine comment cutoff outside double quotes
+    code_end := line.len
+    in_q := false
+    ci: usize = 0
+    for ci < line.len {
+      if line[ci] == '"' && (ci == 0 || line[ci - 1] != '\\') {
+        in_q = !in_q
+      } else if !in_q && ci + 1 < line.len && line[ci] == '/' && line[ci + 1] == '/' {
+        code_end = ci
+        break
+      }
+      ci += 1
+    }
+    code := line[..code_end]
+
+    // Scan `${...}` and `$section.name` references
+    i: usize = 0
+    for i < code.len {
+      if code[i] == '$' && i + 1 < code.len && code[i + 1] == '{' {
+        ms: usize = 0
+        if bytes.equal(sym.section, "resources") && lsp_match_prefix_sym(code, i + 2, "ref.", sym.name, &ms) {
+          lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
+        } else if bytes.equal(sym.section, "inputs") && lsp_match_prefix_sym(code, i + 2, "input.", sym.name, &ms) {
+          lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
+        } else if bytes.equal(sym.section, "data") && lsp_match_prefix_sym(code, i + 2, "data.", sym.name, &ms) {
+          lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
+        } else if bytes.equal(sym.section, "locals") && (lsp_match_prefix_sym(code, i + 2, "locals.", sym.name, &ms) || lsp_match_prefix_sym(code, i + 2, "local.", sym.name, &ms)) {
+          lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
+        }
+        i += 2
+        continue
+      }
+      if code[i] == '$' && i + 1 < code.len && code[i + 1] != '{' {
+        ms: usize = 0
+        if bytes.equal(sym.section, "locals") && lsp_match_prefix_sym(code, i + 1, "locals.", sym.name, &ms) {
+          lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
+        } else if bytes.equal(sym.section, "inputs") && lsp_match_prefix_sym(code, i + 1, "inputs.", sym.name, &ms) {
+          lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
+        } else if bytes.equal(sym.section, "resources") && lsp_match_prefix_sym(code, i + 1, "resources.", sym.name, &ms) {
+          lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
+        } else if bytes.equal(sym.section, "data") && lsp_match_prefix_sym(code, i + 1, "data.", sym.name, &ms) {
+          lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
+        }
+      }
+      i += 1
+    }
+
+    // Scan `depends_on = ...` for resource references
+    if bytes.equal(sym.section, "resources") {
+      eq_idx := code.len
+      for k in 0..code.len {
+        if code[k] == '=' {
+          eq_idx = k
+          break
+        }
+      }
+      if eq_idx < code.len && bytes.equal(lsp_trim_ws(code[..eq_idx]), "depends_on") {
+        k := eq_idx + 1
+        for k < code.len {
+          if lsp_is_sym_char(code[k]) {
+            ws := k
+            for k < code.len && lsp_is_sym_char(code[k]) { k += 1 }
+            if bytes.equal(code[ws..k], sym.name) {
+              lsp_push_span_unique(&spans, line0, ws, k)
+            }
+          } else {
+            k += 1
+          }
+        }
+      }
+    }
+
+    if line_end >= doc_text.len { break }
+    line_start = line_end + 1
+    line0 += 1
+  }
+  return spans.items
+}
+
+fn lsp_handle_references(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
+  td := json.object_get(params, "textDocument")
+  pos := json.object_get(params, "position")
+  ctx := json.object_get(params, "context")
+  uri := json.get<[]const u8>(td, "uri") catch { return json.push_array(arena) }
+  line0 := json.get<usize>(pos, "line") catch 0
+  col0 := json.get<usize>(pos, "character") catch 0
+  include_decl := true
+  if json.is_object(ctx) {
+    include_decl = json.get<bool>(ctx, "includeDeclaration") catch true
+  }
+  doc := lsp_find_doc(server, uri)
+  locs := json.push_array(arena)
+  if doc == nil || lsp_is_schema_uri(uri) { return locs }
+  root := lsp_parse_data_tolerant(arena, server, uri, doc.text, line0)
+  sym := lsp_symbol_at(doc.text, line0, col0, root)
+  if sym.name.len == 0 { return locs }
+  spans := lsp_collect_symbol_spans(arena, doc.text, root, sym, include_decl)
+  for sp in spans {
+    loc := json.push_object(arena)
+    json.add_member(loc, "uri", json.push_string(arena, uri))
+    json.add_member(loc, "range", lsp_make_range(arena, sp.line0, sp.start0, sp.line0, sp.end0))
+    json.add(locs, loc)
+  }
+  return locs
+}
+
+fn lsp_handle_rename(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
+  td := json.object_get(params, "textDocument")
+  pos := json.object_get(params, "position")
+  uri := json.get<[]const u8>(td, "uri") catch { return json.push_null(arena) }
+  new_name := json.get<[]const u8>(params, "newName") catch { return json.push_null(arena) }
+  if new_name.len == 0 { return json.push_null(arena) }
+  line0 := json.get<usize>(pos, "line") catch 0
+  col0 := json.get<usize>(pos, "character") catch 0
+  doc := lsp_find_doc(server, uri)
+  if doc == nil || lsp_is_schema_uri(uri) { return json.push_null(arena) }
+  root := lsp_parse_data_tolerant(arena, server, uri, doc.text, line0)
+  sym := lsp_symbol_at(doc.text, line0, col0, root)
+  if sym.name.len == 0 { return json.push_null(arena) }
+  spans := lsp_collect_symbol_spans(arena, doc.text, root, sym, true)
+  if spans.len == 0 { return json.push_null(arena) }
+
+  edits := json.push_array(arena)
+  for sp in spans {
+    ed := json.push_object(arena)
+    json.add_member(ed, "range", lsp_make_range(arena, sp.line0, sp.start0, sp.line0, sp.end0))
+    json.add_member(ed, "newText", json.push_string(arena, new_name))
+    json.add(edits, ed)
+  }
+  changes := json.push_object(arena)
+  json.add_member(changes, uri, edits)
+  ws := json.push_object(arena)
+  json.add_member(ws, "changes", changes)
+  return ws
+}
+
 fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   td := json.object_get(params, "textDocument")
   pos := json.object_get(params, "position")
@@ -2900,6 +3235,8 @@ pub fn run_lsp() i32 {
       json.add_member(caps, "textDocumentSync", json.push_number(req_arena, "1"))
       json.add_member(caps, "hoverProvider", json.push_bool(req_arena, true))
       json.add_member(caps, "definitionProvider", json.push_bool(req_arena, true))
+      json.add_member(caps, "referencesProvider", json.push_bool(req_arena, true))
+      json.add_member(caps, "renameProvider", json.push_bool(req_arena, true))
       json.add_member(caps, "documentSymbolProvider", json.push_bool(req_arena, true))
       json.add_member(caps, "documentFormattingProvider", json.push_bool(req_arena, true))
       json.add_member(caps, "codeActionProvider", json.push_bool(req_arena, true))
@@ -2980,6 +3317,10 @@ pub fn run_lsp() i32 {
       lsp_send_result(req_arena, id, lsp_handle_completion(req_arena, &server, params))
     } else if bytes.equal(method, "textDocument/definition") {
       lsp_send_result(req_arena, id, lsp_handle_definition(req_arena, &server, params))
+    } else if bytes.equal(method, "textDocument/references") {
+      lsp_send_result(req_arena, id, lsp_handle_references(req_arena, &server, params))
+    } else if bytes.equal(method, "textDocument/rename") {
+      lsp_send_result(req_arena, id, lsp_handle_rename(req_arena, &server, params))
     } else if bytes.equal(method, "textDocument/documentSymbol") {
       lsp_send_result(req_arena, id, lsp_handle_document_symbol(req_arena, &server, params))
     } else if bytes.equal(method, "textDocument/formatting") {

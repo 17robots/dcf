@@ -2211,6 +2211,62 @@ def test_fallback_union_and_lsp_narrowing():
             def_ref = recv_lsp(proc)["result"]
             assert def_ref["range"]["start"]["line"] == 9, def_ref
 
+            # 11. Find All References & Safe Rename on resources, inputs, locals, and depends_on
+            ref_src4 = (
+                'inputs {\n'
+                '  region = "us-east-1"\n'
+                '}\n'
+                'locals {\n'
+                '  servers {\n'
+                '    web { size = "t3.small" }\n'
+                '  }\n'
+                '}\n'
+                'resources {\n'
+                '  vpc { cidr_block = "10.0.0.0/16" }\n'
+                '  srv {\n'
+                '    depends_on = [vpc]\n'
+                '    for_each = $locals.servers\n'
+                '    reg = "${input.region}"\n'
+                '    net = "${ref.vpc.vpc_id}"\n'
+                '  }\n'
+                '}\n'
+            )
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": ref_uri, "version": 4},
+                "contentChanges": [{"text": ref_src4}],
+            }})
+            _ = recv_lsp(proc)  # publishDiagnostics
+
+            # References from `vpc` declaration (line 9, col 3): decl + depends_on (line 11) + ${ref.vpc.vpc_id} (line 14)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 19, "method": "textDocument/references", "params": {
+                "textDocument": {"uri": ref_uri},
+                "position": {"line": 9, "character": 3},
+                "context": {"includeDeclaration": True},
+            }})
+            vpc_refs = recv_lsp(proc)["result"]
+            vpc_lines = sorted(r["range"]["start"]["line"] for r in vpc_refs)
+            assert vpc_lines == [9, 11, 14], vpc_refs
+
+            # Rename `vpc` -> `main_vpc` from `${ref.vpc.vpc_id}` usage (line 14, col 19)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 20, "method": "textDocument/rename", "params": {
+                "textDocument": {"uri": ref_uri},
+                "position": {"line": 14, "character": 19},
+                "newName": "main_vpc",
+            }})
+            ren_ws = recv_lsp(proc)["result"]
+            edits = ren_ws["changes"][ref_uri]
+            assert sorted(e["range"]["start"]["line"] for e in edits) == [9, 11, 14], edits
+            assert all(e["newText"] == "main_vpc" for e in edits), edits
+
+            # Rename `$locals.servers` -> `nodes` (line 12, col 24)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 21, "method": "textDocument/rename", "params": {
+                "textDocument": {"uri": ref_uri},
+                "position": {"line": 12, "character": 24},
+                "newName": "nodes",
+            }})
+            loc_edits = recv_lsp(proc)["result"]["changes"][ref_uri]
+            assert sorted(e["range"]["start"]["line"] for e in loc_edits) == [4, 12], loc_edits
+
             send_lsp(proc, {"jsonrpc": "2.0", "id": 10, "method": "shutdown", "params": None})
             assert recv_lsp(proc)["id"] == 10
             send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})

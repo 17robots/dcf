@@ -2,7 +2,7 @@
   "name": "dcf",
   "displayName": "DCF — Dyn Configuration Format",
   "description": "Official language support for DCF (.dcf and .schema.dcf): syntax highlighting, real-time schema diagnostics, hover docs, autocomplete, go-to-definition, quick-fixes, and canonical formatting via `dcf lsp`.",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "publisher": "17robots",
   "license": "MIT",
   "homepage": "https://github.com/17robots/dcf",

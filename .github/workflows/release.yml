@@ -63,7 +63,8 @@ jobs:
             fi
             rm -rf "$stage"
           done
-          (cd dist && sha256sum dcf-* > SHA256SUMS.txt)
+          ./editors/vscode/build-vsix.sh "dist/17robots.dcf-${VERSION}.vsix"
+          (cd dist && sha256sum dcf-* 17robots.dcf-*.vsix > SHA256SUMS.txt)
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

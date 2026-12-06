@@ -214,6 +214,20 @@ field type, including `dcf.Duration`, `dcf.Size`, optional pointers, maps
 (`[]dcf.MapEntry<T>`), and slices of structs such as `routes: []Route`,
 decodes natively.
 
+## Editor & IDE Extensions
+
+First-class syntax highlighting + built-in `dcf lsp` support is included in [`editors/`](editors/README.md):
+- **VS Code / Cursor / Windsurf**: `./editors/vscode/install.sh` (or install the release `.vsix` via `code --install-extension 17robots.dcf-*.vsix`)
+- **Neovim**: [`editors/neovim/`](editors/neovim/)
+- **Helix**: [`editors/helix/languages.toml`](editors/helix/languages.toml)
+- **Zed**: [`editors/zed/`](editors/zed/)
+
+## Quick Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/17robots/dcf/main/scripts/install.sh | bash
+```
+
 ## License
 
 MIT; see [LICENSE](LICENSE). `c/dcf.h` carries the same notice so it can be

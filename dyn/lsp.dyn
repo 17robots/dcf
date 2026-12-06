@@ -240,9 +240,7 @@ fn lsp_find_sibling_schema(arena: *mem.Arena, file_path: []const u8) []const u8 
   }
   dir := cli_path_dirname(file_path)
   fallback := resolve_relative_path(arena, file_path, "schema.dcf")
-  if dir.len > 0 && fs.is_file(fs.metadata(fallback) catch fs.Metadata{}) {
-    return "schema.dcf"
-  }
+  if dir.len > 0 && fs.is_file(fs.metadata(fallback) catch fs.Metadata{}) { return "schema.dcf" }
   return ""
 }
 
@@ -1428,6 +1426,81 @@ fn lsp_complete_data_keys(arena: *mem.Arena, items: *json.Value, scope_val: *con
   }
 }
 
+fn lsp_apply_prefixes_object(obj: *const json.Value) {
+  if !json.is_object(obj) { return }
+  m := obj.first
+  for m != nil {
+    if json.is_string(m) && m.key.len > 0 && m.text.len > 0 {
+      set_schema_prefix(m.key, m.text)
+    }
+    m = m.next
+  }
+}
+
+fn lsp_republish_all_docs(arena: *mem.Arena, server: *LspServer) {
+  cur := server.docs
+  for cur != nil {
+    lsp_publish_diagnostics(arena, server, cur.uri, cur.text)
+    cur = cur.next
+  }
+}
+
+fn lsp_complete_schema_dir(arena: *mem.Arena, items: *json.Value, base_dir: []const u8, subdir: []const u8) {
+  dir := base_dir
+  if subdir.len > 0 { dir = strings.format(arena, "{}/{}", base_dir, subdir) }
+  entries := fs.list(arena, dir) catch { return }
+  for e in entries {
+    if e.name.len == 0 || e.name[0] == '.' { continue }
+    full := strings.format(arena, "{}/{}", dir, e.name)
+    meta := fs.link_metadata(full) catch { continue }
+    if fs.is_directory(meta) && subdir.len == 0 {
+      // List 1-level nested schemas (e.g. operators/postgres, providers/aws)
+      lsp_complete_schema_dir(arena, items, base_dir, e.name)
+      continue
+    }
+    if fs.is_file(meta) && bytes.ends_with(e.name, ".schema.dcf") {
+      stem := e.name[..e.name.len - 11]
+      label := stem
+      if subdir.len > 0 { label = strings.format(arena, "{}/{}", subdir, stem) }
+      lsp_add_completion(arena, items, label, "17", full, "")
+    }
+  }
+}
+
+fn lsp_complete_schema_directive(arena: *mem.Arena, items: *json.Value, before: []const u8) bool {
+  trimmed := lsp_trim_ws(before)
+  if !bytes.starts_with(trimmed, "//@schema") { return false }
+  if trimmed.len <= 9 { return true }
+  if trimmed[9] != ' ' && trimmed[9] != '\t' { return false }
+  rest := lsp_trim_ws(trimmed[10..])
+  // Case 1: typing `$<prefix>/...` -> list schemas inside that prefix
+  if rest.len >= 2 && rest[0] == '$' {
+    slash: usize = rest.len
+    for i in 1..rest.len {
+      if rest[i] == '/' {
+        slash = i
+        break
+      }
+    }
+    if slash < rest.len {
+      pname := rest[1..slash]
+      base := lookup_schema_prefix(arena, pname)
+      if base.len > 0 {
+        lsp_complete_schema_dir(arena, items, base, "")
+      }
+      return true
+    }
+  }
+  // Case 2: typing after `//@schema ` or `//@schema $...` -> suggest registered `$prefix/`
+  prefixes: [64]SchemaPrefixPair
+  count := collect_all_schema_prefixes(arena, prefixes[..])
+  for i in 0..count {
+    label := strings.format(arena, "${}/", prefixes[i].name)
+    lsp_add_completion(arena, items, label, "19", prefixes[i].dir, "Registered DCF schema prefix")
+  }
+  return true
+}
+
 fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   items := json.push_array(arena)
   td := json.object_get(params, "textDocument")
@@ -1441,6 +1514,7 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
   prefix_end := col0
   if prefix_end > line.len { prefix_end = line.len }
   before := line[..prefix_end]
+  if lsp_complete_schema_directive(arena, items, before) { return items }
   if lsp_is_schema_uri(uri) {
     // Context-aware completion after `format `
     trimmed := lsp_trim_ws(before)
@@ -2007,6 +2081,11 @@ pub fn run_lsp() i32 {
     id := json.object_get(msg, "id")
     params := json.object_get(msg, "params")
     if bytes.equal(method, "initialize") {
+      init_opts := json.object_get(params, "initializationOptions")
+      if json.is_object(init_opts) {
+        lsp_apply_prefixes_object(json.object_get(init_opts, "prefixes"))
+        lsp_apply_prefixes_object(json.object_get(init_opts, "schemaPrefixes"))
+      }
       caps := json.push_object(req_arena)
       json.add_member(caps, "textDocumentSync", json.push_number(req_arena, "1"))
       json.add_member(caps, "hoverProvider", json.push_bool(req_arena, true))
@@ -2020,6 +2099,8 @@ pub fn run_lsp() i32 {
       json.add(triggers, json.push_string(req_arena, "="))
       json.add(triggers, json.push_string(req_arena, ":"))
       json.add(triggers, json.push_string(req_arena, "."))
+      json.add(triggers, json.push_string(req_arena, "$"))
+      json.add(triggers, json.push_string(req_arena, "/"))
       json.add_member(comp, "triggerCharacters", triggers)
       json.add_member(caps, "completionProvider", comp)
       info := json.push_object(req_arena)
@@ -2029,6 +2110,18 @@ pub fn run_lsp() i32 {
       json.add_member(res, "capabilities", caps)
       json.add_member(res, "serverInfo", info)
       lsp_send_result(req_arena, id, res)
+    } else if bytes.equal(method, "workspace/didChangeConfiguration") {
+      settings := json.object_get(params, "settings")
+      if json.is_object(settings) {
+        lsp_apply_prefixes_object(json.object_get(settings, "prefixes"))
+        lsp_apply_prefixes_object(json.object_get(settings, "schemaPrefixes"))
+        dcf_sec := json.object_get(settings, "dcf")
+        if json.is_object(dcf_sec) {
+          lsp_apply_prefixes_object(json.object_get(dcf_sec, "prefixes"))
+          lsp_apply_prefixes_object(json.object_get(dcf_sec, "schemaPrefixes"))
+        }
+        lsp_republish_all_docs(req_arena, &server)
+      }
     } else if bytes.equal(method, "shutdown") {
       server.shutdown = true
       lsp_send_result(req_arena, id, json.push_null(req_arena))

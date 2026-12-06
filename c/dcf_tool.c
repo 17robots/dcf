@@ -885,7 +885,47 @@ static char *normalize_path_c(const char *path) {
   return out;
 }
 
-static char *resolve_relative_path_c(const char *from_file, const char *target) {
+typedef struct {
+  char *name;
+  char *dir;
+} c_schema_prefix;
+
+static c_schema_prefix g_c_prefixes[64];
+static size_t g_c_prefix_count = 0;
+
+static int c_add_schema_prefix(const char *spec) {
+  if (!spec || g_c_prefix_count >= 64) return 0;
+  const char *eq = strchr(spec, '=');
+  if (!eq || eq == spec || !eq[1]) return 0;
+  size_t nlen = (size_t)(eq - spec);
+  size_t dlen = strlen(eq + 1);
+  char *name = (char *)malloc(nlen + 1);
+  char *dir = (char *)malloc(dlen + 1);
+  if (!name || !dir) { free(name); free(dir); return 0; }
+  memcpy(name, spec, nlen); name[nlen] = 0;
+  memcpy(dir, eq + 1, dlen + 1);
+  g_c_prefixes[g_c_prefix_count].name = name;
+  g_c_prefixes[g_c_prefix_count].dir = dir;
+  g_c_prefix_count++;
+  return 1;
+}
+
+static void c_free_schema_prefixes(void) {
+  for (size_t i = 0; i < g_c_prefix_count; i++) {
+    free(g_c_prefixes[i].name);
+    free(g_c_prefixes[i].dir);
+  }
+  g_c_prefix_count = 0;
+}
+
+static int c_file_exists(const char *path) {
+  if (!path || !path[0]) return 0;
+  FILE *f = fopen(path, "rb");
+  if (f) { fclose(f); return 1; }
+  return 0;
+}
+
+static char *c_expand_tilde(const char *target) {
   if (!target || !target[0]) return NULL;
   if (target[0] == '~' && (target[1] == '/' || target[1] == '\\')) {
     const char *home = getenv("HOME");
@@ -901,6 +941,134 @@ static char *resolve_relative_path_c(const char *from_file, const char *target) 
       free(joined);
       return norm;
     }
+  }
+  return normalize_path_c(target);
+}
+
+static char *c_lookup_schema_prefix(const char *name, size_t nlen) {
+  for (size_t i = 0; i < g_c_prefix_count; i++) {
+    if (strlen(g_c_prefixes[i].name) == nlen && memcmp(g_c_prefixes[i].name, name, nlen) == 0) {
+      return c_expand_tilde(g_c_prefixes[i].dir);
+    }
+  }
+  const char *env = getenv("DCF_SCHEMA_PREFIXES");
+  if (env && env[0]) {
+    const char *p = env;
+    while (*p) {
+      const char *end = p;
+      while (*end && *end != ':' && *end != ';' && *end != ',') end++;
+      const char *eq = p;
+      while (eq < end && *eq != '=') eq++;
+      if (eq > p && eq + 1 < end && (size_t)(eq - p) == nlen && memcmp(p, name, nlen) == 0) {
+        size_t vlen = (size_t)(end - (eq + 1));
+        char *tmp = (char *)malloc(vlen + 1);
+        if (!tmp) return NULL;
+        memcpy(tmp, eq + 1, vlen); tmp[vlen] = 0;
+        char *res = c_expand_tilde(tmp);
+        free(tmp);
+        return res;
+      }
+      p = *end ? end + 1 : end;
+    }
+  }
+  /* Check ~/.config/dcf/prefixes.dcf (or $XDG_CONFIG_HOME/dcf/prefixes.dcf) */
+  const char *xdg = getenv("XDG_CONFIG_HOME");
+  const char *home = getenv("HOME");
+  if (!home || !home[0]) home = getenv("USERPROFILE");
+  char *reg_path = NULL;
+  if (xdg && xdg[0]) {
+    size_t l = strlen(xdg) + 20;
+    reg_path = (char *)malloc(l);
+    if (reg_path) snprintf(reg_path, l, "%s/dcf/prefixes.dcf", xdg);
+  } else if (home && home[0]) {
+    size_t l = strlen(home) + 28;
+    reg_path = (char *)malloc(l);
+    if (reg_path) snprintf(reg_path, l, "%s/.config/dcf/prefixes.dcf", home);
+  }
+  if (reg_path) {
+    size_t rlen = 0;
+    char *rtxt = read_file(reg_path, &rlen);
+    free(reg_path);
+    if (rtxt) {
+      dcf_document *doc = NULL;
+      dcf_problem prob;
+      if (dcf_parse(rtxt, rlen, &doc, &prob) == DCF_OK && doc) {
+        char *kbuf = (char *)malloc(nlen + 1);
+        if (kbuf) {
+          memcpy(kbuf, name, nlen); kbuf[nlen] = 0;
+          const dcf_value *v = dcf_get(dcf_root(doc), kbuf);
+          free(kbuf);
+          if (v && v->kind == DCF_STRING) {
+            size_t slen = 0;
+            const char *s = dcf_string(v, &slen);
+            if (s && slen > 0) {
+              char *tmp = (char *)malloc(slen + 1);
+              if (tmp) {
+                memcpy(tmp, s, slen); tmp[slen] = 0;
+                char *res = c_expand_tilde(tmp);
+                free(tmp);
+                dcf_free(doc);
+                free(rtxt);
+                return res;
+              }
+            }
+          }
+        }
+        dcf_free(doc);
+      }
+      free(rtxt);
+    }
+  }
+  /* Convention fallback: ~/.<name>/schemas */
+  if (home && home[0]) {
+    size_t l = strlen(home) + nlen + 16;
+    char *conv = (char *)malloc(l);
+    if (conv) {
+      snprintf(conv, l, "%s/.%.*s/schemas", home, (int)nlen, name);
+      char *norm = normalize_path_c(conv);
+      free(conv);
+      return norm;
+    }
+  }
+  return NULL;
+}
+
+static char *resolve_relative_path_c(const char *from_file, const char *target) {
+  if (!target || !target[0]) return NULL;
+  if (target[0] == '$') {
+    const char *slash = target + 1;
+    while (*slash && *slash != '/' && *slash != '\\') slash++;
+    if (slash > target + 1 && *slash && slash[1]) {
+      size_t nlen = (size_t)(slash - (target + 1));
+      const char *rest = slash + 1;
+      char *base = c_lookup_schema_prefix(target + 1, nlen);
+      if (base && base[0]) {
+        size_t blen = strlen(base);
+        size_t rlen = strlen(rest);
+        char *joined = (char *)malloc(blen + 1 + rlen + 16);
+        if (!joined) { free(base); return NULL; }
+        snprintf(joined, blen + 1 + rlen + 16, "%s/%s", base, rest);
+        char *cand = normalize_path_c(joined);
+        if (!(rlen >= 4 && strcmp(rest + rlen - 4, ".dcf") == 0) && !c_file_exists(cand)) {
+          snprintf(joined, blen + 1 + rlen + 16, "%s/%s.schema.dcf", base, rest);
+          char *with_ext = normalize_path_c(joined);
+          if (c_file_exists(with_ext)) {
+            free(cand);
+            free(joined);
+            free(base);
+            return with_ext;
+          }
+          free(with_ext);
+        }
+        free(joined);
+        free(base);
+        return cand;
+      }
+      free(base);
+    }
+  }
+  if (target[0] == '~' && (target[1] == '/' || target[1] == '\\')) {
+    return c_expand_tilde(target);
   }
   if (is_abs_path_c(target)) return normalize_path_c(target);
   size_t dir_len = 0;
@@ -1101,6 +1269,7 @@ static int usage(void) {
 }
 
 int main(int argc, char **argv) {
+  atexit(c_free_schema_prefixes);
   if (argc < 2) return usage();
   const char *command = argv[1];
   if (strcmp(command, "version") == 0) {
@@ -1144,7 +1313,11 @@ int main(int argc, char **argv) {
   const char *files[64];
   size_t file_count = 0;
   for (int i = 2; i < argc; i++) {
-    if (strcmp(argv[i], "--schema") == 0) {
+    if (strcmp(argv[i], "--schema-prefix") == 0) {
+      if (i + 1 >= argc || !c_add_schema_prefix(argv[++i])) { c_free_schema_prefixes(); return usage(); }
+    } else if (strncmp(argv[i], "--schema-prefix=", 16) == 0) {
+      if (!c_add_schema_prefix(argv[i] + 16)) { c_free_schema_prefixes(); return usage(); }
+    } else if (strcmp(argv[i], "--schema") == 0) {
       if (i + 1 >= argc || schema_count >= 32) return usage();
       schema_paths[schema_count++] = argv[++i];
     } else if (!is_json && strcmp(argv[i], "--no-schema") == 0) {

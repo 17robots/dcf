@@ -19,8 +19,194 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: []const u8 = "0.6.1"
+const Version: []const u8 = "0.7.0"
 const MaxFile: usize = 64 * mem.MiB
+
+struct SchemaPrefixEntry {
+  name: []const u8,
+  dir: []const u8,
+  next: *SchemaPrefixEntry,
+}
+
+struct SchemaPrefixPair {
+  name: []const u8,
+  dir: []const u8,
+}
+
+g_prefix_arena: *mem.Arena = nil
+g_prefixes: *SchemaPrefixEntry = nil
+
+fn set_schema_prefix(name: []const u8, dir: []const u8) {
+  if name.len == 0 || dir.len == 0 { return }
+  if g_prefix_arena == nil { g_prefix_arena = mem.arena_alloc(0) }
+  cur := g_prefixes
+  for cur != nil {
+    if bytes.equal(cur.name, name) {
+      cur.dir = strings.clone(g_prefix_arena, dir)
+      return
+    }
+    cur = cur.next
+  }
+  e := mem.push<SchemaPrefixEntry>(g_prefix_arena)
+  e.name = strings.clone(g_prefix_arena, name)
+  e.dir = strings.clone(g_prefix_arena, dir)
+  e.next = g_prefixes
+  g_prefixes = e
+}
+
+fn user_home_dir(arena: *mem.Arena) []const u8 {
+  empty_h: []u8
+  home := process.environment(arena, "HOME") catch empty_h
+  if home.len == 0 {
+    home = process.environment(arena, "USERPROFILE") catch empty_h
+  }
+  return home
+}
+
+fn expand_tilde_path(arena: *mem.Arena, target: []const u8) []const u8 {
+  if target.len >= 2 && target[0] == '~' && (target[1] == '/' || target[1] == '\\') {
+    home := user_home_dir(arena)
+    if home.len > 0 {
+      return normalize_path(arena, strings.format(arena, "{}{}", home, target[1..]))
+    }
+  }
+  return target
+}
+
+fn prefixes_registry_path(arena: *mem.Arena) []const u8 {
+  empty_e: []u8
+  xdg := process.environment(arena, "XDG_CONFIG_HOME") catch empty_e
+  if xdg.len > 0 { return normalize_path(arena, strings.format(arena, "{}/dcf/prefixes.dcf", xdg)) }
+  home := user_home_dir(arena)
+  if home.len > 0 {
+    return normalize_path(arena, strings.format(arena, "{}/.config/dcf/prefixes.dcf", home))
+  }
+  appdata := process.environment(arena, "APPDATA") catch empty_e
+  if appdata.len > 0 {
+    return normalize_path(arena, strings.format(arena, "{}/dcf/prefixes.dcf", appdata))
+  }
+  return ""
+}
+
+fn find_prefix_in_env(arena: *mem.Arena, name: []const u8) []const u8 {
+  empty_e: []u8
+  raw := process.environment(arena, "DCF_SCHEMA_PREFIXES") catch empty_e
+  if raw.len == 0 { return "" }
+  pos: usize = 0
+  for pos < raw.len {
+    end := pos
+    for end < raw.len && raw[end] != ':' && raw[end] != ';' && raw[end] != ',' { end += 1 }
+    seg := raw[pos..end]
+    pos = end + 1
+    eq: usize = seg.len
+    for j in 0..seg.len {
+      if seg[j] == '=' {
+        eq = j
+        break
+      }
+    }
+    if eq > 0 && eq + 1 < seg.len && bytes.equal(seg[..eq], name) {
+      return expand_tilde_path(arena, seg[eq + 1..])
+    }
+  }
+  return ""
+}
+
+fn find_prefix_in_registry(arena: *mem.Arena, name: []const u8) []const u8 {
+  reg := prefixes_registry_path(arena)
+  if reg.len == 0 || !fs.exists(reg) { return "" }
+  src := fs.read_all(arena, reg, 256 * mem.KiB) catch { return "" }
+  problem: dcf.Problem
+  tree := dcf.parse_tree(arena, src, &problem) catch { return "" }
+  val := dcf.get(tree, name)
+  if val != nil && val.kind == dcf.Kind.String && val.text.len > 0 {
+    return expand_tilde_path(arena, val.text)
+  }
+  return ""
+}
+
+fn lookup_schema_prefix(arena: *mem.Arena, name: []const u8) []const u8 {
+  if name.len == 0 { return "" }
+  cur := g_prefixes
+  for cur != nil {
+    if bytes.equal(cur.name, name) { return expand_tilde_path(arena, cur.dir) }
+    cur = cur.next
+  }
+  from_env := find_prefix_in_env(arena, name)
+  if from_env.len > 0 { return from_env }
+  from_reg := find_prefix_in_registry(arena, name)
+  if from_reg.len > 0 { return from_reg }
+  // Convention fallback: ~/.<name>/schemas if it exists on disk.
+  home := user_home_dir(arena)
+  if home.len > 0 {
+    conv := normalize_path(arena, strings.format(arena, "{}/.{}/schemas", home, name))
+    if fs.exists(conv) { return conv }
+  }
+  return ""
+}
+
+fn has_prefix_name(items: []SchemaPrefixPair, count: usize, name: []const u8) bool {
+  for i in 0..count {
+    if bytes.equal(items[i].name, name) { return true }
+  }
+  return false
+}
+
+fn collect_all_schema_prefixes(arena: *mem.Arena, out: []SchemaPrefixPair) usize {
+  count: usize = 0
+  cur := g_prefixes
+  for cur != nil && count < out.len {
+    if !has_prefix_name(out, count, cur.name) {
+      out[count] = SchemaPrefixPair{ name: cur.name, dir: expand_tilde_path(arena, cur.dir) }
+      count += 1
+    }
+    cur = cur.next
+  }
+  empty_e: []u8
+  raw := process.environment(arena, "DCF_SCHEMA_PREFIXES") catch empty_e
+  pos: usize = 0
+  for pos < raw.len && count < out.len {
+    end := pos
+    for end < raw.len && raw[end] != ':' && raw[end] != ';' && raw[end] != ',' { end += 1 }
+    seg := raw[pos..end]
+    pos = end + 1
+    eq: usize = seg.len
+    for j in 0..seg.len {
+      if seg[j] == '=' {
+        eq = j
+        break
+      }
+    }
+    if eq > 0 && eq + 1 < seg.len {
+      k := seg[..eq]
+      v := expand_tilde_path(arena, seg[eq + 1..])
+      if !has_prefix_name(out, count, k) {
+        out[count] = SchemaPrefixPair{ name: k, dir: v }
+        count += 1
+      }
+    }
+  }
+  reg := prefixes_registry_path(arena)
+  if reg.len > 0 && fs.exists(reg) {
+    empty_s: []u8
+    src := fs.read_all(arena, reg, 256 * mem.KiB) catch empty_s
+    if src.len > 0 {
+      problem: dcf.Problem
+      tree := dcf.parse_tree(arena, src, &problem) catch nil
+      if tree != nil && tree.kind == dcf.Kind.Table {
+        m := tree.first
+        for m != nil && count < out.len {
+          if m.kind == dcf.Kind.String && m.key.len > 0 && m.text.len > 0 && !has_prefix_name(out, count, m.key) {
+            out[count] = SchemaPrefixPair{ name: m.key, dir: expand_tilde_path(arena, m.text) }
+            count += 1
+          }
+          m = m.next
+        }
+      }
+    }
+  }
+  return count
+}
 
 fn print_help() i32 {
   console.println("dcf {} — configuration language with schemas", Version)
@@ -34,7 +220,8 @@ fn print_help() i32 {
   console.println("  dcf json FILE [OVERLAY...] [--schema SCHEMA]... [--resolve] [--typed] [--safe-numbers] [--pretty]")
   console.println("  dcf fmt FILE [--check] [--write] [--schema]")
   console.println("  dcf json-schema SCHEMA")
-  console.println("  dcf lsp")
+  console.println("  dcf lsp [--schema-prefix NAME=DIR]...")
+  console.println("  dcf prefixes [list | set NAME DIR | rm NAME]")
   console.println("  dcf migrate-schema SCHEMA")
   console.println("  dcf version")
   console.println("  dcf help")
@@ -113,15 +300,30 @@ fn normalize_path(arena: *mem.Arena, path: []const u8) []const u8 {
 
 fn resolve_relative_path(arena: *mem.Arena, from_file: []const u8, target: []const u8) []const u8 {
   if target.len == 0 { return "" }
+  if target.len >= 3 && target[0] == '$' {
+    slash: usize = target.len
+    for i in 1..target.len {
+      if target[i] == '/' || target[i] == '\\' {
+        slash = i
+        break
+      }
+    }
+    if slash > 1 && slash + 1 < target.len {
+      prefix_name := target[1..slash]
+      rest := target[slash + 1..]
+      base := lookup_schema_prefix(arena, prefix_name)
+      if base.len > 0 {
+        cand := normalize_path(arena, strings.format(arena, "{}/{}", base, rest))
+        if !bytes.ends_with(rest, ".dcf") && !fs.exists(cand) {
+          with_schema := normalize_path(arena, strings.format(arena, "{}/{}.schema.dcf", base, rest))
+          if fs.exists(with_schema) { return with_schema }
+        }
+        return cand
+      }
+    }
+  }
   if target.len >= 2 && target[0] == '~' && (target[1] == '/' || target[1] == '\\') {
-    empty_h: []u8
-    home := process.environment(arena, "HOME") catch empty_h
-    if home.len == 0 {
-      home = process.environment(arena, "USERPROFILE") catch empty_h
-    }
-    if home.len > 0 {
-      return normalize_path(arena, strings.format(arena, "{}{}", home, target[1..]))
-    }
+    return expand_tilde_path(arena, target)
   }
   if is_abs_path(target) { return normalize_path(arena, target) }
   dir := cli_path_dirname(from_file)
@@ -1056,13 +1258,151 @@ fn migrate(arena: *mem.Arena, arguments: [][]const u8) i32 {
   return 0
 }
 
+fn cmd_prefixes(arena: *mem.Arena, arguments: [][]const u8) i32 {
+  if arguments.len == 0 || bytes.equal(arguments[0], "list") {
+    entries: [64]SchemaPrefixPair
+    count := collect_all_schema_prefixes(arena, entries[..])
+    if count == 0 {
+      console.println("(no schema prefixes registered in {})", prefixes_registry_path(arena))
+      return 0
+    }
+    for i in 0..count {
+      console.println("${} = {}", entries[i].name, entries[i].dir)
+    }
+    return 0
+  }
+  sub := arguments[0]
+  reg := prefixes_registry_path(arena)
+  if reg.len == 0 {
+    console.eprintln("dcf: cannot determine config directory (HOME / XDG_CONFIG_HOME unset)")
+    return 1
+  }
+  if bytes.equal(sub, "set") {
+    if arguments.len != 3 {
+      console.eprintln("usage: dcf prefixes set <name> <dir>")
+      return 2
+    }
+    name := arguments[1]
+    dir := expand_tilde_path(arena, arguments[2])
+    reg_dir := cli_path_dirname(reg)
+    if reg_dir.len > 0 {
+      _ = fs.make_directory_all(reg_dir) catch {}
+    }
+    out: builder.Builder
+    builder.append(arena, &out, "// Schema prefixes for dcf check & dcf lsp (usage: //@schema $<name>/<schema>)\n")
+    wrote := false
+    if fs.exists(reg) {
+      empty_s: []u8
+      src := fs.read_all(arena, reg, 256 * mem.KiB) catch empty_s
+      if src.len > 0 {
+        problem: dcf.Problem
+        tree := dcf.parse_tree(arena, src, &problem) catch nil
+        if tree != nil && tree.kind == dcf.Kind.Table {
+          m := tree.first
+          for m != nil {
+            if m.kind == dcf.Kind.String && m.key.len > 0 {
+              if bytes.equal(m.key, name) {
+                builder.append(arena, &out, strings.format(arena, "{} = \"{}\"\n", name, dir))
+                wrote = true
+              } else {
+                builder.append(arena, &out, strings.format(arena, "{} = \"{}\"\n", m.key, m.text))
+              }
+            }
+            m = m.next
+          }
+        }
+      }
+    }
+    if !wrote {
+      builder.append(arena, &out, strings.format(arena, "{} = \"{}\"\n", name, dir))
+    }
+    fs.write_all(reg, builder.bytes(&out)) catch err {
+      console.eprintln("dcf: cannot write {}: {}", reg, err)
+      return 1
+    }
+    console.println("registered ${} -> {} in {}", name, dir, reg)
+    return 0
+  }
+  if bytes.equal(sub, "rm") || bytes.equal(sub, "delete") {
+    if arguments.len != 2 {
+      console.eprintln("usage: dcf prefixes rm <name>")
+      return 2
+    }
+    name := arguments[1]
+    if !fs.exists(reg) { return 0 }
+    out: builder.Builder
+    builder.append(arena, &out, "// Schema prefixes for dcf check & dcf lsp (usage: //@schema $<name>/<schema>)\n")
+    empty_s: []u8
+    src := fs.read_all(arena, reg, 256 * mem.KiB) catch empty_s
+    if src.len > 0 {
+      problem: dcf.Problem
+      tree := dcf.parse_tree(arena, src, &problem) catch nil
+      if tree != nil && tree.kind == dcf.Kind.Table {
+        m := tree.first
+        for m != nil {
+          if m.kind == dcf.Kind.String && m.key.len > 0 && !bytes.equal(m.key, name) {
+            builder.append(arena, &out, strings.format(arena, "{} = \"{}\"\n", m.key, m.text))
+          }
+          m = m.next
+        }
+      }
+    }
+    fs.write_all(reg, builder.bytes(&out)) catch err {
+      console.eprintln("dcf: cannot write {}: {}", reg, err)
+      return 1
+    }
+    console.println("removed ${} from {}", name, reg)
+    return 0
+  }
+  console.eprintln("usage: dcf prefixes [list | set <name> <dir> | rm <name>]")
+  return 2
+}
+
+fn parse_schema_prefix_arg(spec: []const u8) bool {
+  eq: usize = spec.len
+  for i in 0..spec.len {
+    if spec[i] == '=' {
+      eq = i
+      break
+    }
+  }
+  if eq == 0 || eq + 1 >= spec.len { return false }
+  set_schema_prefix(spec[..eq], spec[eq + 1..])
+  return true
+}
+
 fn main() i32 {
   program := process.start()
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   if program.args.len < 2 { return usage() }
   command := program.args[1]
-  rest := program.args[2..]
+  raw_rest := program.args[2..]
+  filtered := mem.push_array<[]const u8>(arena, raw_rest.len)
+  fcount: usize = 0
+  ai: usize = 0
+  for ai < raw_rest.len {
+    if bytes.equal(raw_rest[ai], "--schema-prefix") {
+      if ai + 1 >= raw_rest.len || !parse_schema_prefix_arg(raw_rest[ai + 1]) {
+        console.eprintln("dcf: --schema-prefix expects NAME=DIR")
+        return 2
+      }
+      ai += 2
+      continue
+    }
+    if bytes.starts_with(raw_rest[ai], "--schema-prefix=") {
+      if !parse_schema_prefix_arg(raw_rest[ai][16..]) {
+        console.eprintln("dcf: --schema-prefix expects NAME=DIR")
+        return 2
+      }
+      ai += 1
+      continue
+    }
+    filtered[fcount] = raw_rest[ai]
+    fcount += 1
+    ai += 1
+  }
+  rest := filtered[..fcount]
   if bytes.equal(command, "check") { return check_or_json(arena, rest, false) }
   if bytes.equal(command, "resolve") { return cmd_resolve(arena, rest) }
   if bytes.equal(command, "schema") { return check_schema(arena, rest) }
@@ -1072,6 +1412,7 @@ fn main() i32 {
   if bytes.equal(command, "fmt") { return cmd_fmt(arena, rest) }
   if bytes.equal(command, "json-schema") { return cmd_json_schema(arena, rest) }
   if bytes.equal(command, "lsp") { return run_lsp() }
+  if bytes.equal(command, "prefixes") { return cmd_prefixes(arena, rest) }
   if bytes.equal(command, "migrate-schema") { return migrate(arena, rest) }
   if bytes.equal(command, "version") || bytes.equal(command, "--version") || bytes.equal(command, "-V") {
     console.println("dcf {}", Version)

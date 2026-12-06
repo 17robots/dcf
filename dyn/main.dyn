@@ -18,7 +18,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: []const u8 = "0.12.1"
+const Version: []const u8 = "0.12.2"
 const MaxFile: usize = 64 * mem.MiB
 
 struct SchemaPrefixEntry {

@@ -3359,7 +3359,17 @@ pub fn run_lsp() i32 {
     } else if bytes.equal(method, "textDocument/didClose") {
       td := json.object_get(params, "textDocument")
       uri := json.get<[]const u8>(td, "uri") catch ""
-      if uri.len > 0 { lsp_remove_doc(&server, uri) }
+      if uri.len > 0 {
+        lsp_remove_doc(&server, uri)
+        notif := json.push_object(req_arena)
+        json.add_member(notif, "jsonrpc", json.push_string(req_arena, "2.0"))
+        json.add_member(notif, "method", json.push_string(req_arena, "textDocument/publishDiagnostics"))
+        np := json.push_object(req_arena)
+        json.add_member(np, "uri", json.push_string(req_arena, uri))
+        json.add_member(np, "diagnostics", json.push_array(req_arena))
+        json.add_member(notif, "params", np)
+        lsp_write_message(req_arena, notif)
+      }
     } else if bytes.equal(method, "textDocument/hover") {
       lsp_send_result(req_arena, id, lsp_handle_hover(req_arena, &server, params))
     } else if bytes.equal(method, "textDocument/completion") {

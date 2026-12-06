@@ -2080,6 +2080,81 @@ def test_fallback_union_and_lsp_narrowing():
             h_ec2 = recv_lsp(proc)["result"]["contents"]["value"]
             assert "Amazon Machine Image ID" in h_ec2, h_ec2
 
+            # 8. Hover on //@schema shows root fields BEFORE type aliases
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 11, "method": "textDocument/hover", "params": {
+                "textDocument": {"uri": lsp_uri}, "position": {"line": 0, "character": 12}
+            }})
+            h_sch = recv_lsp(proc)["result"]["contents"]["value"]
+            assert "resources:" in h_sch and "type AwsVpc" in h_sch, h_sch
+            assert h_sch.index("resources:") < h_sch.index("type AwsVpc"), h_sch
+
+            # 9. $path and ${...} reference completion
+            ref_path = root / "lsp_refs.dcf"
+            ref_src = (
+                'inputs {\n'
+                '  region = "us-east-1"\n'
+                '}\n'
+                'locals {\n'
+                '  servers {\n'
+                '    web { size = "t3.small" }\n'
+                '  }\n'
+                '}\n'
+                'resources {\n'
+                '  vpc { cidr_block = "10.0.0.0/16" }\n'
+                '  srv {\n'
+                '    for_each = $locals.\n'
+                '  }\n'
+                '}\n'
+            )
+            ref_path.write_text(ref_src, encoding="utf-8")
+            ref_uri = ref_path.as_uri()
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": ref_uri, "languageId": "dcf", "version": 1, "text": ref_src}
+            }})
+            _ = recv_lsp(proc)  # publishDiagnostics
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 12, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": ref_uri}, "position": {"line": 11, "character": 23}
+            }})
+            loc_items = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "servers" in loc_items, loc_items
+
+            ref_src2 = (
+                'inputs {\n'
+                '  region = "us-east-1"\n'
+                '}\n'
+                'locals {\n'
+                '  servers {\n'
+                '    web { size = "t3.small" }\n'
+                '  }\n'
+                '}\n'
+                'resources {\n'
+                '  vpc { cidr_block = "10.0.0.0/16" }\n'
+                '  srv {\n'
+                '    for_each = $locals.servers\n'
+                '    reg = "${input.}"\n'
+                '    net = "${ref.}"\n'
+                '  }\n'
+                '}\n'
+            )
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": ref_uri, "version": 2},
+                "contentChanges": [{"text": ref_src2}],
+            }})
+            _ = recv_lsp(proc)  # publishDiagnostics
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 13, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": ref_uri}, "position": {"line": 12, "character": 19}
+            }})
+            inp_items = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "region" in inp_items, inp_items
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 14, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": ref_uri}, "position": {"line": 13, "character": 17}
+            }})
+            ref_items = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "vpc" in ref_items, ref_items
+
             send_lsp(proc, {"jsonrpc": "2.0", "id": 10, "method": "shutdown", "params": None})
             assert recv_lsp(proc)["id"] == 10
             send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})

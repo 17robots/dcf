@@ -917,28 +917,31 @@ fn lsp_schema_preview(arena: *mem.Arena, label: []const u8, rules: *const dcf.Sc
   strings.append(arena, &out, "`\n```dcf\n")
   shown: usize = 0
   total: usize = 0
-  a := rules.aliases
-  for a != nil {
-    total += 1
-    if shown < 4 {
-      strings.append(arena, &out, "type ")
-      strings.append(arena, &out, a.name)
-      strings.append(arena, &out, " = ")
-      lsp_append_rule_type(arena, &out, a.rule)
-      strings.append(arena, &out, "\n")
-      shown += 1
-    }
-    a = a.next
-  }
+  // Show root fields first so top-level document keys are visible immediately without scrolling.
   f := rules.root.fields
   for f != nil {
     total += 1
-    if shown < 14 {
+    if shown < 16 {
       strings.append(arena, &out, lsp_rule_summary(arena, f))
       strings.append(arena, &out, "\n")
       shown += 1
     }
     f = f.next
+  }
+  alias_shown: usize = 0
+  a := rules.aliases
+  for a != nil {
+    total += 1
+    if alias_shown < 4 {
+      strings.append(arena, &out, "type ")
+      strings.append(arena, &out, a.name)
+      strings.append(arena, &out, " = ")
+      lsp_append_rule_type(arena, &out, a.rule)
+      strings.append(arena, &out, "\n")
+      alias_shown += 1
+      shown += 1
+    }
+    a = a.next
   }
   if total > shown {
     strings.append(arena, &out, strings.format(arena, "// ... {} more\n", total - shown))
@@ -2006,6 +2009,61 @@ fn lsp_complete_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u
   return items
 }
 
+fn lsp_complete_dollar_ref(arena: *mem.Arena, items: *json.Value, rhs: []const u8, data_root: *const dcf.Value) bool {
+  if data_root == nil || data_root.kind != dcf.Kind.Table || rhs.len == 0 { return false }
+  ref_expr: []const u8 = ""
+  is_interp := false
+  // Case 1: unclosed `${...` interpolation anywhere in rhs (e.g. `$"${locals.` or `"${ref.`)
+  last_open := rhs.len
+  i: usize = 0
+  for i + 1 < rhs.len {
+    if rhs[i] == '$' && rhs[i + 1] == '{' {
+      last_open = i
+    }
+    i += 1
+  }
+  if last_open < rhs.len {
+    after_open := rhs[last_open + 2..]
+    has_close := false
+    for c in after_open {
+      if c == '}' {
+        has_close = true
+        break
+      }
+    }
+    if !has_close {
+      ref_expr = lsp_trim_ws(after_open)
+      is_interp = true
+    }
+  }
+  // Case 2: bare `$path` reference (e.g. `$` or `$locals.` or `$locals.ser`)
+  if !is_interp {
+    if rhs[0] != '$' { return false }
+    if rhs.len > 1 && rhs[1] == '"' { return false }
+    ref_expr = rhs[1..]
+  }
+  last_dot := ref_expr.len
+  for j in 0..ref_expr.len {
+    if ref_expr[j] == '.' { last_dot = j }
+  }
+  target: *const dcf.Value = data_root
+  if last_dot < ref_expr.len {
+    parent_path := lsp_trim_ws(ref_expr[..last_dot])
+    target = lsp_walk_dotted_value(data_root, parent_path)
+    if (target == nil || target.kind != dcf.Kind.Table) && is_interp {
+      // Friendly template aliases (`${input.*}` -> `inputs`, `${ref.*}` -> `resources`)
+      if bytes.equal(parent_path, "input") {
+        target = dcf.get(data_root, "inputs")
+      } else if bytes.equal(parent_path, "ref") {
+        target = dcf.get(data_root, "resources")
+      }
+    }
+  }
+  if target == nil || target.kind != dcf.Kind.Table { return true }
+  lsp_complete_data_keys(arena, items, target)
+  return true
+}
+
 fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   items := json.push_array(arena)
   td := json.object_get(params, "textDocument")
@@ -2037,10 +2095,15 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
       return items
     }
   }
-  // Find active segment on this line after the last '{' or ',' before cursor.
+  // Find active segment on this line after the last unquoted '{' or ',' before cursor.
   seg_start: usize = 0
+  in_quote := false
   for i in 0..before.len {
-    if before[i] == '{' || before[i] == ',' { seg_start = i + 1 }
+    if before[i] == '"' && (i == 0 || before[i - 1] != '\\') {
+      in_quote = !in_quote
+    } else if !in_quote && (before[i] == '{' || before[i] == ',') {
+      seg_start = i + 1
+    }
   }
   seg := before[seg_start..]
   // Value completion if '=' appears in this segment before cursor.
@@ -2052,6 +2115,8 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
     }
   }
   if eq_pos < seg.len {
+    rhs := lsp_trim_ws(seg[eq_pos + 1..])
+    if lsp_complete_dollar_ref(arena, items, rhs, data_root) { return items }
     if raw_scope != nil {
       lhs := lsp_trim_ws(seg[..eq_pos])
       if raw_scope.accepts == dcf.Type.Union && raw_scope.tag_key.len > 0 && bytes.equal(lhs, raw_scope.tag_key) {

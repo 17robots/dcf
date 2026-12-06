@@ -2155,6 +2155,62 @@ def test_fallback_union_and_lsp_narrowing():
             ref_items = {item["label"] for item in recv_lsp(proc)["result"]}
             assert "vpc" in ref_items, ref_items
 
+            # 10. Hover, Go-to-Definition, and broken-ref warning diagnostics on $path and ${ref.*} / ${input.*}
+            ref_src3 = (
+                'inputs {\n'
+                '  region = "us-east-1"\n'
+                '}\n'
+                'locals {\n'
+                '  servers {\n'
+                '    web { size = "t3.small" }\n'
+                '  }\n'
+                '}\n'
+                'resources {\n'
+                '  vpc { cidr_block = "10.0.0.0/16" }\n'
+                '  srv {\n'
+                '    for_each = $locals.servers\n'
+                '    reg = "${input.region}"\n'
+                '    net = "${ref.vpc.vpc_id}"\n'
+                '    bad = "${ref.ghost.id}"\n'
+                '  }\n'
+                '}\n'
+            )
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": ref_uri, "version": 3},
+                "contentChanges": [{"text": ref_src3}],
+            }})
+            diag_msg = recv_lsp(proc)  # publishDiagnostics
+            diag_texts = [d["message"] for d in diag_msg["params"]["diagnostics"]]
+            assert any('unknown resource reference "ghost"' in m for m in diag_texts), diag_texts
+
+            # Hover on $locals.servers (line 11, col 24)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 15, "method": "textDocument/hover", "params": {
+                "textDocument": {"uri": ref_uri}, "position": {"line": 11, "character": 24}
+            }})
+            h_loc = recv_lsp(proc)["result"]["contents"]["value"]
+            assert "t3.small" in h_loc, h_loc
+
+            # Hover on ${ref.vpc.vpc_id} (line 13, col 19)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 16, "method": "textDocument/hover", "params": {
+                "textDocument": {"uri": ref_uri}, "position": {"line": 13, "character": 19}
+            }})
+            h_ref = recv_lsp(proc)["result"]["contents"]["value"]
+            assert "10.0.0.0/16" in h_ref, h_ref
+
+            # Go-to-definition on $locals.servers -> line 4 (`servers {`)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 17, "method": "textDocument/definition", "params": {
+                "textDocument": {"uri": ref_uri}, "position": {"line": 11, "character": 24}
+            }})
+            def_loc = recv_lsp(proc)["result"]
+            assert def_loc["range"]["start"]["line"] == 4, def_loc
+
+            # Go-to-definition on ${ref.vpc.vpc_id} -> line 9 (`vpc {`)
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 18, "method": "textDocument/definition", "params": {
+                "textDocument": {"uri": ref_uri}, "position": {"line": 13, "character": 19}
+            }})
+            def_ref = recv_lsp(proc)["result"]
+            assert def_ref["range"]["start"]["line"] == 9, def_ref
+
             send_lsp(proc, {"jsonrpc": "2.0", "id": 10, "method": "shutdown", "params": None})
             assert recv_lsp(proc)["id"] == 10
             send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})

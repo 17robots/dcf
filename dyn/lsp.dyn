@@ -2,7 +2,6 @@
 use "dcf"
 use "core/bytes"
 use "core/parse"
-use builder "heap/strings"
 use "heap/encoding/json"
 use "core/io"
 use "std/console"
@@ -85,7 +84,7 @@ fn lsp_write_message(arena: *mem.Arena, value: *const json.Value) {
 }
 
 fn lsp_read_line(arena: *mem.Arena, reader: io.Reader, eof: *bool) []const u8 {
-  line: builder.Builder
+  line: strings.Builder
   one: [1]u8
   for {
     n := io.read(reader, one[..]) catch {
@@ -94,14 +93,14 @@ fn lsp_read_line(arena: *mem.Arena, reader: io.Reader, eof: *bool) []const u8 {
     }
     if n == 0 {
       eof.* = true
-      return builder.bytes(&line)
+      return strings.bytes(&line)
     }
     if one[0] == '\n' {
-      text := builder.bytes(&line)
+      text := strings.bytes(&line)
       if text.len > 0 && text[text.len - 1] == '\r' { text = text[..text.len - 1] }
       return text
     }
-    builder.append(arena, &line, one[..])
+    strings.append(arena, &line, one[..])
   }
 }
 
@@ -140,7 +139,7 @@ fn lsp_is_schema_uri(uri: []const u8) bool {
 fn uri_to_path(arena: *mem.Arena, uri: []const u8) []const u8 {
   raw := uri
   if bytes.starts_with(raw, "file://") { raw = raw[7..] }
-  out: builder.Builder
+  out: strings.Builder
   i: usize = 0
   for i < raw.len {
     if raw[i] == '%' && i + 2 < raw.len {
@@ -148,15 +147,15 @@ fn uri_to_path(arena: *mem.Arena, uri: []const u8) []const u8 {
       lo := lsp_hex(raw[i + 2])
       if hi < 16 && lo < 16 {
         b: [1]u8 = [#cast(u8, hi * 16 + lo)]
-        builder.append(arena, &out, b[..])
+        strings.append(arena, &out, b[..])
         i += 3
         continue
       }
     }
-    builder.append(arena, &out, raw[i..i + 1])
+    strings.append(arena, &out, raw[i..i + 1])
     i += 1
   }
-  decoded := builder.bytes(&out)
+  decoded := strings.bytes(&out)
   // Windows file URIs look like file:///C:/path -> /C:/path; strip leading '/'.
   if decoded.len >= 3 && decoded[0] == '/' && bytes.ascii_is_alpha(decoded[1]) && decoded[2] == ':' {
     return decoded[1..]
@@ -783,91 +782,91 @@ fn lsp_enclosing_rule(text: []const u8, line0: usize, col0: usize, rules: *const
   return stack[top]
 }
 
-fn lsp_append_rule_type(arena: *mem.Arena, out: *builder.Builder, rule: *const dcf.Rule) {
+fn lsp_append_rule_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dcf.Rule) {
   if rule.alias_name.len > 0 {
-    builder.append(arena, out, rule.alias_name)
+    strings.append(arena, out, rule.alias_name)
     return
   }
   if rule.one_of != nil {
     c := rule.one_of.first
     for c != nil {
-      if c != rule.one_of.first { builder.append(arena, out, " | ") }
-      builder.append(arena, out, c.text)
+      if c != rule.one_of.first { strings.append(arena, out, " | ") }
+      strings.append(arena, out, c.text)
       c = c.next
     }
     return
   }
   case rule.accepts {
     dcf.Type.List => {
-      builder.append(arena, out, "[")
+      strings.append(arena, out, "[")
       if rule.item != nil { lsp_append_rule_type(arena, out, rule.item) }
-      builder.append(arena, out, "]")
+      strings.append(arena, out, "]")
     }
     dcf.Type.Map => {
-      builder.append(arena, out, "map ")
+      strings.append(arena, out, "map ")
       if rule.key_rule != nil {
-        builder.append(arena, out, "(")
+        strings.append(arena, out, "(")
         lsp_append_rule_type(arena, out, rule.key_rule)
         if rule.key_rule.format != dcf.Format.None {
-          builder.append(arena, out, " format ")
-          builder.append(arena, out, dcf.format_name(rule.key_rule.format))
+          strings.append(arena, out, " format ")
+          strings.append(arena, out, dcf.format_name(rule.key_rule.format))
         }
-        builder.append(arena, out, ") ")
+        strings.append(arena, out, ") ")
       }
-      builder.append(arena, out, "{ ")
+      strings.append(arena, out, "{ ")
       if rule.value != nil { lsp_append_rule_type(arena, out, rule.value) }
-      builder.append(arena, out, " }")
+      strings.append(arena, out, " }")
     }
     dcf.Type.Union => {
       v := rule.variants
       for v != nil {
-        if v != rule.variants { builder.append(arena, out, " | ") }
+        if v != rule.variants { strings.append(arena, out, " | ") }
         if v.alias_name.len > 0 {
-          builder.append(arena, out, v.alias_name)
+          strings.append(arena, out, v.alias_name)
         } else if v.accepts == dcf.Type.Table && rule.tag_key.len > 0 {
           tag_rule := lsp_find_field(v, rule.tag_key)
-          builder.append(arena, out, "{ ")
-          builder.append(arena, out, rule.tag_key)
-          builder.append(arena, out, ": ")
+          strings.append(arena, out, "{ ")
+          strings.append(arena, out, rule.tag_key)
+          strings.append(arena, out, ": ")
           if tag_rule != nil && tag_rule.one_of != nil && tag_rule.one_of.first != nil {
-            builder.append(arena, out, tag_rule.one_of.first.text)
+            strings.append(arena, out, tag_rule.one_of.first.text)
           } else {
-            builder.append(arena, out, "...")
+            strings.append(arena, out, "...")
           }
-          builder.append(arena, out, ", ... }")
+          strings.append(arena, out, ", ... }")
         } else {
           lsp_append_rule_type(arena, out, v)
         }
         v = v.next
       }
     }
-    _ => { builder.append(arena, out, dcf.type_name(rule.accepts)) }
+    _ => { strings.append(arena, out, dcf.type_name(rule.accepts)) }
   }
 }
 
 fn lsp_rule_summary(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
-  out: builder.Builder
-  builder.append(arena, &out, rule.name)
-  if rule.optional { builder.append(arena, &out, "?") }
-  builder.append(arena, &out, ": ")
+  out: strings.Builder
+  strings.append(arena, &out, rule.name)
+  if rule.optional { strings.append(arena, &out, "?") }
+  strings.append(arena, &out, ": ")
   lsp_append_rule_type(arena, &out, rule)
   if rule.default != nil {
-    builder.append(arena, &out, " = ")
-    builder.append(arena, &out, value_text(arena, rule.default))
+    strings.append(arena, &out, " = ")
+    strings.append(arena, &out, value_text(arena, rule.default))
   }
   if rule.min != nil {
-    builder.append(arena, &out, " min ")
-    builder.append(arena, &out, rule.min.text)
+    strings.append(arena, &out, " min ")
+    strings.append(arena, &out, rule.min.text)
   }
   if rule.max != nil {
-    builder.append(arena, &out, " max ")
-    builder.append(arena, &out, rule.max.text)
+    strings.append(arena, &out, " max ")
+    strings.append(arena, &out, rule.max.text)
   }
   if rule.format != dcf.Format.None {
-    builder.append(arena, &out, " format ")
-    builder.append(arena, &out, dcf.format_name(rule.format))
+    strings.append(arena, &out, " format ")
+    strings.append(arena, &out, dcf.format_name(rule.format))
   }
-  return builder.bytes(&out)
+  return strings.bytes(&out)
 }
 
 // Resolves the schema rule for the key hovered/clicked on `line` at `col0`.
@@ -912,21 +911,21 @@ fn lsp_data_key_rule_at(doc_text: []const u8, line0: usize, col0: usize, rules: 
 }
 
 fn lsp_schema_preview(arena: *mem.Arena, label: []const u8, rules: *const dcf.Schema) []const u8 {
-  out: builder.Builder
-  builder.append(arena, &out, "**Schema** `")
-  builder.append(arena, &out, label)
-  builder.append(arena, &out, "`\n```dcf\n")
+  out: strings.Builder
+  strings.append(arena, &out, "**Schema** `")
+  strings.append(arena, &out, label)
+  strings.append(arena, &out, "`\n```dcf\n")
   shown: usize = 0
   total: usize = 0
   a := rules.aliases
   for a != nil {
     total += 1
     if shown < 4 {
-      builder.append(arena, &out, "type ")
-      builder.append(arena, &out, a.name)
-      builder.append(arena, &out, " = ")
+      strings.append(arena, &out, "type ")
+      strings.append(arena, &out, a.name)
+      strings.append(arena, &out, " = ")
       lsp_append_rule_type(arena, &out, a.rule)
-      builder.append(arena, &out, "\n")
+      strings.append(arena, &out, "\n")
       shown += 1
     }
     a = a.next
@@ -935,17 +934,17 @@ fn lsp_schema_preview(arena: *mem.Arena, label: []const u8, rules: *const dcf.Sc
   for f != nil {
     total += 1
     if shown < 14 {
-      builder.append(arena, &out, lsp_rule_summary(arena, f))
-      builder.append(arena, &out, "\n")
+      strings.append(arena, &out, lsp_rule_summary(arena, f))
+      strings.append(arena, &out, "\n")
       shown += 1
     }
     f = f.next
   }
   if total > shown {
-    builder.append(arena, &out, strings.format(arena, "// ... {} more\n", total - shown))
+    strings.append(arena, &out, strings.format(arena, "// ... {} more\n", total - shown))
   }
-  builder.append(arena, &out, "```")
-  return builder.bytes(&out)
+  strings.append(arena, &out, "```")
+  return strings.bytes(&out)
 }
 
 fn lsp_data_preview(arena: *mem.Arena, server: *LspServer, label: []const u8, target_path: []const u8) []const u8 {
@@ -958,42 +957,43 @@ fn lsp_data_preview(arena: *mem.Arena, server: *LspServer, label: []const u8, ta
     text = fs.read_all(arena, target_path, 4 * mem.MiB) catch { return "" }
   }
   prob: dcf.Problem
+  _ = prob
   root := lsp_parse_data_doc(arena, server, target_uri, text, &prob) catch nil
-  out: builder.Builder
+  out: strings.Builder
   if root != nil {
-    builder.append(arena, &out, "**DCF** `")
-    builder.append(arena, &out, label)
-    builder.append(arena, &out, "`\n```dcf\n")
+    strings.append(arena, &out, "**DCF** `")
+    strings.append(arena, &out, label)
+    strings.append(arena, &out, "`\n```dcf\n")
     shown: usize = 0
     total: usize = 0
     m := root.first
     for m != nil {
       total += 1
       if shown < 12 {
-        builder.append(arena, &out, m.key)
+        strings.append(arena, &out, m.key)
         if m.kind == dcf.Kind.Table {
-          builder.append(arena, &out, " { ... }\n")
+          strings.append(arena, &out, " { ... }\n")
         } else if m.kind == dcf.Kind.List {
-          builder.append(arena, &out, " = [...]\n")
+          strings.append(arena, &out, " = [...]\n")
         } else if m.kind == dcf.Kind.Bool {
-          if m.boolean { builder.append(arena, &out, " = true\n") } else { builder.append(arena, &out, " = false\n") }
+          if m.boolean { strings.append(arena, &out, " = true\n") } else { strings.append(arena, &out, " = false\n") }
         } else if m.kind == dcf.Kind.String {
-          builder.append(arena, &out, " = ")
-          if bareable(m.text) { builder.append(arena, &out, m.text) } else { builder.append(arena, &out, quote(arena, m.text)) }
-          builder.append(arena, &out, "\n")
+          strings.append(arena, &out, " = ")
+          if bareable(m.text) { strings.append(arena, &out, m.text) } else { strings.append(arena, &out, quote(arena, m.text)) }
+          strings.append(arena, &out, "\n")
         } else {
-          builder.append(arena, &out, " = ")
-          builder.append(arena, &out, m.text)
-          builder.append(arena, &out, "\n")
+          strings.append(arena, &out, " = ")
+          strings.append(arena, &out, m.text)
+          strings.append(arena, &out, "\n")
         }
         shown += 1
       }
       m = m.next
     }
     if total > shown {
-      builder.append(arena, &out, strings.format(arena, "// ... {} more keys\n", total - shown))
+      strings.append(arena, &out, strings.format(arena, "// ... {} more keys\n", total - shown))
     }
-    builder.append(arena, &out, "```")
+    strings.append(arena, &out, "```")
   }
   // Also include a glimpse of the schema attached to (or inherited by) the target data file!
   headers: [32]SchemaHeader
@@ -1001,11 +1001,11 @@ fn lsp_data_preview(arena: *mem.Arena, server: *LspServer, label: []const u8, ta
   if hcount > 0 {
     sch := lsp_load_schema_for(arena, server, target_uri, text)
     if sch != nil {
-      if builder.bytes(&out).len > 0 { builder.append(arena, &out, "\n\n") }
-      builder.append(arena, &out, lsp_schema_preview(arena, headers[0].raw_path, sch))
+      if strings.bytes(&out).len > 0 { strings.append(arena, &out, "\n\n") }
+      strings.append(arena, &out, lsp_schema_preview(arena, headers[0].raw_path, sch))
     }
   }
-  return builder.bytes(&out)
+  return strings.bytes(&out)
 }
 
 fn lsp_load_single_schema_preview(arena: *mem.Arena, server: *LspServer, label: []const u8, target_path: []const u8) []const u8 {
@@ -1018,38 +1018,41 @@ fn lsp_load_single_schema_preview(arena: *mem.Arena, server: *LspServer, label: 
     text = fs.read_all(arena, target_path, 4 * mem.MiB) catch { return "" }
   }
   prob: dcf.Problem
+  _ = prob
   rules := lsp_parse_schema_doc(arena, server, target_uri, text, &prob) catch nil
   if rules == nil { return "" }
   return lsp_schema_preview(arena, label, rules)
 }
 
 fn lsp_blank_line(arena: *mem.Arena, text: []const u8, target_line0: usize) []const u8 {
-  out: builder.Builder
+  out: strings.Builder
   cur_line: usize = 0
   at: usize = 0
   for at < text.len {
     start := at
     for at < text.len && text[at] != '\n' { at += 1 }
     if cur_line == target_line0 {
-      for _ in start..at { builder.append(arena, &out, " ") }
+      for _ in start..at { strings.append(arena, &out, " ") }
     } else {
-      builder.append(arena, &out, text[start..at])
+      strings.append(arena, &out, text[start..at])
     }
     if at < text.len && text[at] == '\n' {
-      builder.append(arena, &out, "\n")
+      strings.append(arena, &out, "\n")
       at += 1
     }
     cur_line += 1
   }
-  return builder.bytes(&out)
+  return strings.bytes(&out)
 }
 
 fn lsp_parse_data_tolerant(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, line0: usize) *const dcf.Value {
   prob: dcf.Problem
+  _ = prob
   root := lsp_parse_data_doc(arena, server, uri, text, &prob) catch nil
   if root != nil { return root }
   blanked := lsp_blank_line(arena, text, line0)
   prob2: dcf.Problem
+  _ = prob2
   return lsp_parse_data_doc(arena, server, uri, blanked, &prob2) catch nil
 }
 
@@ -1245,7 +1248,7 @@ fn lsp_value_brief(arena: *mem.Arena, v: *const dcf.Value) []const u8 {
 fn lsp_cap_lines(arena: *mem.Arena, text: []const u8, max_lines: usize) []const u8 {
   trimmed := bytes.trim_right(text)
   if trimmed.len == 0 { return "" }
-  out: builder.Builder
+  out: strings.Builder
   lines := bytes.splitter(trimmed, "\n")
   count: usize = 0
   truncated := false
@@ -1256,14 +1259,14 @@ fn lsp_cap_lines(arena: *mem.Arena, text: []const u8, max_lines: usize) []const 
       truncated = true
       break
     }
-    if count > 0 { builder.append(arena, &out, "\n") }
-    builder.append(arena, &out, ln)
+    if count > 0 { strings.append(arena, &out, "\n") }
+    strings.append(arena, &out, ln)
     count += 1
   }
   if truncated {
-    builder.append(arena, &out, "\n// ... (truncated)")
+    strings.append(arena, &out, "\n// ... (truncated)")
   }
-  return builder.bytes(&out)
+  return strings.bytes(&out)
 }
 
 fn lsp_composite_preview(arena: *mem.Arena, heading: []const u8, val: *const dcf.Value) []const u8 {
@@ -1314,6 +1317,7 @@ fn lsp_resolved_data_for_hover(arena: *mem.Arena, server: *LspServer, uri: []con
   rules := lsp_load_schema_for(arena, server, uri, text)
   if rules != nil {
     rprob: dcf.Problem
+    _ = rprob
     resolved := dcf.resolve(arena, root, rules, &rprob) catch nil
     if resolved != nil { return resolved }
   }
@@ -1379,6 +1383,7 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
   md: []const u8 = ""
   if lsp_is_schema_uri(uri) {
     prob: dcf.Problem
+    _ = prob
     rules := lsp_parse_schema_doc(arena, server, uri, doc.text, &prob) catch nil
     use_target: []const u8 = ""
     if rules != nil {
@@ -1421,24 +1426,24 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
       if md.len == 0 && word.len > 0 {
         alias := find_schema_alias(rules.aliases, word)
         if alias != nil {
-          out: builder.Builder
-          builder.append(arena, &out, "type ")
-          builder.append(arena, &out, alias.name)
-          builder.append(arena, &out, " = ")
+          out: strings.Builder
+          strings.append(arena, &out, "type ")
+          strings.append(arena, &out, alias.name)
+          strings.append(arena, &out, " = ")
           lsp_append_rule_type(arena, &out, alias.rule)
           if alias.rule.min != nil {
-            builder.append(arena, &out, " min ")
-            builder.append(arena, &out, alias.rule.min.text)
+            strings.append(arena, &out, " min ")
+            strings.append(arena, &out, alias.rule.min.text)
           }
           if alias.rule.max != nil {
-            builder.append(arena, &out, " max ")
-            builder.append(arena, &out, alias.rule.max.text)
+            strings.append(arena, &out, " max ")
+            strings.append(arena, &out, alias.rule.max.text)
           }
           if alias.rule.format != dcf.Format.None {
-            builder.append(arena, &out, " format ")
-            builder.append(arena, &out, dcf.format_name(alias.rule.format))
+            strings.append(arena, &out, " format ")
+            strings.append(arena, &out, dcf.format_name(alias.rule.format))
           }
-          sig := strings.format(arena, "```dcf\n{}\n```", builder.bytes(&out))
+          sig := strings.format(arena, "```dcf\n{}\n```", strings.bytes(&out))
           if alias.doc.len > 0 { md = strings.format(arena, "{}\n\n{}", sig, alias.doc) } else { md = sig }
         }
       }
@@ -1468,6 +1473,7 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
     //    AND the resolved composite of the enclosing table/file (even if another line has a parse error).
     if md.len == 0 {
       data_prob: dcf.Problem
+      _ = data_prob
       data_root := lsp_parse_data_doc(arena, server, uri, doc.text, &data_prob) catch nil
       use_target: []const u8 = ""
       if data_root != nil {
@@ -1754,24 +1760,24 @@ fn lsp_complete_use_or_extend(arena: *mem.Arena, items: *json.Value, doc_uri: []
 }
 
 fn lsp_blank_line0(arena: *mem.Arena, text: []const u8, target_line0: usize) []const u8 {
-  out: builder.Builder
+  out: strings.Builder
   line_idx: usize = 0
   at: usize = 0
   for at < text.len {
     start := at
     for at < text.len && text[at] != '\n' { at += 1 }
     if line_idx == target_line0 {
-      for _ in start..at { builder.append(arena, &out, " ") }
+      for _ in start..at { strings.append(arena, &out, " ") }
     } else {
-      builder.append(arena, &out, text[start..at])
+      strings.append(arena, &out, text[start..at])
     }
     if at < text.len && text[at] == '\n' {
-      builder.append(arena, &out, "\n")
+      strings.append(arena, &out, "\n")
       at += 1
     }
     line_idx += 1
   }
-  return builder.bytes(&out)
+  return strings.bytes(&out)
 }
 
 fn lsp_parse_schema_lenient(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, line0: usize) *const dcf.Schema {
@@ -2169,6 +2175,7 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
     // Clicking on a `use <path>` or `extend <path>` line jumps to the imported data file
     // (works even when another line in the file has a parse/import error).
     data_prob: dcf.Problem
+    _ = data_prob
     data_root := lsp_parse_data_doc(arena, server, uri, doc.text, &data_prob) catch nil
     use_target: []const u8 = ""
     if data_root != nil {
@@ -2207,6 +2214,7 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
     return loc
   }
   prob: dcf.Problem
+  _ = prob
   rules := lsp_parse_schema_doc(arena, server, uri, doc.text, &prob) catch nil
   // Clicking on a `use <path>` or `extend <path>` line jumps to the imported schema file
   // (works even when another line in the schema has a parse/import error).
@@ -2526,13 +2534,13 @@ fn lsp_handle_code_action(arena: *mem.Arena, server: *LspServer, params: *const 
         close_brace := bytes.find_byte(line, '}') catch line.len
         snippet := generate_field_snippet(arena, field, base_indent + 2)
         if open_brace < line.len && close_brace < line.len && close_brace > open_brace {
-          out: builder.Builder
-          builder.append(arena, &out, "{\n")
-          builder.append(arena, &out, snippet)
-          for _ in 0..base_indent { builder.append(arena, &out, " ") }
-          builder.append(arena, &out, "}")
+          out: strings.Builder
+          strings.append(arena, &out, "{\n")
+          strings.append(arena, &out, snippet)
+          for _ in 0..base_indent { strings.append(arena, &out, " ") }
+          strings.append(arena, &out, "}")
           json.add_member(edit, "range", lsp_make_range(arena, line0, open_brace, line0, close_brace + 1))
-          json.add_member(edit, "newText", json.push_string(arena, builder.bytes(&out)))
+          json.add_member(edit, "newText", json.push_string(arena, strings.bytes(&out)))
         } else {
           json.add_member(edit, "range", lsp_make_range(arena, line0 + 1, 0, line0 + 1, 0))
           json.add_member(edit, "newText", json.push_string(arena, snippet))

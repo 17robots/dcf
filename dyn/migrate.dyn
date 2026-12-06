@@ -2,7 +2,6 @@
 // schema (optional-by-default type lines, map [...]) to DCF 0.3.
 use "dcf"
 use "core/bytes"
-use builder "heap/strings"
 use "heap/mem"
 use "heap/strings"
 
@@ -10,7 +9,7 @@ struct Migration {
   arena: *mem.Arena,
   source: []const u8,
   starts: []usize,
-  output: builder.Builder,
+  output: strings.Builder,
   problem: *dcf.Problem,
 }
 
@@ -95,7 +94,7 @@ fn migrate_v01_to_v03(arena: *mem.Arena, source: []const u8, problem: *dcf.Probl
     }
     emit_comments(&migration, last + 1, 0, true, true)
   }
-  return builder.bytes(&migration.output)
+  return strings.bytes(&migration.output)
 }
 
 // ------------------------------------------------------------ 0.2 -> 0.3
@@ -127,11 +126,11 @@ fn v02_fail(s: *V02, message: []const u8) !dcf.Err {
   fail .Syntax
 }
 
-fn v02_skip_ws_copy(s: *V02, out: *builder.Builder, newlines: bool) {
+fn v02_skip_ws_copy(s: *V02, out: *strings.Builder, newlines: bool) {
   for s.at < s.source.len {
     c := v02_peek(s)
     if c == ' ' || c == '\t' {
-      builder.append(s.arena, out, s.source[s.at..s.at + 1])
+      strings.append(s.arena, out, s.source[s.at..s.at + 1])
       s.at += 1
       continue
     }
@@ -140,15 +139,15 @@ fn v02_skip_ws_copy(s: *V02, out: *builder.Builder, newlines: bool) {
       for s.at < s.source.len && v02_peek(s) != '\n' && v02_peek(s) != '\r' {
         s.at += 1
       }
-      builder.append(s.arena, out, s.source[start..s.at])
+      strings.append(s.arena, out, s.source[start..s.at])
       continue
     }
     if newlines && (c == '\n' || c == '\r') {
       if c == '\r' && v02_peek_at(s, 1) == '\n' {
-        builder.append(s.arena, out, "\r\n")
+        strings.append(s.arena, out, "\r\n")
         s.at += 2
       } else {
-        builder.append(s.arena, out, s.source[s.at..s.at + 1])
+        strings.append(s.arena, out, s.source[s.at..s.at + 1])
         s.at += 1
       }
       s.line += 1
@@ -159,7 +158,7 @@ fn v02_skip_ws_copy(s: *V02, out: *builder.Builder, newlines: bool) {
   }
 }
 
-fn v02_copy_string(s: *V02, out: *builder.Builder) !dcf.Err {
+fn v02_copy_string(s: *V02, out: *strings.Builder) !dcf.Err {
   start := s.at
   if v02_peek(s) == '"' && v02_peek_at(s, 1) == '"' && v02_peek_at(s, 2) == '"' {
     s.at += 3
@@ -178,7 +177,7 @@ fn v02_copy_string(s: *V02, out: *builder.Builder) !dcf.Err {
       }
       if bytes.starts_with(s.source[s.at..], "\"\"\"") {
         s.at += 3
-        builder.append(s.arena, out, s.source[start..s.at])
+        strings.append(s.arena, out, s.source[start..s.at])
         return
       }
       s.at = line_begin
@@ -201,7 +200,7 @@ fn v02_copy_string(s: *V02, out: *builder.Builder) !dcf.Err {
     }
     if v02_peek(s) != '"' { try v02_fail(s, "unterminated string") }
     s.at += 1
-    builder.append(s.arena, out, s.source[start..s.at])
+    strings.append(s.arena, out, s.source[start..s.at])
     return
   }
   if v02_peek(s) == '`' {
@@ -211,12 +210,12 @@ fn v02_copy_string(s: *V02, out: *builder.Builder) !dcf.Err {
     }
     if v02_peek(s) != '`' { try v02_fail(s, "unterminated raw string") }
     s.at += 1
-    builder.append(s.arena, out, s.source[start..s.at])
+    strings.append(s.arena, out, s.source[start..s.at])
     return
   }
 }
 
-fn v02_copy_value(s: *V02, out: *builder.Builder) !dcf.Err {
+fn v02_copy_value(s: *V02, out: *strings.Builder) !dcf.Err {
   c := v02_peek(s)
   if c == '"' || c == '`' {
     try v02_copy_string(s, out)
@@ -225,7 +224,7 @@ fn v02_copy_value(s: *V02, out: *builder.Builder) !dcf.Err {
   if c == '[' || c == '{' {
     close: u8 = ']'
     if c == '{' { close = '}' }
-    builder.append(s.arena, out, s.source[s.at..s.at + 1])
+    strings.append(s.arena, out, s.source[s.at..s.at + 1])
     s.at += 1
     depth: usize = 1
     for s.at < s.source.len && depth > 0 {
@@ -235,14 +234,14 @@ fn v02_copy_value(s: *V02, out: *builder.Builder) !dcf.Err {
         try v02_copy_string(s, out)
       } else if ch == c {
         depth += 1
-        builder.append(s.arena, out, s.source[s.at..s.at + 1])
+        strings.append(s.arena, out, s.source[s.at..s.at + 1])
         s.at += 1
       } else if ch == close {
         depth -= 1
-        builder.append(s.arena, out, s.source[s.at..s.at + 1])
+        strings.append(s.arena, out, s.source[s.at..s.at + 1])
         s.at += 1
       } else if ch != 0 {
-        builder.append(s.arena, out, s.source[s.at..s.at + 1])
+        strings.append(s.arena, out, s.source[s.at..s.at + 1])
         s.at += 1
       }
     }
@@ -256,26 +255,26 @@ fn v02_copy_value(s: *V02, out: *builder.Builder) !dcf.Err {
     s.at += 1
   }
   if s.at == start { try v02_fail(s, "unexpected token") }
-  builder.append(s.arena, out, s.source[start..s.at])
+  strings.append(s.arena, out, s.source[start..s.at])
 }
 
-fn v02_copy_type(s: *V02, out: *builder.Builder) !dcf.Err {
+fn v02_copy_type(s: *V02, out: *strings.Builder) !dcf.Err {
   c := v02_peek(s)
   if c == '{' {
-    builder.append(s.arena, out, "{")
+    strings.append(s.arena, out, "{")
     s.at += 1
     try v02_members(s, out, '}')
     return
   }
   if c == '[' {
-    builder.append(s.arena, out, "[")
+    strings.append(s.arena, out, "[")
     s.at += 1
     v02_skip_ws_copy(s, out, true)
     try v02_copy_type(s, out)
     for s.at < s.source.len {
       v02_skip_ws_copy(s, out, true)
       if v02_peek(s) == ']' {
-        builder.append(s.arena, out, "]")
+        strings.append(s.arena, out, "]")
         s.at += 1
         return
       }
@@ -294,21 +293,21 @@ fn v02_copy_type(s: *V02, out: *builder.Builder) !dcf.Err {
         open := s.source[scan]
         close: u8 = ']'
         if open == '{' { close = '}' }
-        builder.append(s.arena, out, "map {")
+        strings.append(s.arena, out, "map {")
         s.at = scan + 1
         if v02_peek(s) != ' ' && v02_peek(s) != '\t' && v02_peek(s) != '\n' && v02_peek(s) != '\r' {
-          builder.append(s.arena, out, " ")
+          strings.append(s.arena, out, " ")
         }
         v02_skip_ws_copy(s, out, true)
         try v02_copy_type(s, out)
         for s.at < s.source.len {
           v02_skip_ws_copy(s, out, true)
           if v02_peek(s) == close {
-            cur := builder.bytes(out)
+            cur := strings.bytes(out)
             if cur.len > 0 && cur[cur.len - 1] != ' ' && cur[cur.len - 1] != '\t' && cur[cur.len - 1] != '\n' {
-              builder.append(s.arena, out, " ")
+              strings.append(s.arena, out, " ")
             }
-            builder.append(s.arena, out, "}")
+            strings.append(s.arena, out, "}")
             s.at += 1
             return
           }
@@ -324,7 +323,7 @@ fn v02_copy_type(s: *V02, out: *builder.Builder) !dcf.Err {
     saved := s.at
     saved_line := s.line
     saved_ls := s.line_start
-    tmp: builder.Builder
+    tmp: strings.Builder
     v02_skip_ws_copy(s, &tmp, false)
     if v02_peek(s) != '|' {
       s.at = saved
@@ -332,15 +331,15 @@ fn v02_copy_type(s: *V02, out: *builder.Builder) !dcf.Err {
       s.line_start = saved_ls
       return
     }
-    builder.append(s.arena, out, builder.bytes(&tmp))
-    builder.append(s.arena, out, "|")
+    strings.append(s.arena, out, strings.bytes(&tmp))
+    strings.append(s.arena, out, "|")
     s.at += 1
     v02_skip_ws_copy(s, out, true)
     try v02_copy_value(s, out)
   }
 }
 
-fn v02_members(s: *V02, out: *builder.Builder, closing: u8) !dcf.Err {
+fn v02_members(s: *V02, out: *strings.Builder, closing: u8) !dcf.Err {
   for {
     v02_skip_ws_copy(s, out, true)
     if s.at >= s.source.len {
@@ -348,12 +347,12 @@ fn v02_members(s: *V02, out: *builder.Builder, closing: u8) !dcf.Err {
       try v02_fail(s, "expected \"}\"")
     }
     if closing != 0 && v02_peek(s) == closing {
-      builder.append(s.arena, out, "}")
+      strings.append(s.arena, out, "}")
       s.at += 1
       return
     }
     // Read key into key_buf
-    key_buf: builder.Builder
+    key_buf: strings.Builder
     if v02_peek(s) == '"' {
       try v02_copy_string(s, &key_buf)
     } else if bytes.ascii_is_alpha(v02_peek(s)) || v02_peek(s) == '_' {
@@ -361,7 +360,7 @@ fn v02_members(s: *V02, out: *builder.Builder, closing: u8) !dcf.Err {
       for s.at < s.source.len && (bytes.ascii_is_alpha(v02_peek(s)) || bytes.ascii_is_digit(v02_peek(s)) || v02_peek(s) == '_') {
         s.at += 1
       }
-      builder.append(s.arena, &key_buf, s.source[kstart..s.at])
+      strings.append(s.arena, &key_buf, s.source[kstart..s.at])
     } else {
       try v02_fail(s, "expected a key")
     }
@@ -370,10 +369,10 @@ fn v02_members(s: *V02, out: *builder.Builder, closing: u8) !dcf.Err {
       has_q = true
       s.at += 1
     }
-    body_buf: builder.Builder
+    body_buf: strings.Builder
     v02_skip_ws_copy(s, &body_buf, false)
     if v02_peek(s) != ':' { try v02_fail(s, "expected \":\" after the key") }
-    builder.append(s.arena, &body_buf, ":")
+    strings.append(s.arena, &body_buf, ":")
     s.at += 1
     v02_skip_ws_copy(s, &body_buf, false)
     try v02_copy_type(s, &body_buf)
@@ -384,13 +383,13 @@ fn v02_members(s: *V02, out: *builder.Builder, closing: u8) !dcf.Err {
       saved := s.at
       saved_line := s.line
       saved_ls := s.line_start
-      ws_buf: builder.Builder
+      ws_buf: strings.Builder
       v02_skip_ws_copy(s, &ws_buf, false)
       ch := v02_peek(s)
       if ch == '=' {
         has_default = true
-        builder.append(s.arena, &body_buf, builder.bytes(&ws_buf))
-        builder.append(s.arena, &body_buf, "=")
+        strings.append(s.arena, &body_buf, strings.bytes(&ws_buf))
+        strings.append(s.arena, &body_buf, "=")
         s.at += 1
         v02_skip_ws_copy(s, &body_buf, false)
         try v02_copy_value(s, &body_buf)
@@ -407,8 +406,8 @@ fn v02_members(s: *V02, out: *builder.Builder, closing: u8) !dcf.Err {
           continue
         }
         if bytes.equal(word, "min") || bytes.equal(word, "max") {
-          builder.append(s.arena, &body_buf, builder.bytes(&ws_buf))
-          builder.append(s.arena, &body_buf, word)
+          strings.append(s.arena, &body_buf, strings.bytes(&ws_buf))
+          strings.append(s.arena, &body_buf, word)
           v02_skip_ws_copy(s, &body_buf, false)
           try v02_copy_value(s, &body_buf)
           continue
@@ -423,12 +422,12 @@ fn v02_members(s: *V02, out: *builder.Builder, closing: u8) !dcf.Err {
       s.line_start = saved_ls
       break
     }
-    builder.append(s.arena, out, builder.bytes(&key_buf))
-    if has_q || (!has_required && !has_default) { builder.append(s.arena, out, "?") }
-    builder.append(s.arena, out, builder.bytes(&body_buf))
+    strings.append(s.arena, out, strings.bytes(&key_buf))
+    if has_q || (!has_required && !has_default) { strings.append(s.arena, out, "?") }
+    strings.append(s.arena, out, strings.bytes(&body_buf))
     v02_skip_ws_copy(s, out, false)
     if v02_peek(s) == ',' {
-      builder.append(s.arena, out, ",")
+      strings.append(s.arena, out, ",")
       s.at += 1
     }
   }
@@ -436,13 +435,13 @@ fn v02_members(s: *V02, out: *builder.Builder, closing: u8) !dcf.Err {
 
 fn migrate_v02_to_v03(arena: *mem.Arena, source: []const u8, problem: *dcf.Problem) []const u8!dcf.Err {
   state := V02{ arena: arena, source: source, line: 1, problem: problem }
-  out: builder.Builder
+  out: strings.Builder
   if bytes.starts_with(source, "\xef\xbb\xbf") {
     state.at = 3
     state.line_start = 3
   }
   try v02_members(&state, &out, 0)
-  return builder.bytes(&out)
+  return strings.bytes(&out)
 }
 
 // ------------------------------------------------------------ 0.1 -> 0.3 helpers
@@ -487,7 +486,7 @@ fn complain(migration: *Migration, line: usize, column: usize, path: []const u8,
 }
 
 fn put(migration: *Migration, text: []const u8) {
-  builder.append(migration.arena, &migration.output, text)
+  strings.append(migration.arena, &migration.output, text)
 }
 
 fn put_indent(migration: *Migration, indent: usize) {
@@ -749,30 +748,30 @@ pub fn key_text(arena: *mem.Arena, key: []const u8) []const u8 {
 }
 
 pub fn quote(arena: *mem.Arena, text: []const u8) []const u8 {
-  output: builder.Builder
-  builder.append(arena, &output, "\"")
+  output: strings.Builder
+  strings.append(arena, &output, "\"")
   for byte in text {
     if byte == '"' {
-      builder.append(arena, &output, "\\\"")
+      strings.append(arena, &output, "\\\"")
     } else if byte == '\\' {
-      builder.append(arena, &output, "\\\\")
+      strings.append(arena, &output, "\\\\")
     } else if byte == '\n' {
-      builder.append(arena, &output, "\\n")
+      strings.append(arena, &output, "\\n")
     } else if byte == '\r' {
-      builder.append(arena, &output, "\\r")
+      strings.append(arena, &output, "\\r")
     } else if byte == '\t' {
-      builder.append(arena, &output, "\\t")
+      strings.append(arena, &output, "\\t")
     } else if byte < 0x20 || byte == 0x7f {
       digits := "0123456789abcdef"
       escape: [6]u8 = ['\\', 'u', '{', digits[byte >> 4], digits[byte & 15], '}']
-      builder.append(arena, &output, escape[..])
+      strings.append(arena, &output, escape[..])
     } else {
       single: [1]u8 = [byte]
-      builder.append(arena, &output, single[..])
+      strings.append(arena, &output, single[..])
     }
   }
-  builder.append(arena, &output, "\"")
-  return builder.bytes(&output)
+  strings.append(arena, &output, "\"")
+  return strings.bytes(&output)
 }
 
 pub fn value_text(arena: *mem.Arena, value: *const dcf.Value) []const u8 {
@@ -786,35 +785,35 @@ pub fn value_text(arena: *mem.Arena, value: *const dcf.Value) []const u8 {
       return "false"
     }
     dcf.Kind.List => {
-      output: builder.Builder
-      builder.append(arena, &output, "[")
+      output: strings.Builder
+      strings.append(arena, &output, "[")
       item := value.first
       for item != nil {
-        builder.append(arena, &output, value_text(arena, item))
-        if item.next != nil { builder.append(arena, &output, ", ") }
+        strings.append(arena, &output, value_text(arena, item))
+        if item.next != nil { strings.append(arena, &output, ", ") }
         item = item.next
       }
-      builder.append(arena, &output, "]")
-      return builder.bytes(&output)
+      strings.append(arena, &output, "]")
+      return strings.bytes(&output)
     }
     dcf.Kind.Table => {
       if value.count == 0 { return "{}" }
-      output: builder.Builder
-      builder.append(arena, &output, "{ ")
+      output: strings.Builder
+      strings.append(arena, &output, "{ ")
       member := value.first
       for member != nil {
-        builder.append(arena, &output, key_text(arena, member.key))
+        strings.append(arena, &output, key_text(arena, member.key))
         if member.kind == dcf.Kind.Table {
-          builder.append(arena, &output, " ")
+          strings.append(arena, &output, " ")
         } else {
-          builder.append(arena, &output, " = ")
+          strings.append(arena, &output, " = ")
         }
-        builder.append(arena, &output, value_text(arena, member))
-        if member.next != nil { builder.append(arena, &output, ", ") }
+        strings.append(arena, &output, value_text(arena, member))
+        if member.next != nil { strings.append(arena, &output, ", ") }
         member = member.next
       }
-      builder.append(arena, &output, " }")
-      return builder.bytes(&output)
+      strings.append(arena, &output, " }")
+      return strings.bytes(&output)
     }
     _ => { return value.text }
   }

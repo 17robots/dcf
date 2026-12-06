@@ -167,6 +167,7 @@ fn test_dotted_keys() {
 
 fn expect_schema_err(arena: *mem.Arena, source: []const u8, expected: dcf.Err, label: []const u8) {
   problem: dcf.Problem
+  _ = problem
   _ = dcf.schema(arena, source, &problem) catch err {
     testing.expect(err == expected, label)
     return

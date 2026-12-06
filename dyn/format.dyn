@@ -1,7 +1,6 @@
 // dcf fmt: canonical formatter for DCF data files and DCF 0.3 schemas.
 use "dcf"
 use "core/bytes"
-use builder "heap/strings"
 use "heap/mem"
 use "heap/strings"
 
@@ -9,11 +8,11 @@ struct Formatter {
   arena: *mem.Arena,
   source: []const u8,
   starts: []usize,
-  output: builder.Builder,
+  output: strings.Builder,
 }
 
 fn fmt_put(f: *Formatter, text: []const u8) {
-  builder.append(f.arena, &f.output, text)
+  strings.append(f.arena, &f.output, text)
 }
 
 fn fmt_indent(f: *Formatter, indent: usize) {
@@ -290,7 +289,7 @@ fn fmt_emit_comments(f: *Formatter, key_line: usize, indent: usize, first: bool,
     for number in 1..key_line {
       text := fmt_line_text(f, number)
       if text.len == 0 {
-        if !prev_blank && builder.bytes(&f.output).len > 0 { fmt_put(f, "\n") }
+        if !prev_blank && strings.bytes(&f.output).len > 0 { fmt_put(f, "\n") }
         prev_blank = true
       } else if bytes.starts_with(text, "//") {
         if skip_docs && bytes.starts_with(text, "///") { continue }
@@ -306,7 +305,7 @@ fn fmt_emit_comments(f: *Formatter, key_line: usize, indent: usize, first: bool,
   for above >= 1 && bytes.starts_with(fmt_line_text(f, above), "//") {
     above -= 1
   }
-  out_bytes := builder.bytes(&f.output)
+  out_bytes := strings.bytes(&f.output)
   already_blank := out_bytes.len >= 2 && out_bytes[out_bytes.len - 1] == '\n' && out_bytes[out_bytes.len - 2] == '\n'
   if !first && !already_blank && above >= 1 && fmt_line_text(f, above).len == 0 { fmt_put(f, "\n") }
   for number in above + 1..key_line {
@@ -573,11 +572,11 @@ pub fn format_data_with_loader(arena: *mem.Arena, source: []const u8, base_path:
       last -= 1
     }
     if last >= 1 { fmt_emit_comments(&f, last + 1, 0, true, true, false) }
-    return builder.bytes(&f.output)
+    return strings.bytes(&f.output)
   }
   fmt_table_members(&f, root, 0, true)
   fmt_emit_trailing_comments(&f, fmt_last_line_of(root), false)
-  return builder.bytes(&f.output)
+  return strings.bytes(&f.output)
 }
 
 // ------------------------------------------------------------ formatting schemas
@@ -896,5 +895,5 @@ pub fn format_schema_with_loader(arena: *mem.Arena, source: []const u8, base_pat
     }
     fmt_emit_trailing_comments(&f, last_line, true)
   }
-  return builder.bytes(&f.output)
+  return strings.bytes(&f.output)
 }

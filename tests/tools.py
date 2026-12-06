@@ -509,6 +509,38 @@ def test_lsp():
             use_labels = {item["label"] for item in recv_lsp(proc)["result"]}
             assert "app.schema.dcf" in use_labels, f"missing relative schema use completion: {use_labels}"
 
+            # (d) Hover & go-to-definition on inline `extend` inside a list even when another `use` is missing!
+            base_wl = Path(tmp) / "base_wl.dcf"
+            base_wl.write_text("name = migrator\nmode = job\n", encoding="utf-8")
+            partial_uri = (Path(tmp) / "partial.dcf").as_uri()
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": {
+                        "uri": partial_uri,
+                        "text": "workloads = [\n  {\n    extend \"./base_wl.dcf\"\n    env {\n      use \"./does_not_exist.dcf\"\n    }\n  }\n]\n",
+                    }
+                },
+            })
+            _ = recv_lsp(proc)  # diagnostics for missing does_not_exist.dcf
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "textDocument/definition",
+                "params": {"textDocument": {"uri": partial_uri}, "position": {"line": 2, "character": 15}},
+            })
+            ext_def = recv_lsp(proc)["result"]
+            assert ext_def and ext_def["uri"] == base_wl.as_uri(), f"extend go-to-def failed on partial file: {ext_def}"
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "textDocument/hover",
+                "params": {"textDocument": {"uri": partial_uri}, "position": {"line": 2, "character": 15}},
+            })
+            ext_hov = recv_lsp(proc)["result"]
+            assert ext_hov and "migrator" in ext_hov["contents"]["value"], f"extend hover failed on partial file: {ext_hov}"
+
             send_lsp(proc, {"jsonrpc": "2.0", "id": 6, "method": "shutdown"})
             assert recv_lsp(proc)["id"] == 6
             send_lsp(proc, {"jsonrpc": "2.0", "method": "exit"})

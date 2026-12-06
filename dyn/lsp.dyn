@@ -1200,6 +1200,53 @@ fn lsp_resolved_data_for_hover(arena: *mem.Arena, server: *LspServer, uri: []con
   return root
 }
 
+fn lsp_parse_path_token(rest: []const u8) []const u8 {
+  r: usize = 0
+  for r < rest.len && (rest[r] == ' ' || rest[r] == '\t') { r += 1 }
+  if r >= rest.len { return "" }
+  ch := rest[r]
+  if ch == '=' || ch == '{' || ch == ':' || ch == '?' || ch == ',' || ch == '}' { return "" }
+  if ch == '.' && r + 1 < rest.len && rest[r + 1] >= '0' && rest[r + 1] <= '9' { return "" }
+  if ch == '/' && r + 1 < rest.len && rest[r + 1] == '/' { return "" }
+  if ch == '"' {
+    e := r + 1
+    for e < rest.len && rest[e] != '"' { e += 1 }
+    if e <= r + 1 || e >= rest.len { return "" }
+    return rest[r + 1..e]
+  }
+  e := r
+  for e < rest.len && rest[e] != ' ' && rest[e] != '\t' && rest[e] != ',' && rest[e] != '}' {
+    if rest[e] == '/' && e + 1 < rest.len && rest[e + 1] == '/' { break }
+    e += 1
+  }
+  return rest[r..e]
+}
+
+fn lsp_extract_use_or_extend_path(line: []const u8) []const u8 {
+  trimmed := lsp_trim_ws(line)
+  // Direct `use <path>` or `extend <path>`
+  if bytes.starts_with(trimmed, "use") && trimmed.len > 3 && (trimmed[3] == ' ' || trimmed[3] == '\t') {
+    return lsp_parse_path_token(trimmed[4..])
+  }
+  if bytes.starts_with(trimmed, "extend") && trimmed.len > 6 && (trimmed[6] == ' ' || trimmed[6] == '\t') {
+    return lsp_parse_path_token(trimmed[7..])
+  }
+  // Inline `key = use <path>`, `key = extend <path>`, `key: use <path>`, `key: extend <path>`
+  for i in 0..trimmed.len {
+    if trimmed[i] == '=' || trimmed[i] == ':' {
+      rhs := lsp_trim_ws(trimmed[i + 1..])
+      if bytes.starts_with(rhs, "use") && rhs.len > 3 && (rhs[3] == ' ' || rhs[3] == '\t') {
+        return lsp_parse_path_token(rhs[4..])
+      }
+      if bytes.starts_with(rhs, "extend") && rhs.len > 6 && (rhs[6] == ' ' || rhs[6] == '\t') {
+        return lsp_parse_path_token(rhs[7..])
+      }
+      break
+    }
+  }
+  return ""
+}
+
 fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   td := json.object_get(params, "textDocument")
   pos := json.object_get(params, "position")
@@ -1213,10 +1260,11 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
   if lsp_is_schema_uri(uri) {
     prob: dcf.Problem
     rules := lsp_parse_schema_doc(arena, server, uri, doc.text, &prob) catch nil
+    use_target: []const u8 = ""
     if rules != nil {
       // Hovering on a `use <path>` or `extend <path>` line previews the referenced schema
       // plus the resolved composite schema of the current file.
-      use_target := lsp_find_use_path_on_line(&rules.root, line0 + 1)
+      use_target = lsp_find_use_path_on_line(&rules.root, line0 + 1)
       if use_target.len == 0 {
         a_cur := rules.aliases
         for a_cur != nil {
@@ -1227,8 +1275,17 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
           a_cur = a_cur.next
         }
       }
-      if use_target.len > 0 {
-        md = lsp_load_single_schema_preview(arena, server, use_target, use_target)
+    }
+    if use_target.len == 0 {
+      raw_rel := lsp_extract_use_or_extend_path(line)
+      if raw_rel.len > 0 {
+        file_path := normalize_path(arena, uri_to_path(arena, uri))
+        use_target = resolve_relative_path(arena, file_path, raw_rel)
+      }
+    }
+    if use_target.len > 0 {
+      md = lsp_load_single_schema_preview(arena, server, use_target, use_target)
+      if rules != nil {
         comp_sch := lsp_cap_lines(arena, format_resolved_schema(arena, rules), 32)
         if comp_sch.len > 0 {
           if md.len > 0 {
@@ -1238,6 +1295,8 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
           }
         }
       }
+    }
+    if rules != nil {
       word := lsp_word_at(line, col0)
       if md.len == 0 && word.len > 0 {
         alias := find_schema_alias(rules.aliases, word)
@@ -1286,20 +1345,28 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
       }
     }
     // 2. Hovering on a `use <path>` or `extend <path>` line previews the data file + its schema
-    //    AND the resolved composite of the enclosing table/file.
+    //    AND the resolved composite of the enclosing table/file (even if another line has a parse error).
     if md.len == 0 {
       data_prob: dcf.Problem
       data_root := lsp_parse_data_doc(arena, server, uri, doc.text, &data_prob) catch nil
+      use_target: []const u8 = ""
       if data_root != nil {
-        use_target := lsp_find_data_use_path_on_line(data_root, line0 + 1)
-        if use_target.len > 0 {
-          md = lsp_data_preview(arena, server, use_target, use_target)
-          scope_val := lsp_enclosing_value(doc.text, line0, 0, resolved_root)
-          if scope_val == nil { scope_val = resolved_root }
-          comp := lsp_composite_preview(arena, "Resolved composite", scope_val)
-          if comp.len > 0 {
-            if md.len > 0 { md = strings.format(arena, "{}\n\n{}", md, comp) } else { md = comp }
-          }
+        use_target = lsp_find_data_use_path_on_line(data_root, line0 + 1)
+      }
+      if use_target.len == 0 {
+        raw_rel := lsp_extract_use_or_extend_path(line)
+        if raw_rel.len > 0 {
+          file_path := normalize_path(arena, uri_to_path(arena, uri))
+          use_target = resolve_relative_path(arena, file_path, raw_rel)
+        }
+      }
+      if use_target.len > 0 {
+        md = lsp_data_preview(arena, server, use_target, use_target)
+        scope_val := lsp_enclosing_value(doc.text, line0, 0, resolved_root)
+        if scope_val == nil { scope_val = resolved_root }
+        comp := lsp_composite_preview(arena, "Resolved composite", scope_val)
+        if comp.len > 0 {
+          if md.len > 0 { md = strings.format(arena, "{}\n\n{}", md, comp) } else { md = comp }
         }
       }
     }
@@ -1974,17 +2041,26 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
       json.add_member(loc, "range", lsp_make_range(arena, 0, 0, 0, 0))
       return loc
     }
-    // Clicking on a `use <path>` or `key = use <path>` line jumps to the imported data file.
+    // Clicking on a `use <path>` or `extend <path>` line jumps to the imported data file
+    // (works even when another line in the file has a parse/import error).
     data_prob: dcf.Problem
     data_root := lsp_parse_data_doc(arena, server, uri, doc.text, &data_prob) catch nil
+    use_target: []const u8 = ""
     if data_root != nil {
-      use_target := lsp_find_data_use_path_on_line(data_root, line0 + 1)
-      if use_target.len > 0 {
-        loc := json.push_object(arena)
-        json.add_member(loc, "uri", json.push_string(arena, lsp_path_to_uri(arena, use_target)))
-        json.add_member(loc, "range", lsp_make_range(arena, 0, 0, 0, 0))
-        return loc
+      use_target = lsp_find_data_use_path_on_line(data_root, line0 + 1)
+    }
+    if use_target.len == 0 {
+      raw_rel := lsp_extract_use_or_extend_path(line)
+      if raw_rel.len > 0 {
+        file_path := normalize_path(arena, uri_to_path(arena, uri))
+        use_target = resolve_relative_path(arena, file_path, raw_rel)
       }
+    }
+    if use_target.len > 0 {
+      loc := json.push_object(arena)
+      json.add_member(loc, "uri", json.push_string(arena, lsp_path_to_uri(arena, use_target)))
+      json.add_member(loc, "range", lsp_make_range(arena, 0, 0, 0, 0))
+      return loc
     }
     headers: [32]SchemaHeader
     hcount := lsp_discover_schemas(arena, server, uri, doc.text, headers[..])
@@ -2005,18 +2081,29 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
     return loc
   }
   prob: dcf.Problem
-  rules := lsp_parse_schema_doc(arena, server, uri, doc.text, &prob) catch { return json.push_null(arena) }
-  // Clicking on a `use <path>` or `key: use <path>` line jumps to the imported schema file.
+  rules := lsp_parse_schema_doc(arena, server, uri, doc.text, &prob) catch nil
+  // Clicking on a `use <path>` or `extend <path>` line jumps to the imported schema file
+  // (works even when another line in the schema has a parse/import error).
   target_line := line0 + 1
-  use_target := lsp_find_use_path_on_line(&rules.root, target_line)
-  if use_target.len == 0 {
-    a_cur := rules.aliases
-    for a_cur != nil {
-      if !a_cur.from_use && a_cur.line == target_line && a_cur.rule != nil {
-        use_target = lsp_find_use_path_on_line(a_cur.rule, target_line)
-        if use_target.len > 0 { break }
+  use_target: []const u8 = ""
+  if rules != nil {
+    use_target = lsp_find_use_path_on_line(&rules.root, target_line)
+    if use_target.len == 0 {
+      a_cur := rules.aliases
+      for a_cur != nil {
+        if !a_cur.from_use && a_cur.line == target_line && a_cur.rule != nil {
+          use_target = lsp_find_use_path_on_line(a_cur.rule, target_line)
+          if use_target.len > 0 { break }
+        }
+        a_cur = a_cur.next
       }
-      a_cur = a_cur.next
+    }
+  }
+  if use_target.len == 0 {
+    raw_rel := lsp_extract_use_or_extend_path(line)
+    if raw_rel.len > 0 {
+      file_path := normalize_path(arena, uri_to_path(arena, uri))
+      use_target = resolve_relative_path(arena, file_path, raw_rel)
     }
   }
   if use_target.len > 0 {
@@ -2025,6 +2112,7 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
     json.add_member(loc, "range", lsp_make_range(arena, 0, 0, 0, 0))
     return loc
   }
+  if rules == nil { return json.push_null(arena) }
   word := lsp_word_at(line, col0)
   if word.len == 0 { return json.push_null(arena) }
   alias := find_schema_alias(rules.aliases, word)

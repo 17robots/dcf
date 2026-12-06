@@ -1,0 +1,19 @@
+# Copy or merge into ~/.config/helix/languages.toml
+
+[language-server.dcf]
+command = "dcf"
+args = ["lsp"]
+
+[[language]]
+name = "dcf"
+scope = "source.dcf"
+injection-regex = "dcf"
+file-types = ["dcf"]
+comment-token = "//"
+indent = { tab-width = 2, unit = "  " }
+language-servers = ["dcf"]
+auto-format = true
+
+[[grammar]]
+name = "dcf"
+source = { git = "https://github.com/17robots/dcf", rev = "main", subpath = "editors/tree-sitter-dcf" }

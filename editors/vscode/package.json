@@ -1,0 +1,78 @@
+{
+  "name": "dcf",
+  "displayName": "DCF — Dyn Configuration Format",
+  "description": "Official language support for DCF (.dcf and .schema.dcf): syntax highlighting, real-time schema diagnostics, hover docs, autocomplete, go-to-definition, quick-fixes, and canonical formatting via `dcf lsp`.",
+  "version": "0.13.0",
+  "publisher": "17robots",
+  "license": "MIT",
+  "homepage": "https://github.com/17robots/dcf",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/17robots/dcf.git"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "keywords": [
+    "dcf",
+    "17robots",
+    "desk",
+    "dam",
+    "draw",
+    "config",
+    "schema",
+    "lsp"
+  ],
+  "activationEvents": [
+    "onLanguage:dcf"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "dcf",
+        "aliases": [
+          "DCF",
+          "dcf"
+        ],
+        "extensions": [
+          ".dcf"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "dcf",
+        "scopeName": "source.dcf",
+        "path": "./syntaxes/dcf.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "dcf.restartServer",
+        "title": "DCF: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "DCF",
+      "properties": {
+        "dcf.executablePath": {
+          "type": "string",
+          "default": "dcf",
+          "description": "Path to the `dcf` CLI binary used to launch `dcf lsp`."
+        },
+        "dcf.enableLsp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the built-in `dcf lsp` language server."
+        }
+      }
+    }
+  }
+}

@@ -55,6 +55,7 @@ jobs:
             mkdir -p "$stage/bin"
             dyn build dyn --release --target "$target" --output "$stage/bin/dcf${ext}"
             cp LICENSE README.md SPEC.md "$stage/"
+            cp -R editors "$stage/editors"
             if [ "$ext" = ".exe" ]; then
               (cd dist && zip -qr "dcf-${VERSION}-${label}.zip" "dcf-${VERSION}-${label}")
             else

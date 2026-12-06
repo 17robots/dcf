@@ -1,0 +1,16 @@
+id = "dcf"
+name = "DCF (Dyn Configuration Format)"
+version = "0.13.0"
+schema_version = 1
+authors = ["17robots <mdray@duck.com>"]
+description = "Syntax highlighting and built-in `dcf lsp` support for DCF (.dcf and .schema.dcf)"
+repository = "https://github.com/17robots/dcf"
+
+[grammars.dcf]
+repository = "https://github.com/17robots/dcf"
+commit = "main"
+path = "editors/tree-sitter-dcf"
+
+[language_servers.dcf]
+name = "dcf lsp"
+languages = ["DCF"]

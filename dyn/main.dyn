@@ -18,7 +18,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: []const u8 = "0.13.1"
+const Version: []const u8 = "0.14.0"
 const MaxFile: usize = 64 * mem.MiB
 
 struct SchemaPrefixEntry {
@@ -357,7 +357,97 @@ fn make_fs_schema_loader() dcf.SchemaLoader {
 struct SchemaHeader {
   raw_path: []const u8,
   resolved_path: []const u8,
+  fragment: []const u8,
   line: usize,
+}
+
+fn schema_split_fragment(raw: []const u8, out_frag: *[]const u8) []const u8 {
+  out_frag.* = ""
+  for i in 0..raw.len {
+    if raw[i] == '#' {
+      out_frag.* = raw[i + 1..]
+      return raw[..i]
+    }
+  }
+  return raw
+}
+
+fn schema_select_fragment(arena: *mem.Arena, schema: *const dcf.Schema, fragment: []const u8) *const dcf.Schema {
+  if schema == nil || fragment.len == 0 { return schema }
+  cur: *const dcf.Rule = &schema.root
+  at: usize = 0
+  for at < fragment.len {
+    seg_start := at
+    for at < fragment.len && fragment[at] != '.' { at += 1 }
+    seg := fragment[seg_start..at]
+    if at < fragment.len && fragment[at] == '.' { at += 1 }
+    if seg.len == 0 { continue }
+
+    want_item := false
+    if bytes.ends_with(seg, "[]") {
+      want_item = true
+      seg = seg[..seg.len - 2]
+    }
+    if bytes.equal(seg, "*") {
+      if cur.accepts == dcf.Type.Map && cur.value != nil {
+        cur = cur.value
+      } else if cur.accepts == dcf.Type.List && cur.item != nil {
+        cur = cur.item
+      } else {
+        return nil
+      }
+    } else if seg.len > 0 {
+      next_r: *const dcf.Rule = nil
+      if cur.accepts == dcf.Type.Table {
+        f := cur.fields
+        for f != nil {
+          if bytes.equal(f.name, seg) {
+            next_r = f
+            break
+          }
+          f = f.next
+        }
+      } else if cur.accepts == dcf.Type.Map && cur.value != nil {
+        next_r = cur.value
+      }
+      if next_r == nil && seg_start == 0 {
+        a := schema.aliases
+        for a != nil {
+          if bytes.equal(a.name, seg) {
+            next_r = a.rule
+            break
+          }
+          a = a.next
+        }
+      }
+      if next_r == nil { return nil }
+      cur = next_r
+    }
+    if want_item {
+      if cur.accepts == dcf.Type.List && cur.item != nil {
+        cur = cur.item
+      } else if cur.accepts == dcf.Type.Map && cur.value != nil {
+        cur = cur.value
+      } else if cur.accepts == dcf.Type.Union {
+        matched: *const dcf.Rule = nil
+        v := cur.variants
+        for v != nil {
+          if v.accepts == dcf.Type.List && v.item != nil {
+            matched = v.item
+            break
+          }
+          v = v.next
+        }
+        if matched == nil { return nil }
+        cur = matched
+      } else {
+        return nil
+      }
+    }
+  }
+  sub := mem.push<dcf.Schema>(arena)
+  sub.* = dcf.Schema{ root: cur.*, aliases: schema.aliases }
+  return sub
 }
 
 fn is_schema_off_directive(trimmed: []const u8) bool {
@@ -415,9 +505,12 @@ fn extract_schema_headers(arena: *mem.Arena, file_path: []const u8, source: []co
     rel := parse_schema_directive_path(trimmed)
     if rel.len > 0 {
       if count < out.len {
+        frag: []const u8 = ""
+        rel_no_frag := schema_split_fragment(rel, &frag)
         out[count] = SchemaHeader{
           raw_path: rel,
-          resolved_path: resolve_relative_path(arena, file_path, rel),
+          resolved_path: resolve_relative_path(arena, file_path, rel_no_frag),
+          fragment: frag,
           line: line_num,
         }
         count += 1
@@ -611,7 +704,12 @@ fn report(arena: *mem.Arena, path: []const u8, problem: *const dcf.Problem) i32 
   return 1
 }
 
-fn load_schema_file(arena: *mem.Arena, path: []const u8, problem: *dcf.Problem) *const dcf.Schema {
+fn load_schema_file(arena: *mem.Arena, raw_path: []const u8, problem: *dcf.Problem) *const dcf.Schema {
+  frag: []const u8 = ""
+  path := schema_split_fragment(raw_path, &frag)
+  if bytes.starts_with(path, "$") {
+    path = resolve_relative_path(arena, "", path)
+  }
   schema_source := read(arena, path) catch err {
     console.eprintln("dcf: {}: {}", path, err)
     return nil
@@ -622,6 +720,14 @@ fn load_schema_file(arena: *mem.Arena, path: []const u8, problem: *dcf.Problem) 
   rules := dcf.schema_with_loader(arena, schema_source, base, &loader, problem) catch {
     _ = report(arena, path, problem)
     return nil
+  }
+  if frag.len > 0 {
+    sub := schema_select_fragment(arena, rules, frag)
+    if sub == nil {
+      console.eprintln("dcf: {}: schema fragment '#{}' not found", path, frag)
+      return nil
+    }
+    return sub
   }
   return rules
 }
@@ -706,7 +812,11 @@ fn check_or_json(arena: *mem.Arena, arguments: [][]const u8, is_json: bool) i32 
     hcount := extract_schema_headers_with_extend(arena, &data_loader, base0, first_source, headers[..], &schema_disabled)
     if !schema_disabled {
       for hi in 0..hcount {
-        schema_paths[schema_count] = headers[hi].resolved_path
+        if headers[hi].fragment.len > 0 {
+          schema_paths[schema_count] = strings.format(arena, "{}#{}", headers[hi].resolved_path, headers[hi].fragment)
+        } else {
+          schema_paths[schema_count] = headers[hi].resolved_path
+        }
         schema_count += 1
       }
     }
@@ -1003,7 +1113,11 @@ fn cmd_resolve(arena: *mem.Arena, arguments: [][]const u8) i32 {
     hcount := extract_schema_headers_with_extend(arena, &data_loader, base0, first_source, headers[..], &schema_disabled)
     if hcount > 0 {
       for hi in 0..hcount {
-        schema_paths[schema_count] = headers[hi].resolved_path
+        if headers[hi].fragment.len > 0 {
+          schema_paths[schema_count] = strings.format(arena, "{}#{}", headers[hi].resolved_path, headers[hi].fragment)
+        } else {
+          schema_paths[schema_count] = headers[hi].resolved_path
+        }
         schema_count += 1
       }
     }

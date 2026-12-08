@@ -2306,6 +2306,100 @@ def test_fallback_union_and_lsp_narrowing():
     print("PASS discriminated union fallback open arm + LSP tag_key narrowing (dcf + dcf-c)")
 
 
+def test_fragment_schemas_and_reverse_use_lsp():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "stack.schema.dcf").write_text(
+            "type Res = {\n"
+            "  kind: string\n"
+            "  host: string\n"
+            "  port?: u16\n"
+            "}\n"
+            "resources: map { Res }\n"
+            "policies?: {\n"
+            "  strict: bool = false\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (root / "stack.dcf").write_text(
+            "//@schema ./stack.schema.dcf\n"
+            "resources {\n"
+            "  use ./edge.dcf\n"
+            "}\n"
+            "policies {\n"
+            "  use ./policies.dcf\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        # Fragment WITHOUT //@schema (relies on LSP reverse-use inference)
+        edge_file = root / "edge.dcf"
+        edge_file.write_text(
+            "fw {\n"
+            "  kind = firewall\n"
+            "  host = \"10.0.0.1\"\n"
+            "  bad_key = 99\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        # Explicit fragment pointer //@schema ./stack.schema.dcf#policies
+        pol_file = root / "policies.dcf"
+        pol_file.write_text(
+            "//@schema ./stack.schema.dcf#policies\n"
+            "strict = true\n",
+            encoding="utf-8",
+        )
+        bad_pol = root / "bad_policies.dcf"
+        bad_pol.write_text(
+            "//@schema ./stack.schema.dcf#policies\n"
+            "unknown_flag = true\n",
+            encoding="utf-8",
+        )
+
+        # CLI checks with explicit #fragment
+        res_ok = run(DCF, "check", str(pol_file))
+        assert res_ok.returncode == 0, res_ok.stderr
+        res_bad = run(DCF, "check", str(bad_pol))
+        assert res_bad.returncode != 0 and "unknown_flag" in res_bad.stderr, res_bad.stderr
+        res_cli = run(DCF, "check", "--schema", f"{root / 'stack.schema.dcf'}#resources", str(edge_file))
+        assert res_cli.returncode != 0 and "bad_key" in res_cli.stderr, res_cli.stderr
+
+        # LSP reverse-use inference on edge.dcf (no //@schema line!)
+        proc = subprocess.Popen(
+            [DCF, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        try:
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}})
+            _ = recv_lsp(proc)
+            edge_uri = edge_file.as_uri()
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": edge_uri, "languageId": "dcf", "version": 1, "text": edge_file.read_text()}},
+            })
+            diags = recv_lsp(proc)["params"]["diagnostics"]
+            assert any("bad_key" in d["message"] for d in diags), diags
+
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": edge_uri}, "position": {"line": 2, "character": 2}},
+            })
+            labels = [it["label"] for it in recv_lsp(proc)["result"]]
+            assert "port" in labels and "host" in labels, labels
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None})
+            assert recv_lsp(proc)["id"] == 3
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+            proc.wait(timeout=5)
+            assert proc.returncode == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    print("PASS fragment schemas (//@schema path#subpath) + LSP reverse-use inference")
+
+
 test_merge_and_resolve()
 test_fmt()
 test_init()
@@ -2320,3 +2414,4 @@ test_codegen()
 test_refs_and_dot_imports()
 test_general_unions_and_open_tables()
 test_fallback_union_and_lsp_narrowing()
+test_fragment_schemas_and_reverse_use_lsp()

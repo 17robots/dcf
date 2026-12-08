@@ -221,33 +221,110 @@ fn lsp_parse_data_doc(arena: *mem.Arena, server: *LspServer, uri: []const u8, te
   return try dcf.parse_tree_with_loader(arena, text, file_path, &loader, prob)
 }
 
-fn lsp_discover_schemas(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, out: []SchemaHeader) usize {
+fn lsp_discover_schemas_flag(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, out: []SchemaHeader, out_disabled: *bool) usize {
   file_path := normalize_path(arena, uri_to_path(arena, uri))
   // Leading //@schema <path> directives (or inherited via `extend <path>`, or //@schema off / none to opt out).
   schema_disabled := false
   loader := lsp_make_schema_loader(server)
   hcount := extract_schema_headers_with_extend(arena, &loader, file_path, text, out, &schema_disabled)
+  if out_disabled != nil { out_disabled.* = schema_disabled }
   if hcount > 0 { return hcount }
   return 0
 }
 
-fn lsp_find_sibling_schema(arena: *mem.Arena, file_path: []const u8) []const u8 {
-  if !bytes.ends_with(file_path, ".dcf") || bytes.ends_with(file_path, ".schema.dcf") { return "" }
-  stem := file_path[..file_path.len - 4]
-  cand := normalize_path(arena, strings.format(arena, "{}.schema.dcf", stem))
-  if fs.is_file(fs.metadata(cand) catch fs.Metadata{}) {
-    return relative_schema_path(arena, file_path, cand)
+fn lsp_discover_schemas(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, out: []SchemaHeader) usize {
+  disabled := false
+  return lsp_discover_schemas_flag(arena, server, uri, text, out, &disabled)
+}
+
+fn lsp_find_use_fragment_in_parent(arena: *mem.Arena, parent_path: []const u8, text: []const u8, target_path: []const u8) []const u8 {
+  // Lightweight block-aware scanner: tracks enclosing `{` key names and `[` list frames while
+  // skipping comments and strings, matching `use <path>` statements targeting `target_path`.
+  frames: [32][]const u8
+  is_list: [32]bool
+  top: usize = 0
+  at: usize = 0
+  for at < text.len {
+    c := text[at]
+    if c == '/' && at + 1 < text.len && text[at + 1] == '/' {
+      for at < text.len && text[at] != '\n' { at += 1 }
+      continue
+    }
+    if c == '"' {
+      at += 1
+      for at < text.len && text[at] != '"' {
+        if text[at] == '\\' && at + 1 < text.len { at += 1 }
+        at += 1
+      }
+      if at < text.len { at += 1 }
+      continue
+    }
+    if c == '{' {
+      kname := lsp_key_before_open(text, at)
+      if top < 32 {
+        frames[top] = kname
+        is_list[top] = false
+        top += 1
+      }
+      at += 1
+      continue
+    }
+    if c == '[' {
+      kname := lsp_key_before_open(text, at)
+      if top < 32 {
+        frames[top] = kname
+        is_list[top] = true
+        top += 1
+      }
+      at += 1
+      continue
+    }
+    if c == '}' || c == ']' {
+      if top > 0 { top -= 1 }
+      at += 1
+      continue
+    }
+    if c == 'u' && at + 3 < text.len && text[at + 1] == 's' && text[at + 2] == 'e' && (text[at + 3] == ' ' || text[at + 3] == '\t') {
+      prev_ok := at == 0 || text[at - 1] == '\n' || text[at - 1] == '\r' || text[at - 1] == ' ' || text[at - 1] == '\t' || text[at - 1] == '{' || text[at - 1] == '[' || text[at - 1] == ','
+      if prev_ok {
+        p := at + 4
+        for p < text.len && (text[p] == ' ' || text[p] == '\t') { p += 1 }
+        rel: []const u8 = ""
+        if p < text.len && text[p] == '"' {
+          q := p + 1
+          for q < text.len && text[q] != '"' && text[q] != '\n' { q += 1 }
+          if q < text.len && text[q] == '"' { rel = text[p + 1..q] }
+        } else if p < text.len {
+          q := p
+          for q < text.len && text[q] != ' ' && text[q] != '\t' && text[q] != '\n' && text[q] != '\r' && text[q] != ',' && text[q] != '}' && text[q] != ']' {
+            if text[q] == '/' && q + 1 < text.len && text[q + 1] == '/' { break }
+            q += 1
+          }
+          rel = text[p..q]
+        }
+        if rel.len > 0 && rel[0] != '=' && rel[0] != '{' && rel[0] != ':' {
+          resolved := normalize_path(arena, resolve_relative_path(arena, parent_path, rel))
+          if bytes.equal(resolved, target_path) {
+            if top == 0 { return "." }
+            b := strings.Builder{}
+            for fi in 0..top {
+              if fi > 0 && frames[fi].len > 0 { strings.append(arena, &b, ".") }
+              if frames[fi].len > 0 { strings.append(arena, &b, frames[fi]) }
+              if is_list[fi] { strings.append(arena, &b, "[]") }
+            }
+            frag := strings.bytes(&b)
+            if frag.len == 0 { return "." }
+            return frag
+          }
+        }
+      }
+    }
+    at += 1
   }
-  dir := cli_path_dirname(file_path)
-  fallback := resolve_relative_path(arena, file_path, "schema.dcf")
-  if dir.len > 0 && fs.is_file(fs.metadata(fallback) catch fs.Metadata{}) { return "schema.dcf" }
   return ""
 }
 
-fn lsp_load_schema_for_diags(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, diags: *json.Value) *const dcf.Schema {
-  headers: [32]SchemaHeader
-  hcount := lsp_discover_schemas(arena, server, uri, text, headers[..])
-  if hcount == 0 { return nil }
+fn lsp_load_explicit_schema(arena: *mem.Arena, server: *LspServer, headers: []const SchemaHeader, hcount: usize, diags: *json.Value) *const dcf.Schema {
   loader := lsp_make_schema_loader(server)
   merged: *const dcf.Schema = nil
   for i in 0..hcount {
@@ -282,6 +359,21 @@ fn lsp_load_schema_for_diags(arena: *mem.Arena, server: *LspServer, uri: []const
       }
       return nil
     }
+    if h.fragment.len > 0 {
+      sub := schema_select_fragment(arena, parsed, h.fragment)
+      if sub == nil {
+        if diags != nil && h.line > 0 {
+          err_prob := dcf.Problem{
+            line: h.line,
+            column: 1,
+            message: strings.format(arena, "schema fragment \"#{}\" not found in \"{}\"", h.fragment, h.raw_path),
+          }
+          json.add(diags, lsp_make_diag(arena, &err_prob))
+        }
+        return nil
+      }
+      parsed = sub
+    }
     if merged == nil {
       merged = parsed
     } else {
@@ -299,6 +391,80 @@ fn lsp_load_schema_for_diags(arena: *mem.Arena, server: *LspServer, uri: []const
     }
   }
   return merged
+}
+
+fn lsp_try_parent_candidate(arena: *mem.Arena, server: *LspServer, cand_path: []const u8, cand_text: []const u8, target_path: []const u8) *const dcf.Schema {
+  if bytes.equal(cand_path, target_path) { return nil }
+  if bytes.ends_with(cand_path, ".schema.dcf") { return nil }
+  if !bytes.contains(cand_text, "//@schema") || !bytes.contains(cand_text, "use") { return nil }
+  frag := lsp_find_use_fragment_in_parent(arena, cand_path, cand_text, target_path)
+  if frag.len == 0 { return nil }
+  pheaders: [32]SchemaHeader
+  pdisabled := false
+  pcount := lsp_discover_schemas_flag(arena, server, lsp_path_to_uri(arena, cand_path), cand_text, pheaders[..], &pdisabled)
+  if pcount == 0 || pdisabled { return nil }
+  parent_schema := lsp_load_explicit_schema(arena, server, pheaders[..], pcount, nil)
+  if parent_schema == nil { return nil }
+  if bytes.equal(frag, ".") { return parent_schema }
+  return schema_select_fragment(arena, parent_schema, frag)
+}
+
+fn lsp_infer_parent_fragment_schema(arena: *mem.Arena, server: *LspServer, uri: []const u8) *const dcf.Schema {
+  target_path := normalize_path(arena, uri_to_path(arena, uri))
+  if !bytes.ends_with(target_path, ".dcf") || bytes.ends_with(target_path, ".schema.dcf") { return nil }
+
+  // 1. Check currently open LSP documents first (always freshest unsaved text).
+  cur := server.docs
+  for cur != nil {
+    cp := normalize_path(arena, uri_to_path(arena, cur.uri))
+    inferred := lsp_try_parent_candidate(arena, server, cp, cur.text, target_path)
+    if inferred != nil { return inferred }
+    cur = cur.next
+  }
+
+  // 2. Scan same directory and parent directory for `.dcf` files that `use` this fragment.
+  dir0 := cli_path_dirname(target_path)
+  dirs: [2][]const u8 = [dir0, ""]
+  if dir0.len > 1 {
+    d1 := cli_path_dirname(dir0)
+    if d1.len > 0 && !bytes.equal(d1, dir0) { dirs[1] = d1 }
+  }
+  for dir in dirs {
+    if dir.len == 0 { continue }
+    entries := fs.list(arena, dir) catch { continue }
+    for e in entries {
+      if e.kind != .File || !bytes.ends_with(e.name, ".dcf") || bytes.ends_with(e.name, ".schema.dcf") { continue }
+      cp := normalize_path(arena, strings.format(arena, "{}/{}", dir, e.name))
+      if bytes.equal(cp, target_path) { continue }
+      ctext := fs.read_all(arena, cp, 1 * mem.MiB) catch { continue }
+      inferred := lsp_try_parent_candidate(arena, server, cp, ctext, target_path)
+      if inferred != nil { return inferred }
+    }
+  }
+  return nil
+}
+
+fn lsp_find_sibling_schema(arena: *mem.Arena, file_path: []const u8) []const u8 {
+  if !bytes.ends_with(file_path, ".dcf") || bytes.ends_with(file_path, ".schema.dcf") { return "" }
+  stem := file_path[..file_path.len - 4]
+  cand := normalize_path(arena, strings.format(arena, "{}.schema.dcf", stem))
+  if fs.is_file(fs.metadata(cand) catch fs.Metadata{}) {
+    return relative_schema_path(arena, file_path, cand)
+  }
+  dir := cli_path_dirname(file_path)
+  fallback := resolve_relative_path(arena, file_path, "schema.dcf")
+  if dir.len > 0 && fs.is_file(fs.metadata(fallback) catch fs.Metadata{}) { return "schema.dcf" }
+  return ""
+}
+
+fn lsp_load_schema_for_diags(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, diags: *json.Value) *const dcf.Schema {
+  headers: [32]SchemaHeader
+  disabled := false
+  hcount := lsp_discover_schemas_flag(arena, server, uri, text, headers[..], &disabled)
+  if disabled { return nil }
+  if hcount > 0 { return lsp_load_explicit_schema(arena, server, headers[..], hcount, diags) }
+  // No explicit //@schema header: automatically infer sub-schema if another workspace file `use`s this fragment!
+  return lsp_infer_parent_fragment_schema(arena, server, uri)
 }
 
 fn lsp_load_schema_for(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8) *const dcf.Schema {
@@ -1686,7 +1852,9 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
     rel := parse_schema_directive_path(trimmed)
     if rel.len > 0 {
       file_path := normalize_path(arena, uri_to_path(arena, uri))
-      target_path := resolve_relative_path(arena, file_path, rel)
+      hfrag: []const u8 = ""
+      rel_base := schema_split_fragment(rel, &hfrag)
+      target_path := resolve_relative_path(arena, file_path, rel_base)
       md = lsp_load_single_schema_preview(arena, server, rel, target_path)
       comp := lsp_composite_preview(arena, "Resolved composite", resolved_root)
       if comp.len > 0 {
@@ -2821,7 +2989,9 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
     rel := parse_schema_directive_path(trimmed)
     if rel.len > 0 {
       file_path := normalize_path(arena, uri_to_path(arena, uri))
-      target_path := resolve_relative_path(arena, file_path, rel)
+      gfrag: []const u8 = ""
+      rel_base := schema_split_fragment(rel, &gfrag)
+      target_path := resolve_relative_path(arena, file_path, rel_base)
       loc := json.push_object(arena)
       json.add_member(loc, "uri", json.push_string(arena, lsp_path_to_uri(arena, target_path)))
       json.add_member(loc, "range", lsp_make_range(arena, 0, 0, 0, 0))

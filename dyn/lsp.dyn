@@ -922,6 +922,34 @@ fn lsp_word_at(line: []const u8, col0: usize) []const u8 {
   return line[start..end]
 }
 
+fn lsp_key_word_at(line: []const u8, col0: usize) []const u8 {
+  if line.len == 0 { return "" }
+  pos := col0
+  if pos >= line.len { pos = line.len - 1 }
+  // If cursor is inside a quoted key ("worker-1", "tcp:25565", etc.), return the full quoted key.
+  in_q := false
+  q_start: usize = 0
+  for i in 0..line.len {
+    if line[i] == '"' && (i == 0 || line[i - 1] != '\\') {
+      if !in_q {
+        in_q = true
+        q_start = i + 1
+      } else {
+        if pos >= q_start - 1 && pos <= i { return line[q_start..i] }
+        in_q = false
+      }
+    }
+  }
+  if !lsp_is_id(line[pos]) && line[pos] != '-' {
+    if pos > 0 && (lsp_is_id(line[pos - 1]) || line[pos - 1] == '-') { pos -= 1 } else { return "" }
+  }
+  start := pos
+  for start > 0 && (lsp_is_id(line[start - 1]) || line[start - 1] == '-') { start -= 1 }
+  end := pos
+  for end < line.len && (lsp_is_id(line[end]) || line[end] == '-') { end += 1 }
+  return line[start..end]
+}
+
 fn lsp_trim_ws(s: []const u8) []const u8 {
   a: usize = 0
   for a < s.len && (s[a] == ' ' || s[a] == '\t') { a += 1 }
@@ -971,9 +999,20 @@ fn lsp_walk_dotted_field(scope: *const dcf.Rule, dotted: []const u8) *const dcf.
 }
 
 // Extracts the dotted key path immediately before an opening '{' or '[' at `at`.
+fn lsp_unquote(s: []const u8) []const u8 {
+  if s.len >= 2 && s[0] == '"' && s[s.len - 1] == '"' { return s[1..s.len - 1] }
+  return s
+}
+
 fn lsp_key_before_open(text: []const u8, at: usize) []const u8 {
   scan := at
   for scan > 0 && (text[scan - 1] == ' ' || text[scan - 1] == '\t' || text[scan - 1] == '=') { scan -= 1 }
+  if scan > 0 && text[scan - 1] == '"' {
+    kend := scan - 1
+    scan -= 1
+    for scan > 0 && text[scan - 1] != '"' && text[scan - 1] != '\n' { scan -= 1 }
+    return text[scan..kend]
+  }
   kend := scan
   for scan > 0 && (lsp_is_id(text[scan - 1]) || text[scan - 1] == '.' || text[scan - 1] == '-') {
     scan -= 1
@@ -1278,7 +1317,7 @@ fn lsp_data_key_rule_at(doc_text: []const u8, line0: usize, col0: usize, rules: 
   for i in seg_start..scan_end {
     if line[i] == '=' { return nil }
   }
-  word := lsp_word_at(line, col0)
+  word := lsp_key_word_at(line, col0)
   if word.len == 0 { return nil }
   scope := lsp_enclosing_rule(doc_text, line0, seg_start, rules, data_root)
   if scope == nil { return nil }
@@ -1293,12 +1332,18 @@ fn lsp_data_key_rule_at(doc_text: []const u8, line0: usize, col0: usize, rules: 
   if lhs.len == 0 { return nil }
   parts := bytes.splitter(lhs, ".")
   cur := scope
+  cur_val := scope_val
   for {
     seg := bytes.next_split(&parts)
     if parts.ended { break }
-    s := lsp_trim_ws(seg)
+    s := lsp_unquote(lsp_trim_ws(seg))
     cur = lsp_find_field(cur, s)
-    if bytes.equal(s, word) { return cur }
+    if cur_val != nil && cur_val.kind == dcf.Kind.Table {
+      cur_val = dcf.get(cur_val, s)
+    } else {
+      cur_val = nil
+    }
+    if bytes.equal(s, word) { return lsp_narrow_union_scope(cur, cur_val) }
     if cur == nil { return nil }
   }
   return nil
@@ -1685,7 +1730,7 @@ fn lsp_data_value_at(doc_text: []const u8, line0: usize, col0: usize, root: *con
   for i in seg_start..scan_end {
     if line[i] == '=' { return nil }
   }
-  word := lsp_word_at(line, col0)
+  word := lsp_key_word_at(line, col0)
   if word.len == 0 { return nil }
   scope := lsp_enclosing_value(doc_text, line0, seg_start, root)
   if scope == nil || scope.kind != dcf.Kind.Table { return nil }
@@ -1700,7 +1745,7 @@ fn lsp_data_value_at(doc_text: []const u8, line0: usize, col0: usize, root: *con
   for {
     seg := bytes.next_split(&parts)
     if parts.ended { break }
-    s := lsp_trim_ws(seg)
+    s := lsp_unquote(lsp_trim_ws(seg))
     if cur == nil || cur.kind != dcf.Kind.Table { return nil }
     cur = dcf.get(cur, s)
     if bytes.equal(s, word) { return cur }
@@ -1909,7 +1954,7 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
     }
     // 3. Hovering on a data key shows its schema rule (if any) + resolved composite for tables / values.
     if md.len == 0 {
-      word := lsp_word_at(line, col0)
+      word := lsp_key_word_at(line, col0)
       if word.len > 0 {
         rules := lsp_load_schema_for(arena, server, uri, doc.text)
         if rules != nil {

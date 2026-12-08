@@ -284,10 +284,16 @@ fn lsp_find_use_fragment_in_parent(arena: *mem.Arena, parent_path: []const u8, t
       at += 1
       continue
     }
+    kw_len: usize = 0
     if c == 'u' && at + 3 < text.len && text[at + 1] == 's' && text[at + 2] == 'e' && (text[at + 3] == ' ' || text[at + 3] == '\t') {
+      kw_len = 3
+    } else if c == 'e' && at + 6 < text.len && text[at + 1] == 'x' && text[at + 2] == 't' && text[at + 3] == 'e' && text[at + 4] == 'n' && text[at + 5] == 'd' && (text[at + 6] == ' ' || text[at + 6] == '\t') {
+      kw_len = 6
+    }
+    if kw_len > 0 {
       prev_ok := at == 0 || text[at - 1] == '\n' || text[at - 1] == '\r' || text[at - 1] == ' ' || text[at - 1] == '\t' || text[at - 1] == '{' || text[at - 1] == '[' || text[at - 1] == ','
       if prev_ok {
-        p := at + 4
+        p := at + kw_len + 1
         for p < text.len && (text[p] == ' ' || text[p] == '\t') { p += 1 }
         rel: []const u8 = ""
         if p < text.len && text[p] == '"' {
@@ -396,7 +402,7 @@ fn lsp_load_explicit_schema(arena: *mem.Arena, server: *LspServer, headers: []co
 fn lsp_try_parent_candidate(arena: *mem.Arena, server: *LspServer, cand_path: []const u8, cand_text: []const u8, target_path: []const u8) *const dcf.Schema {
   if bytes.equal(cand_path, target_path) { return nil }
   if bytes.ends_with(cand_path, ".schema.dcf") { return nil }
-  if !bytes.contains(cand_text, "//@schema") || !bytes.contains(cand_text, "use") { return nil }
+  if !bytes.contains(cand_text, "//@schema") || (!bytes.contains(cand_text, "use") && !bytes.contains(cand_text, "extend")) { return nil }
   frag := lsp_find_use_fragment_in_parent(arena, cand_path, cand_text, target_path)
   if frag.len == 0 { return nil }
   pheaders: [32]SchemaHeader

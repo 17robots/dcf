@@ -18,7 +18,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: []const u8 = "0.14.1"
+const Version: []const u8 = "0.14.2"
 const MaxFile: usize = 64 * mem.MiB
 
 struct SchemaPrefixEntry {
@@ -409,6 +409,32 @@ fn schema_select_fragment(arena: *mem.Arena, schema: *const dcf.Schema, fragment
         }
       } else if cur.accepts == dcf.Type.Map && cur.value != nil {
         next_r = cur.value
+      } else if cur.accepts == dcf.Type.Union {
+        v := cur.variants
+        for v != nil {
+          if v.accepts == dcf.Type.Table {
+            f := v.fields
+            for f != nil {
+              if bytes.equal(f.name, seg) {
+                next_r = f
+                break
+              }
+              f = f.next
+            }
+          }
+          if next_r != nil { break }
+          v = v.next
+        }
+        if next_r == nil {
+          v = cur.variants
+          for v != nil {
+            if v.accepts == dcf.Type.Map && v.value != nil {
+              next_r = v.value
+              break
+            }
+            v = v.next
+          }
+        }
       }
       if next_r == nil && seg_start == 0 {
         a := schema.aliases

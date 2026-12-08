@@ -2325,10 +2325,20 @@ def test_fragment_schemas_and_reverse_use_lsp():
             "//@schema ./stack.schema.dcf\n"
             "resources {\n"
             "  use ./edge.dcf\n"
+            "  web {\n"
+            "    extend ./base_web.dcf\n"
+            "    host = \"10.0.0.2\"\n"
+            "  }\n"
             "}\n"
             "policies {\n"
             "  use ./policies.dcf\n"
             "}\n",
+            encoding="utf-8",
+        )
+        base_web = root / "base_web.dcf"
+        base_web.write_text(
+            "kind = web\n"
+            "host = \"10.0.0.2\"\n",
             encoding="utf-8",
         )
         # Fragment WITHOUT //@schema (relies on LSP reverse-use inference)
@@ -2387,6 +2397,24 @@ def test_fragment_schemas_and_reverse_use_lsp():
             })
             labels = [it["label"] for it in recv_lsp(proc)["result"]]
             assert "port" in labels and "host" in labels, labels
+
+            # Reverse-extend inference on base_web.dcf (no //@schema line, imported via `extend` inside `resources.web`)
+            bw_uri = base_web.as_uri()
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": bw_uri, "languageId": "dcf", "version": 1, "text": base_web.read_text()}},
+            })
+            bw_diags = recv_lsp(proc)["params"]["diagnostics"]
+            assert len(bw_diags) == 0, bw_diags
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": bw_uri}, "position": {"line": 1, "character": 0}},
+            })
+            bw_labels = [it["label"] for it in recv_lsp(proc)["result"]]
+            assert "port" in bw_labels and "host" in bw_labels, bw_labels
 
             send_lsp(proc, {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None})
             assert recv_lsp(proc)["id"] == 3

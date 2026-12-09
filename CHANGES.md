@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.15.0
 
 - **Dyn preview 71:** the Dyn SDK (`dyn/dcf`), the `dcf` tool and the docs
   site generator now build with Dyn `0.1.0-preview.71` (string builders hold

@@ -79,7 +79,7 @@ or install via [mise](https://mise.jdx.dev):
 mise use -g github:17robots/dcf@0.12.1
 ```
 
-Or build from source with Dyn (`0.1.0-preview.67+`) and a C99 compiler:
+Or build from source with Dyn (`0.1.0-preview.71+`) and a C99 compiler:
 
 ```sh
 just build   # builds build/dcf and build/dcf-c
@@ -208,7 +208,7 @@ tools give the same output or fail at the same place.
 
 ## Dyn versions
 
-The Dyn SDK and the `dcf` tool build with Dyn `0.1.0-preview.67` (using
+The Dyn SDK and the `dcf` tool build with Dyn `0.1.0-preview.71` (using
 `std/console`, `core/io`, `heap/strings`, and fallible `bytes.find`). Every
 field type, including `dcf.Duration`, `dcf.Size`, optional pointers, maps
 (`[]dcf.MapEntry<T>`), and slices of structs such as `routes: []Route`,

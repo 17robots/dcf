@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+- **Dyn preview 71:** the Dyn SDK (`dyn/dcf`), the `dcf` tool and the docs
+  site generator now build with Dyn `0.1.0-preview.71` (string builders hold
+  their arena, containers own their memory, splitters step with `bytes.next`).
+  The SDK's public API is unchanged. CI and the docs name preview 71 as the
+  minimum Dyn version.
+
 ## 0.8.0
 
 - **General type unions (`T1 | T2 | ...`):**

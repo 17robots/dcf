@@ -257,7 +257,7 @@ fn home(o: *Out, site: *const Site) {
 
   // Band 4: SDKs & Implementations
   raw(o, "<section class=\"band band-ecosystem\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">SDKs &amp; Ecosystem</h2>\n<p class=\"band-sub\">Two differentially-fuzzed implementations (Dyn and single-header C99) guaranteed to agree on every input.</p>\n<div class=\"eco-grid\">\n")
-  sdk_card(o, "docs/dyn-sdk.html", "Pure Dyn", "Dyn SDK (dyn/dcf)", "Parse straight into Dyn structs with dcf.parse<T>, encode back with dcf.encode<T>, derive schemas with dcf.schema_of<T>, or generate code with dcf gen dyn.", "Zero C deps · Dyn 0.1.0-preview.67+")
+  sdk_card(o, "docs/dyn-sdk.html", "Pure Dyn", "Dyn SDK (dyn/dcf)", "Parse straight into Dyn structs with dcf.parse<T>, encode back with dcf.encode<T>, derive schemas with dcf.schema_of<T>, or generate code with dcf gen dyn.", "Zero C deps · Dyn 0.1.0-preview.71+")
   sdk_card(o, "docs/c-sdk.html", "Single Header", "C99 SDK (c/dcf.h)", "Drop one MIT-licensed C99 header into any C/C++/FFI project for parsing, schema validation, dcf_write serialization, and typed structs via dcf gen c.", "C99 · ASan/UBSan verified")
   sdk_card(o, "docs/editors.html", "Editors", "LSP & Grammars", "Built into DNA Editor and dyn-editors (VS Code, Zed, Helix, Neovim), plus Highlight.js, PrismJS, Chroma, Pygments, Shiki, and bat.", "dcf lsp · tree-sitter-dcf")
   raw(o, "</div>\n</div>\n</section>\n")

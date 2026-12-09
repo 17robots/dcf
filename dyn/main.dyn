@@ -288,11 +288,11 @@ fn normalize_path(arena: *mem.Arena, path: []const u8) []const u8 {
       count += 1
     }
   }
-  b: strings.Builder
-  strings.append(arena, &b, prefix)
+  b := strings.Builder{ arena: arena }
+  strings.push(&b, prefix)
   for k in 0..count {
-    if k > 0 { strings.append(arena, &b, "/") }
-    strings.append(arena, &b, parts[k])
+    if k > 0 { strings.push(&b, "/") }
+    strings.push(&b, parts[k])
   }
   res := strings.bytes(&b)
   if res.len == 0 { return "." }
@@ -695,14 +695,14 @@ fn relative_schema_path(arena: *mem.Arena, output_path: []const u8, schema_path:
   for common < fn_count && common < tn_count && bytes.equal(from_parts[common], to_parts[common]) {
     common += 1
   }
-  b: strings.Builder
+  b := strings.Builder{ arena: arena }
   for _ in common..fn_count {
-    if strings.bytes(&b).len > 0 { strings.append(arena, &b, "/") }
-    strings.append(arena, &b, "..")
+    if strings.bytes(&b).len > 0 { strings.push(&b, "/") }
+    strings.push(&b, "..")
   }
   for k in common..tn_count {
-    if strings.bytes(&b).len > 0 { strings.append(arena, &b, "/") }
-    strings.append(arena, &b, to_parts[k])
+    if strings.bytes(&b).len > 0 { strings.push(&b, "/") }
+    strings.push(&b, to_parts[k])
   }
   res := strings.bytes(&b)
   if res.len == 0 { return schema_path }
@@ -712,13 +712,13 @@ fn relative_schema_path(arena: *mem.Arena, output_path: []const u8, schema_path:
 fn read(arena: *mem.Arena, path: []const u8) []const u8!io.IoErr {
   if bytes.equal(path, "-") {
     reader := console.stdin()
-    out: strings.Builder
+    out := strings.Builder{ arena: arena }
     chunk: [4096]u8
     for {
       n := try io.read(reader, chunk[..])
       if n == 0 { break }
       if strings.bytes(&out).len + n > MaxFile { fail io.IoErr.Capacity }
-      strings.append(arena, &out, chunk[..n])
+      strings.push(&out, chunk[..n])
     }
     return strings.bytes(&out)
   }
@@ -884,54 +884,53 @@ fn check_or_json(arena: *mem.Arena, arguments: [][]const u8, is_json: bool) i32 
 }
 
 fn resolve_append_indent(arena: *mem.Arena, out: *strings.Builder, spaces: usize) {
-  for _ in 0..spaces { strings.append(arena, out, " ") }
+  for _ in 0..spaces { strings.push(out, " ") }
 }
 
 fn resolve_append_doc(arena: *mem.Arena, out: *strings.Builder, doc: []const u8, spaces: usize) {
   if doc.len == 0 { return }
   lines := bytes.splitter(doc, "\n")
-  for {
-    ln := bytes.next_split(&lines)
-    if lines.ended { break }
+  for bytes.next(&lines) {
+    ln := lines.item
     resolve_append_indent(arena, out, spaces)
     if ln.len > 0 {
-      strings.append(arena, out, "/// ")
-      strings.append(arena, out, ln)
-      strings.append(arena, out, "\n")
+      strings.push(out, "/// ")
+      strings.push(out, ln)
+      strings.push(out, "\n")
     } else {
-      strings.append(arena, out, "///\n")
+      strings.push(out, "///\n")
     }
   }
 }
 
 fn resolve_append_modifiers(arena: *mem.Arena, out: *strings.Builder, rule: *const dcf.Rule) {
   if rule.min != nil {
-    strings.append(arena, out, " min ")
-    strings.append(arena, out, rule.min.text)
+    strings.push(out, " min ")
+    strings.push(out, rule.min.text)
   }
   if rule.max != nil {
-    strings.append(arena, out, " max ")
-    strings.append(arena, out, rule.max.text)
+    strings.push(out, " max ")
+    strings.push(out, rule.max.text)
   }
   if rule.format != dcf.Format.None {
-    strings.append(arena, out, " format ")
-    strings.append(arena, out, dcf.format_name(rule.format))
+    strings.push(out, " format ")
+    strings.push(out, dcf.format_name(rule.format))
   }
 }
 
 fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dcf.Rule, indent: usize) {
   if rule.alias_name.len > 0 {
-    strings.append(arena, out, rule.alias_name)
+    strings.push(out, rule.alias_name)
     return
   }
   if rule.one_of != nil {
     c := rule.one_of.first
     for c != nil {
-      if c != rule.one_of.first { strings.append(arena, out, " | ") }
+      if c != rule.one_of.first { strings.push(out, " | ") }
       if c.kind == dcf.Kind.String {
-        if bareable(c.text) { strings.append(arena, out, c.text) } else { strings.append(arena, out, quote(arena, c.text)) }
+        if bareable(c.text) { strings.push(out, c.text) } else { strings.push(out, quote(arena, c.text)) }
       } else {
-        strings.append(arena, out, c.text)
+        strings.push(out, c.text)
       }
       c = c.next
     }
@@ -940,10 +939,10 @@ fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dc
   case rule.accepts {
     dcf.Type.Table => {
       if rule.fields == nil && rule.rest == nil {
-        strings.append(arena, out, "{}")
+        strings.push(out, "{}")
         return
       }
-      strings.append(arena, out, "{\n")
+      strings.push(out, "{\n")
       f := rule.fields
       for f != nil {
         resolve_append_field(arena, out, f, indent + 2)
@@ -952,47 +951,47 @@ fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dc
       if rule.rest != nil {
         resolve_append_doc(arena, out, rule.rest.doc, indent + 2)
         resolve_append_indent(arena, out, indent + 2)
-        strings.append(arena, out, "...: ")
+        strings.push(out, "...: ")
         resolve_append_type(arena, out, rule.rest, indent + 2)
         resolve_append_modifiers(arena, out, rule.rest)
-        strings.append(arena, out, "\n")
+        strings.push(out, "\n")
       }
       resolve_append_indent(arena, out, indent)
-      strings.append(arena, out, "}")
+      strings.push(out, "}")
     }
     dcf.Type.List => {
-      strings.append(arena, out, "[")
+      strings.push(out, "[")
       if rule.item != nil {
         resolve_append_type(arena, out, rule.item, indent)
         resolve_append_modifiers(arena, out, rule.item)
       }
-      strings.append(arena, out, "]")
+      strings.push(out, "]")
     }
     dcf.Type.Map => {
-      strings.append(arena, out, "map ")
+      strings.push(out, "map ")
       if rule.key_rule != nil {
-        strings.append(arena, out, "(")
+        strings.push(out, "(")
         resolve_append_type(arena, out, rule.key_rule, indent)
         resolve_append_modifiers(arena, out, rule.key_rule)
-        strings.append(arena, out, ") ")
+        strings.push(out, ") ")
       }
-      strings.append(arena, out, "{ ")
+      strings.push(out, "{ ")
       if rule.value != nil {
         resolve_append_type(arena, out, rule.value, indent)
         resolve_append_modifiers(arena, out, rule.value)
       }
-      strings.append(arena, out, " }")
+      strings.push(out, " }")
     }
     dcf.Type.Union => {
       v := rule.variants
       for v != nil {
-        if v != rule.variants { strings.append(arena, out, " | ") }
+        if v != rule.variants { strings.push(out, " | ") }
         resolve_append_type(arena, out, v, indent)
         if v.alias_name.len == 0 { resolve_append_modifiers(arena, out, v) }
         v = v.next
       }
     }
-    _ => { strings.append(arena, out, dcf.type_name(rule.accepts)) }
+    _ => { strings.push(out, dcf.type_name(rule.accepts)) }
   }
 }
 
@@ -1008,27 +1007,27 @@ fn resolve_is_bare_key(name: []const u8) bool {
 fn resolve_append_field(arena: *mem.Arena, out: *strings.Builder, f: *const dcf.Rule, indent: usize) {
   resolve_append_doc(arena, out, f.doc, indent)
   resolve_append_indent(arena, out, indent)
-  if resolve_is_bare_key(f.name) { strings.append(arena, out, f.name) } else { strings.append(arena, out, quote(arena, f.name)) }
-  if f.optional { strings.append(arena, out, "?") }
-  strings.append(arena, out, ": ")
+  if resolve_is_bare_key(f.name) { strings.push(out, f.name) } else { strings.push(out, quote(arena, f.name)) }
+  if f.optional { strings.push(out, "?") }
+  strings.push(out, ": ")
   resolve_append_type(arena, out, f, indent)
   if f.default != nil {
-    strings.append(arena, out, " = ")
-    strings.append(arena, out, value_text(arena, f.default))
+    strings.push(out, " = ")
+    strings.push(out, value_text(arena, f.default))
   }
   resolve_append_modifiers(arena, out, f)
-  strings.append(arena, out, "\n")
+  strings.push(out, "\n")
 }
 
 fn format_resolved_schema(arena: *mem.Arena, rules: *const dcf.Schema) []const u8 {
-  out: strings.Builder
+  out := strings.Builder{ arena: arena }
   a := rules.aliases
   has_aliases := a != nil
   for a != nil {
     resolve_append_doc(arena, &out, a.doc, 0)
-    strings.append(arena, &out, "type ")
-    strings.append(arena, &out, a.name)
-    strings.append(arena, &out, " = ")
+    strings.push(&out, "type ")
+    strings.push(&out, a.name)
+    strings.push(&out, " = ")
     if a.rule != nil {
       // Print the underlying definition rather than the alias name itself.
       unaliased := a.rule.*
@@ -1036,11 +1035,11 @@ fn format_resolved_schema(arena: *mem.Arena, rules: *const dcf.Schema) []const u
       resolve_append_type(arena, &out, &unaliased, 0)
       resolve_append_modifiers(arena, &out, &unaliased)
     }
-    strings.append(arena, &out, "\n")
+    strings.push(&out, "\n")
     a = a.next
   }
   if has_aliases && (rules.root.fields != nil || rules.root.rest != nil) {
-    strings.append(arena, &out, "\n")
+    strings.push(&out, "\n")
   }
   f := rules.root.fields
   for f != nil {
@@ -1049,10 +1048,10 @@ fn format_resolved_schema(arena: *mem.Arena, rules: *const dcf.Schema) []const u
   }
   if rules.root.rest != nil {
     resolve_append_doc(arena, &out, rules.root.rest.doc, 0)
-    strings.append(arena, &out, "...: ")
+    strings.push(&out, "...: ")
     resolve_append_type(arena, &out, rules.root.rest, 0)
     resolve_append_modifiers(arena, &out, rules.root.rest)
-    strings.append(arena, &out, "\n")
+    strings.push(&out, "\n")
   }
   return strings.bytes(&out)
 }
@@ -1449,8 +1448,8 @@ fn cmd_prefixes(arena: *mem.Arena, arguments: [][]const u8) i32 {
     if reg_dir.len > 0 {
       _ = fs.make_directory_all(reg_dir) catch {}
     }
-    out: strings.Builder
-    strings.append(arena, &out, "// Schema prefixes for dcf check & dcf lsp (usage: //@schema $<name>/<schema>)\n")
+    out := strings.Builder{ arena: arena }
+    strings.push(&out, "// Schema prefixes for dcf check & dcf lsp (usage: //@schema $<name>/<schema>)\n")
     wrote := false
     if fs.exists(reg) {
       empty_s: []u8
@@ -1464,10 +1463,10 @@ fn cmd_prefixes(arena: *mem.Arena, arguments: [][]const u8) i32 {
           for m != nil {
             if m.kind == dcf.Kind.String && m.key.len > 0 {
               if bytes.equal(m.key, name) {
-                strings.append(arena, &out, strings.format(arena, "{} = \"{}\"\n", name, dir))
+                strings.push(&out, strings.format(arena, "{} = \"{}\"\n", name, dir))
                 wrote = true
               } else {
-                strings.append(arena, &out, strings.format(arena, "{} = \"{}\"\n", m.key, m.text))
+                strings.push(&out, strings.format(arena, "{} = \"{}\"\n", m.key, m.text))
               }
             }
             m = m.next
@@ -1476,7 +1475,7 @@ fn cmd_prefixes(arena: *mem.Arena, arguments: [][]const u8) i32 {
       }
     }
     if !wrote {
-      strings.append(arena, &out, strings.format(arena, "{} = \"{}\"\n", name, dir))
+      strings.push(&out, strings.format(arena, "{} = \"{}\"\n", name, dir))
     }
     fs.write_all(reg, strings.bytes(&out)) catch err {
       console.eprintln("dcf: cannot write {}: {}", reg, err)
@@ -1492,8 +1491,8 @@ fn cmd_prefixes(arena: *mem.Arena, arguments: [][]const u8) i32 {
     }
     name := arguments[1]
     if !fs.exists(reg) { return 0 }
-    out: strings.Builder
-    strings.append(arena, &out, "// Schema prefixes for dcf check & dcf lsp (usage: //@schema $<name>/<schema>)\n")
+    out := strings.Builder{ arena: arena }
+    strings.push(&out, "// Schema prefixes for dcf check & dcf lsp (usage: //@schema $<name>/<schema>)\n")
     empty_s: []u8
     src := fs.read_all(arena, reg, 256 * mem.KiB) catch empty_s
     if src.len > 0 {
@@ -1504,7 +1503,7 @@ fn cmd_prefixes(arena: *mem.Arena, arguments: [][]const u8) i32 {
         m := tree.first
         for m != nil {
           if m.kind == dcf.Kind.String && m.key.len > 0 && !bytes.equal(m.key, name) {
-            strings.append(arena, &out, strings.format(arena, "{} = \"{}\"\n", m.key, m.text))
+            strings.push(&out, strings.format(arena, "{} = \"{}\"\n", m.key, m.text))
           }
           m = m.next
         }

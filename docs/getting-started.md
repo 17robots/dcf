@@ -19,7 +19,7 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 
 ### Build from source
 
-Requires [Dyn](https://17robots.github.io/dyn/) (`0.1.0-preview.67+`) and a C99 compiler:
+Requires [Dyn](https://17robots.github.io/dyn/) (`0.1.0-preview.71+`) and a C99 compiler:
 
 ```sh
 git clone https://github.com/17robots/dcf.git

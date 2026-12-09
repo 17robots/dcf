@@ -12,7 +12,7 @@ struct Formatter {
 }
 
 fn fmt_put(f: *Formatter, text: []const u8) {
-  strings.append(f.arena, &f.output, text)
+  strings.push(&f.output, text)
 }
 
 fn fmt_indent(f: *Formatter, indent: usize) {
@@ -358,9 +358,8 @@ fn can_inline_list(f: *const Formatter, v: *const dcf.Value) bool {
 fn fmt_block_string(f: *Formatter, text: []const u8, indent: usize) {
   fmt_put(f, "\"\"\"\n")
   pieces := bytes.splitter(text, "\n")
-  for {
-    piece := bytes.next_split(&pieces)
-    if pieces.ended { break }
+  for bytes.next(&pieces) {
+    piece := pieces.item
     if piece.len > 0 {
       fmt_indent(f, indent + 2)
       for byte in piece {
@@ -565,7 +564,7 @@ pub fn format_data(arena: *mem.Arena, source: []const u8, problem: *dcf.Problem)
 
 pub fn format_data_with_loader(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const dcf.SchemaLoader, problem: *dcf.Problem) []const u8!dcf.Err {
   root := try dcf.parse_tree_with_loader(arena, source, base_path, loader, problem)
-  f := Formatter{ arena: arena, source: source, starts: line_starts(arena, source) }
+  f := Formatter{ arena: arena, source: source, starts: line_starts(arena, source), output: strings.Builder{ arena: arena } }
   if !fmt_table_has_own(root) {
     last := f.starts.len
     for last >= 1 && fmt_line_text(&f, last).len == 0 {
@@ -584,9 +583,8 @@ pub fn format_data_with_loader(arena: *mem.Arena, source: []const u8, base_path:
 fn fmt_doc_lines(f: *Formatter, doc: []const u8, indent: usize) {
   if doc.len == 0 { return }
   pieces := bytes.splitter(doc, "\n")
-  for {
-    piece := bytes.next_split(&pieces)
-    if pieces.ended { break }
+  for bytes.next(&pieces) {
+    piece := pieces.item
     fmt_indent(f, indent)
     fmt_put(f, "///")
     if piece.len > 0 {
@@ -796,7 +794,7 @@ pub fn format_schema(arena: *mem.Arena, source: []const u8, problem: *dcf.Proble
 
 pub fn format_schema_with_loader(arena: *mem.Arena, source: []const u8, base_path: []const u8, loader: *const dcf.SchemaLoader, problem: *dcf.Problem) []const u8!dcf.Err {
   rules := try dcf.schema_with_loader(arena, source, base_path, loader, problem)
-  f := Formatter{ arena: arena, source: source, starts: line_starts(arena, source) }
+  f := Formatter{ arena: arena, source: source, starts: line_starts(arena, source), output: strings.Builder{ arena: arena } }
   first := true
   has_uses := rules.root.uses != nil
   u := rules.root.uses

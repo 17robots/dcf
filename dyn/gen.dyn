@@ -29,7 +29,7 @@ fn gen_to_lower(c: u8) u8 {
 }
 
 fn gen_pascal(arena: *mem.Arena, raw: []const u8) []const u8 {
-  out: strings.Builder
+  out := strings.Builder{ arena: arena }
   cap := true
   for c in raw {
     if gen_is_alnum(c) {
@@ -39,7 +39,7 @@ fn gen_pascal(arena: *mem.Arena, raw: []const u8) []const u8 {
         cap = false
       }
       single: [1]u8 = [ch]
-      strings.append(arena, &out, single[..])
+      strings.push(&out, single[..])
     } else {
       cap = true
     }
@@ -51,18 +51,18 @@ fn gen_pascal(arena: *mem.Arena, raw: []const u8) []const u8 {
 }
 
 fn gen_snake(arena: *mem.Arena, raw: []const u8) []const u8 {
-  out: strings.Builder
+  out := strings.Builder{ arena: arena }
   prev_us := false
   for c, i in raw {
     if gen_is_alnum(c) {
       if c >= 'A' && c <= 'Z' && i > 0 && !prev_us && gen_is_alnum(raw[i - 1]) && !(raw[i - 1] >= 'A' && raw[i - 1] <= 'Z') {
-        strings.append(arena, &out, "_")
+        strings.push(&out, "_")
       }
       single: [1]u8 = [gen_to_lower(c)]
-      strings.append(arena, &out, single[..])
+      strings.push(&out, single[..])
       prev_us = false
     } else if !prev_us && strings.bytes(&out).len > 0 {
-      strings.append(arena, &out, "_")
+      strings.push(&out, "_")
       prev_us = true
     }
   }
@@ -77,10 +77,10 @@ fn gen_snake(arena: *mem.Arena, raw: []const u8) []const u8 {
 
 fn gen_upper_snake(arena: *mem.Arena, raw: []const u8) []const u8 {
   s := gen_snake(arena, raw)
-  out: strings.Builder
+  out := strings.Builder{ arena: arena }
   for c in s {
     single: [1]u8 = [gen_to_upper(c)]
-    strings.append(arena, &out, single[..])
+    strings.push(&out, single[..])
   }
   return strings.bytes(&out)
 }
@@ -133,44 +133,43 @@ fn gen_c_ident(arena: *mem.Arena, raw: []const u8) []const u8 {
 
 fn gen_escape_string(arena: *mem.Arena, text: []const u8) []const u8 {
   digits := "0123456789abcdef"
-  out: strings.Builder
-  strings.append(arena, &out, "\"")
+  out := strings.Builder{ arena: arena }
+  strings.push(&out, "\"")
   for b in text {
     if b == '"' {
-      strings.append(arena, &out, "\\\"")
+      strings.push(&out, "\\\"")
     } else if b == '\\' {
-      strings.append(arena, &out, "\\\\")
+      strings.push(&out, "\\\\")
     } else if b == '\n' {
-      strings.append(arena, &out, "\\n")
+      strings.push(&out, "\\n")
     } else if b == '\r' {
-      strings.append(arena, &out, "\\r")
+      strings.push(&out, "\\r")
     } else if b == '\t' {
-      strings.append(arena, &out, "\\t")
+      strings.push(&out, "\\t")
     } else if b < 0x20 || b == 0x7f {
       esc: [4]u8 = ['\\', 'x', digits[b >> 4], digits[b & 15]]
-      strings.append(arena, &out, esc[..])
+      strings.push(&out, esc[..])
     } else {
       single: [1]u8 = [b]
-      strings.append(arena, &out, single[..])
+      strings.push(&out, single[..])
     }
   }
-  strings.append(arena, &out, "\"")
+  strings.push(&out, "\"")
   return strings.bytes(&out)
 }
 
 fn gen_doc_lines_dyn(arena: *mem.Arena, out: *strings.Builder, doc: []const u8, indent: []const u8) {
   if doc.len == 0 { return }
   pieces := bytes.splitter(doc, "\n")
-  for {
-    line := bytes.next_split(&pieces)
-    if pieces.ended { break }
-    strings.append(arena, out, indent)
+  for bytes.next(&pieces) {
+    line := pieces.item
+    strings.push(out, indent)
     if line.len == 0 {
-      strings.append(arena, out, "//\n")
+      strings.push(out, "//\n")
     } else {
-      strings.append(arena, out, "// ")
-      strings.append(arena, out, line)
-      strings.append(arena, out, "\n")
+      strings.push(out, "// ")
+      strings.push(out, line)
+      strings.push(out, "\n")
     }
   }
 }
@@ -178,78 +177,77 @@ fn gen_doc_lines_dyn(arena: *mem.Arena, out: *strings.Builder, doc: []const u8, 
 fn gen_doc_lines_c(arena: *mem.Arena, out: *strings.Builder, doc: []const u8, indent: []const u8) {
   if doc.len == 0 { return }
   pieces := bytes.splitter(doc, "\n")
-  for {
-    line := bytes.next_split(&pieces)
-    if pieces.ended { break }
-    strings.append(arena, out, indent)
-    strings.append(arena, out, "/* ")
+  for bytes.next(&pieces) {
+    line := pieces.item
+    strings.push(out, indent)
+    strings.push(out, "/* ")
     // Neutralize any accidental "*/" inside doc comments.
     i: usize = 0
     for i < line.len {
       if line[i] == '*' && i + 1 < line.len && line[i + 1] == '/' {
-        strings.append(arena, out, "* /")
+        strings.push(out, "* /")
         i += 2
       } else {
         single: [1]u8 = [line[i]]
-        strings.append(arena, out, single[..])
+        strings.push(out, single[..])
         i += 1
       }
     }
-    strings.append(arena, out, " */\n")
+    strings.push(out, " */\n")
   }
 }
 
 // ------------------------------------------------------------ self-contained schema serializer
 
 fn gen_emit_schema_indent(arena: *mem.Arena, out: *strings.Builder, spaces: usize) {
-  for _ in 0..spaces { strings.append(arena, out, " ") }
+  for _ in 0..spaces { strings.push(out, " ") }
 }
 
 fn gen_emit_schema_val(arena: *mem.Arena, out: *strings.Builder, v: *const dcf.Value) {
   case v.kind {
     dcf.Kind.String => {
-      if bareable(v.text) { strings.append(arena, out, v.text) } else { strings.append(arena, out, quote(arena, v.text)) }
+      if bareable(v.text) { strings.push(out, v.text) } else { strings.push(out, quote(arena, v.text)) }
     }
     dcf.Kind.Bool => {
-      if v.boolean { strings.append(arena, out, "true") } else { strings.append(arena, out, "false") }
+      if v.boolean { strings.push(out, "true") } else { strings.push(out, "false") }
     }
     dcf.Kind.Integer => {
       if v.negative {
-        strings.append(arena, out, strings.format(arena, "-{}", v.magnitude))
+        strings.push(out, strings.format(arena, "-{}", v.magnitude))
       } else {
-        strings.append(arena, out, strings.format(arena, "{}", v.magnitude))
+        strings.push(out, strings.format(arena, "{}", v.magnitude))
       }
     }
-    dcf.Kind.Float => { strings.append(arena, out, v.text) }
-    dcf.Kind.Duration => { strings.append(arena, out, v.text) }
-    dcf.Kind.Size => { strings.append(arena, out, v.text) }
+    dcf.Kind.Float => { strings.push(out, v.text) }
+    dcf.Kind.Duration => { strings.push(out, v.text) }
+    dcf.Kind.Size => { strings.push(out, v.text) }
     dcf.Kind.List => {
-      strings.append(arena, out, "[")
+      strings.push(out, "[")
       it := v.first
       first := true
       for it != nil {
-        if !first { strings.append(arena, out, ", ") }
+        if !first { strings.push(out, ", ") }
         first = false
         gen_emit_schema_val(arena, out, it)
         it = it.next
       }
-      strings.append(arena, out, "]")
+      strings.push(out, "]")
     }
     dcf.Kind.Table => {
-      strings.append(arena, out, "{")
+      strings.push(out, "{")
       m := v.first
       first := true
       for m != nil {
-        if !first { strings.append(arena, out, ", ") }
+        if !first { strings.push(out, ", ") }
         first = false
-        strings.append(arena, out, key_text(arena, m.key))
-        strings.append(arena, out, " = ")
+        strings.push(out, key_text(arena, m.key))
+        strings.push(out, " = ")
         gen_emit_schema_val(arena, out, m)
         m = m.next
       }
-      strings.append(arena, out, "}")
+      strings.push(out, "}")
     }
-    dcf.Kind.Missing => { strings.append(arena, out, "{}") }
+    dcf.Kind.Missing => { strings.push(out, "{}") }
   }
 }
 
@@ -259,77 +257,77 @@ fn gen_emit_schema_type(arena: *mem.Arena, out: *strings.Builder, r: *const dcf.
     first := true
     single_choice := r.one_of.count == 1
     for it != nil {
-      if !first { strings.append(arena, out, " | ") }
+      if !first { strings.push(out, " | ") }
       first = false
       if single_choice && it.kind == dcf.Kind.String {
-        strings.append(arena, out, quote(arena, it.text))
+        strings.push(out, quote(arena, it.text))
       } else {
         gen_emit_schema_val(arena, out, it)
       }
       it = it.next
     }
     if emit_default && r.default != nil {
-      strings.append(arena, out, " = ")
+      strings.push(out, " = ")
       gen_emit_schema_val(arena, out, r.default)
     }
     return
   }
   case r.accepts {
     dcf.Type.List => {
-      strings.append(arena, out, "[")
+      strings.push(out, "[")
       gen_emit_schema_type(arena, out, r.item, indent, false)
-      strings.append(arena, out, "]")
+      strings.push(out, "]")
     }
     dcf.Type.Map => {
-      strings.append(arena, out, "map ")
+      strings.push(out, "map ")
       if r.key_rule != nil {
-        strings.append(arena, out, "(")
+        strings.push(out, "(")
         gen_emit_schema_type(arena, out, r.key_rule, indent, false)
-        strings.append(arena, out, ") ")
+        strings.push(out, ") ")
       }
-      strings.append(arena, out, "{ ")
+      strings.push(out, "{ ")
       gen_emit_schema_type(arena, out, r.value, indent, false)
-      strings.append(arena, out, " }")
+      strings.push(out, " }")
     }
     dcf.Type.Table => {
       if r.fields == nil {
-        strings.append(arena, out, "{}")
+        strings.push(out, "{}")
       } else {
-        strings.append(arena, out, "{\n")
+        strings.push(out, "{\n")
         gen_emit_schema_fields(arena, out, r.fields, indent + 2)
         gen_emit_schema_indent(arena, out, indent)
-        strings.append(arena, out, "}")
+        strings.push(out, "}")
       }
     }
     dcf.Type.Union => {
       v := r.variants
       first := true
       for v != nil {
-        if !first { strings.append(arena, out, " | ") }
+        if !first { strings.push(out, " | ") }
         first = false
         gen_emit_schema_type(arena, out, v, indent, false)
         v = v.next
       }
     }
     _ => {
-      strings.append(arena, out, dcf.type_name(r.accepts))
+      strings.push(out, dcf.type_name(r.accepts))
     }
   }
   if emit_default && r.default != nil {
-    strings.append(arena, out, " = ")
+    strings.push(out, " = ")
     gen_emit_schema_val(arena, out, r.default)
   }
   if r.min != nil {
-    strings.append(arena, out, " min ")
+    strings.push(out, " min ")
     gen_emit_schema_val(arena, out, r.min)
   }
   if r.max != nil {
-    strings.append(arena, out, " max ")
+    strings.push(out, " max ")
     gen_emit_schema_val(arena, out, r.max)
   }
   if r.format != dcf.Format.None {
-    strings.append(arena, out, " format ")
-    strings.append(arena, out, dcf.format_name(r.format))
+    strings.push(out, " format ")
+    strings.push(out, dcf.format_name(r.format))
   }
 }
 
@@ -337,17 +335,17 @@ fn gen_emit_schema_fields(arena: *mem.Arena, out: *strings.Builder, fields: *con
   f := fields
   for f != nil {
     gen_emit_schema_indent(arena, out, indent)
-    strings.append(arena, out, key_text(arena, f.name))
-    if f.optional { strings.append(arena, out, "?") }
-    strings.append(arena, out, ": ")
+    strings.push(out, key_text(arena, f.name))
+    if f.optional { strings.push(out, "?") }
+    strings.push(out, ": ")
     gen_emit_schema_type(arena, out, f, indent, true)
-    strings.append(arena, out, "\n")
+    strings.push(out, "\n")
     f = f.next
   }
 }
 
 fn gen_serialize_resolved_schema(arena: *mem.Arena, rules: *const dcf.Schema) []const u8 {
-  out: strings.Builder
+  out := strings.Builder{ arena: arena }
   gen_emit_schema_fields(arena, &out, rules.root.fields, 0)
   return strings.bytes(&out)
 }
@@ -464,12 +462,12 @@ fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const
   // Build unique variant names.
   vnames := GenNames{ arena: g.arena }
   gen_doc_lines_dyn(g.arena, &g.types_out, r.doc, "")
-  strings.append(g.arena, &g.types_out, strings.format(g.arena, "pub enum {} {{\n", enum_name))
+  strings.push(&g.types_out, strings.format(g.arena, "pub enum {} {{\n", enum_name))
 
   fn_name := strings.format(g.arena, "decode_enum_{}", gen_snake(g.arena, enum_name))
-  fn_body: strings.Builder
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "fn {}(v: *const dcf.Value) {} {{\n", fn_name, enum_name))
-  strings.append(g.arena, &fn_body, "  s := dcf.text(v)\n")
+  fn_body := strings.Builder{ arena: g.arena }
+  strings.push(&fn_body, strings.format(g.arena, "fn {}(v: *const dcf.Value) {} {{\n", fn_name, enum_name))
+  strings.push(&fn_body, "  s := dcf.text(v)\n")
 
   it := r.one_of.first
   first_variant: []const u8 = ""
@@ -480,13 +478,13 @@ fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const
       first_variant = vname
       has_first = true
     }
-    strings.append(g.arena, &g.types_out, strings.format(g.arena, "  {},\n", vname))
-    strings.append(g.arena, &fn_body, strings.format(g.arena, "  if bytes.equal(s, {}) {{ return {}.{} }}\n", gen_escape_string(g.arena, it.text), enum_name, vname))
+    strings.push(&g.types_out, strings.format(g.arena, "  {},\n", vname))
+    strings.push(&fn_body, strings.format(g.arena, "  if bytes.equal(s, {}) {{ return {}.{} }}\n", gen_escape_string(g.arena, it.text), enum_name, vname))
     it = it.next
   }
-  strings.append(g.arena, &g.types_out, "}\n\n")
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "  return {}.{}\n}}\n\n", enum_name, first_variant))
-  strings.append(g.arena, &g.funcs_out, strings.bytes(&fn_body))
+  strings.push(&g.types_out, "}\n\n")
+  strings.push(&fn_body, strings.format(g.arena, "  return {}.{}\n}}\n\n", enum_name, first_variant))
+  strings.push(&g.funcs_out, strings.bytes(&fn_body))
   return enum_name
 }
 
@@ -497,14 +495,14 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const 
   enum_name := gen_alloc_name(&g.names, base)
 
   vnames := GenNames{ arena: g.arena }
-  enum_def: strings.Builder
+  enum_def := strings.Builder{ arena: g.arena }
   gen_doc_lines_dyn(g.arena, &enum_def, r.doc, "")
-  strings.append(g.arena, &enum_def, strings.format(g.arena, "pub enum {} {{\n", enum_name))
+  strings.push(&enum_def, strings.format(g.arena, "pub enum {} {{\n", enum_name))
 
   fn_name := strings.format(g.arena, "decode_union_{}", gen_snake(g.arena, enum_name))
-  fn_body: strings.Builder
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "fn {}(arena: *mem.Arena, v: *const dcf.Value) {} {{\n", fn_name, enum_name))
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "  tag := dcf.text(dcf.get(v, {}))\n", gen_escape_string(g.arena, r.tag_key)))
+  fn_body := strings.Builder{ arena: g.arena }
+  strings.push(&fn_body, strings.format(g.arena, "fn {}(arena: *mem.Arena, v: *const dcf.Value) {} {{\n", fn_name, enum_name))
+  strings.push(&fn_body, strings.format(g.arena, "  tag := dcf.text(dcf.get(v, {}))\n", gen_escape_string(g.arena, r.tag_key)))
 
   fallback_ret: []const u8 = ""
   has_fallback := false
@@ -520,7 +518,7 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const 
     if gen_variant_has_payload(v, r.tag_key) {
       struct_hint := strings.format(g.arena, "{}{}", enum_name, vname)
       sname := dyn_gen_table_struct(g, v, struct_hint, r.tag_key)
-      strings.append(g.arena, &enum_def, strings.format(g.arena, "  {}({}),\n", vname, sname))
+      strings.push(&enum_def, strings.format(g.arena, "  {}({}),\n", vname, sname))
       ret_expr := strings.format(g.arena, "{}.{}(decode_struct_{}(arena, v))", enum_name, vname, gen_snake(g.arena, sname))
       if tag_val.len == 0 {
         fallback_ret = ret_expr
@@ -531,10 +529,10 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const 
           fallback_ret = ret_expr
           has_fallback = true
         }
-        strings.append(g.arena, &fn_body, strings.format(g.arena, "  if bytes.equal(tag, {}) {{ return {} }}\n", gen_escape_string(g.arena, tag_val), ret_expr))
+        strings.push(&fn_body, strings.format(g.arena, "  if bytes.equal(tag, {}) {{ return {} }}\n", gen_escape_string(g.arena, tag_val), ret_expr))
       }
     } else {
-      strings.append(g.arena, &enum_def, strings.format(g.arena, "  {},\n", vname))
+      strings.push(&enum_def, strings.format(g.arena, "  {},\n", vname))
       ret_expr := strings.format(g.arena, "{}.{}", enum_name, vname)
       if tag_val.len == 0 {
         fallback_ret = ret_expr
@@ -545,41 +543,41 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const 
           fallback_ret = ret_expr
           has_fallback = true
         }
-        strings.append(g.arena, &fn_body, strings.format(g.arena, "  if bytes.equal(tag, {}) {{ return {} }}\n", gen_escape_string(g.arena, tag_val), ret_expr))
+        strings.push(&fn_body, strings.format(g.arena, "  if bytes.equal(tag, {}) {{ return {} }}\n", gen_escape_string(g.arena, tag_val), ret_expr))
       }
     }
     v = v.next
   }
-  strings.append(g.arena, &enum_def, "}\n\n")
-  strings.append(g.arena, &g.types_out, strings.bytes(&enum_def))
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "  return {}\n}}\n\n", fallback_ret))
-  strings.append(g.arena, &g.funcs_out, strings.bytes(&fn_body))
+  strings.push(&enum_def, "}\n\n")
+  strings.push(&g.types_out, strings.bytes(&enum_def))
+  strings.push(&fn_body, strings.format(g.arena, "  return {}\n}}\n\n", fallback_ret))
+  strings.push(&g.funcs_out, strings.bytes(&fn_body))
   return enum_name
 }
 
 fn dyn_gen_value_expr(g: *DynGen, r: *const dcf.Rule, type_name: []const u8, val_expr: []const u8, out: *strings.Builder, indent: []const u8, target_var: []const u8, depth: usize) {
   if r.one_of != nil {
-    strings.append(g.arena, out, strings.format(g.arena, "{}{} = decode_enum_{}({})\n", indent, target_var, gen_snake(g.arena, type_name), val_expr))
+    strings.push(out, strings.format(g.arena, "{}{} = decode_enum_{}({})\n", indent, target_var, gen_snake(g.arena, type_name), val_expr))
     return
   }
   case r.accepts {
-    dcf.Type.String => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf.text({})\n", indent, target_var, val_expr)) }
-    dcf.Type.Bool => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf.boolean({})\n", indent, target_var, val_expr)) }
-    dcf.Type.I8 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = #cast(i8, dcf.int64({}))\n", indent, target_var, val_expr)) }
-    dcf.Type.I16 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = #cast(i16, dcf.int64({}))\n", indent, target_var, val_expr)) }
-    dcf.Type.I32 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = #cast(i32, dcf.int64({}))\n", indent, target_var, val_expr)) }
-    dcf.Type.I64 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf.int64({})\n", indent, target_var, val_expr)) }
-    dcf.Type.U8 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = #cast(u8, dcf.uint64({}))\n", indent, target_var, val_expr)) }
-    dcf.Type.U16 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = #cast(u16, dcf.uint64({}))\n", indent, target_var, val_expr)) }
-    dcf.Type.U32 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = #cast(u32, dcf.uint64({}))\n", indent, target_var, val_expr)) }
-    dcf.Type.U64 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf.uint64({})\n", indent, target_var, val_expr)) }
-    dcf.Type.F32 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = #cast(f32, dcf.float64({}))\n", indent, target_var, val_expr)) }
-    dcf.Type.F64 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf.float64({})\n", indent, target_var, val_expr)) }
-    dcf.Type.Duration => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf.Duration{{ ns: dcf.duration_ns({}) }}\n", indent, target_var, val_expr)) }
-    dcf.Type.Size => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf.Size{{ bytes: dcf.size_bytes({}) }}\n", indent, target_var, val_expr)) }
-    dcf.Type.Any => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = {}\n", indent, target_var, val_expr)) }
-    dcf.Type.Table => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = decode_struct_{}(arena, {})\n", indent, target_var, gen_snake(g.arena, type_name), val_expr)) }
-    dcf.Type.Union => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = decode_union_{}(arena, {})\n", indent, target_var, gen_snake(g.arena, type_name), val_expr)) }
+    dcf.Type.String => { strings.push(out, strings.format(g.arena, "{}{} = dcf.text({})\n", indent, target_var, val_expr)) }
+    dcf.Type.Bool => { strings.push(out, strings.format(g.arena, "{}{} = dcf.boolean({})\n", indent, target_var, val_expr)) }
+    dcf.Type.I8 => { strings.push(out, strings.format(g.arena, "{}{} = #cast(i8, dcf.int64({}))\n", indent, target_var, val_expr)) }
+    dcf.Type.I16 => { strings.push(out, strings.format(g.arena, "{}{} = #cast(i16, dcf.int64({}))\n", indent, target_var, val_expr)) }
+    dcf.Type.I32 => { strings.push(out, strings.format(g.arena, "{}{} = #cast(i32, dcf.int64({}))\n", indent, target_var, val_expr)) }
+    dcf.Type.I64 => { strings.push(out, strings.format(g.arena, "{}{} = dcf.int64({})\n", indent, target_var, val_expr)) }
+    dcf.Type.U8 => { strings.push(out, strings.format(g.arena, "{}{} = #cast(u8, dcf.uint64({}))\n", indent, target_var, val_expr)) }
+    dcf.Type.U16 => { strings.push(out, strings.format(g.arena, "{}{} = #cast(u16, dcf.uint64({}))\n", indent, target_var, val_expr)) }
+    dcf.Type.U32 => { strings.push(out, strings.format(g.arena, "{}{} = #cast(u32, dcf.uint64({}))\n", indent, target_var, val_expr)) }
+    dcf.Type.U64 => { strings.push(out, strings.format(g.arena, "{}{} = dcf.uint64({})\n", indent, target_var, val_expr)) }
+    dcf.Type.F32 => { strings.push(out, strings.format(g.arena, "{}{} = #cast(f32, dcf.float64({}))\n", indent, target_var, val_expr)) }
+    dcf.Type.F64 => { strings.push(out, strings.format(g.arena, "{}{} = dcf.float64({})\n", indent, target_var, val_expr)) }
+    dcf.Type.Duration => { strings.push(out, strings.format(g.arena, "{}{} = dcf.Duration{{ ns: dcf.duration_ns({}) }}\n", indent, target_var, val_expr)) }
+    dcf.Type.Size => { strings.push(out, strings.format(g.arena, "{}{} = dcf.Size{{ bytes: dcf.size_bytes({}) }}\n", indent, target_var, val_expr)) }
+    dcf.Type.Any => { strings.push(out, strings.format(g.arena, "{}{} = {}\n", indent, target_var, val_expr)) }
+    dcf.Type.Table => { strings.push(out, strings.format(g.arena, "{}{} = decode_struct_{}(arena, {})\n", indent, target_var, gen_snake(g.arena, type_name), val_expr)) }
+    dcf.Type.Union => { strings.push(out, strings.format(g.arena, "{}{} = decode_union_{}(arena, {})\n", indent, target_var, gen_snake(g.arena, type_name), val_expr)) }
     dcf.Type.List => {
       // type_name is "[]ElemType"
       elem_t := type_name[2..]
@@ -588,17 +586,17 @@ fn dyn_gen_value_expr(g: *DynGen, r: *const dcf.Rule, type_name: []const u8, val
       cur := strings.format(g.arena, "it_{}", depth)
       idx := strings.format(g.arena, "i_{}", depth)
       inner_indent := strings.format(g.arena, "{}  ", indent)
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} := dcf.length({})\n", indent, cnt, val_expr))
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} := mem.push_array<{}>(arena, {})\n", indent, slc, elem_t, cnt))
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} := {}.first\n", indent, cur, val_expr))
-      strings.append(g.arena, out, strings.format(g.arena, "{}{}: usize = 0\n", indent, idx))
-      strings.append(g.arena, out, strings.format(g.arena, "{}for {} != nil {{\n", indent, cur))
+      strings.push(out, strings.format(g.arena, "{}{} := dcf.length({})\n", indent, cnt, val_expr))
+      strings.push(out, strings.format(g.arena, "{}{} := mem.push_array<{}>(arena, {})\n", indent, slc, elem_t, cnt))
+      strings.push(out, strings.format(g.arena, "{}{} := {}.first\n", indent, cur, val_expr))
+      strings.push(out, strings.format(g.arena, "{}{}: usize = 0\n", indent, idx))
+      strings.push(out, strings.format(g.arena, "{}for {} != nil {{\n", indent, cur))
       elem_target := strings.format(g.arena, "{}[{}]", slc, idx)
       dyn_gen_value_expr(g, r.item, elem_t, cur, out, inner_indent, elem_target, depth + 1)
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} += 1\n", inner_indent, idx))
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} = {}.next\n", inner_indent, cur, cur))
-      strings.append(g.arena, out, strings.format(g.arena, "{}}}\n", indent))
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} = {}\n", indent, target_var, slc))
+      strings.push(out, strings.format(g.arena, "{}{} += 1\n", inner_indent, idx))
+      strings.push(out, strings.format(g.arena, "{}{} = {}.next\n", inner_indent, cur, cur))
+      strings.push(out, strings.format(g.arena, "{}}}\n", indent))
+      strings.push(out, strings.format(g.arena, "{}{} = {}\n", indent, target_var, slc))
     }
     dcf.Type.Map => {
       // type_name is "[]dcf.MapEntry<ValType>"
@@ -608,18 +606,18 @@ fn dyn_gen_value_expr(g: *DynGen, r: *const dcf.Rule, type_name: []const u8, val
       cur := strings.format(g.arena, "it_{}", depth)
       idx := strings.format(g.arena, "i_{}", depth)
       inner_indent := strings.format(g.arena, "{}  ", indent)
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} := dcf.length({})\n", indent, cnt, val_expr))
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} := mem.push_array<dcf.MapEntry<{}>>(arena, {})\n", indent, slc, val_t, cnt))
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} := {}.first\n", indent, cur, val_expr))
-      strings.append(g.arena, out, strings.format(g.arena, "{}{}: usize = 0\n", indent, idx))
-      strings.append(g.arena, out, strings.format(g.arena, "{}for {} != nil {{\n", indent, cur))
-      strings.append(g.arena, out, strings.format(g.arena, "{}{}[{}].key = {}.key\n", inner_indent, slc, idx, cur))
+      strings.push(out, strings.format(g.arena, "{}{} := dcf.length({})\n", indent, cnt, val_expr))
+      strings.push(out, strings.format(g.arena, "{}{} := mem.push_array<dcf.MapEntry<{}>>(arena, {})\n", indent, slc, val_t, cnt))
+      strings.push(out, strings.format(g.arena, "{}{} := {}.first\n", indent, cur, val_expr))
+      strings.push(out, strings.format(g.arena, "{}{}: usize = 0\n", indent, idx))
+      strings.push(out, strings.format(g.arena, "{}for {} != nil {{\n", indent, cur))
+      strings.push(out, strings.format(g.arena, "{}{}[{}].key = {}.key\n", inner_indent, slc, idx, cur))
       val_target := strings.format(g.arena, "{}[{}].value", slc, idx)
       dyn_gen_value_expr(g, r.value, val_t, cur, out, inner_indent, val_target, depth + 1)
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} += 1\n", inner_indent, idx))
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} = {}.next\n", inner_indent, cur, cur))
-      strings.append(g.arena, out, strings.format(g.arena, "{}}}\n", indent))
-      strings.append(g.arena, out, strings.format(g.arena, "{}{} = {}\n", indent, target_var, slc))
+      strings.push(out, strings.format(g.arena, "{}{} += 1\n", inner_indent, idx))
+      strings.push(out, strings.format(g.arena, "{}{} = {}.next\n", inner_indent, cur, cur))
+      strings.push(out, strings.format(g.arena, "{}}}\n", indent))
+      strings.push(out, strings.format(g.arena, "{}{} = {}\n", indent, target_var, slc))
     }
   }
 }
@@ -629,15 +627,15 @@ fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: []const u8, skip_k
   if skip_key.len == 0 && r.alias_name.len > 0 { base = gen_pascal(g.arena, r.alias_name) }
   struct_name := gen_alloc_name(&g.names, base)
 
-  struct_def: strings.Builder
+  struct_def := strings.Builder{ arena: g.arena }
   gen_doc_lines_dyn(g.arena, &struct_def, r.doc, "")
-  strings.append(g.arena, &struct_def, strings.format(g.arena, "pub struct {} {{\n", struct_name))
+  strings.push(&struct_def, strings.format(g.arena, "pub struct {} {{\n", struct_name))
 
-  fn_body: strings.Builder
+  fn_body := strings.Builder{ arena: g.arena }
   fn_name := strings.format(g.arena, "decode_struct_{}", gen_snake(g.arena, struct_name))
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "fn {}(arena: *mem.Arena, v: *const dcf.Value) {} {{\n", fn_name, struct_name))
-  strings.append(g.arena, &fn_body, "  _ = arena\n  _ = v\n")
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "  out := {}{{}}\n", struct_name))
+  strings.push(&fn_body, strings.format(g.arena, "fn {}(arena: *mem.Arena, v: *const dcf.Value) {} {{\n", fn_name, struct_name))
+  strings.push(&fn_body, "  _ = arena\n  _ = v\n")
+  strings.push(&fn_body, strings.format(g.arena, "  out := {}{{}}\n", struct_name))
 
   fnames := GenNames{ arena: g.arena }
   f := r.fields
@@ -653,73 +651,78 @@ fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: []const u8, skip_k
     gen_doc_lines_dyn(g.arena, &struct_def, f.doc, "  ")
     is_opt_ptr := f.optional && f.accepts != dcf.Type.Any
     if is_opt_ptr {
-      strings.append(g.arena, &struct_def, strings.format(g.arena, "  {}: *const {},\n", fname, ftype))
+      strings.push(&struct_def, strings.format(g.arena, "  {}: *const {},\n", fname, ftype))
     } else {
-      strings.append(g.arena, &struct_def, strings.format(g.arena, "  {}: {},\n", fname, ftype))
+      strings.push(&struct_def, strings.format(g.arena, "  {}: {},\n", fname, ftype))
     }
 
     fv := strings.format(g.arena, "f_{}", fidx)
-    strings.append(g.arena, &fn_body, strings.format(g.arena, "  {} := dcf.get(v, {})\n", fv, gen_escape_string(g.arena, f.name)))
-    strings.append(g.arena, &fn_body, strings.format(g.arena, "  if !dcf.is_missing({}) {{\n", fv))
+    strings.push(&fn_body, strings.format(g.arena, "  {} := dcf.get(v, {})\n", fv, gen_escape_string(g.arena, f.name)))
+    strings.push(&fn_body, strings.format(g.arena, "  if !dcf.is_missing({}) {{\n", fv))
     if is_opt_ptr {
       slot := strings.format(g.arena, "p_{}", fidx)
-      strings.append(g.arena, &fn_body, strings.format(g.arena, "    {} := mem.push<{}>(arena)\n", slot, ftype))
+      strings.push(&fn_body, strings.format(g.arena, "    {} := mem.push<{}>(arena)\n", slot, ftype))
       dyn_gen_value_expr(g, f, ftype, fv, &fn_body, "    ", strings.format(g.arena, "{}.*", slot), fidx * 16)
-      strings.append(g.arena, &fn_body, strings.format(g.arena, "    out.{} = {}\n", fname, slot))
+      strings.push(&fn_body, strings.format(g.arena, "    out.{} = {}\n", fname, slot))
     } else {
       dyn_gen_value_expr(g, f, ftype, fv, &fn_body, "    ", strings.format(g.arena, "out.{}", fname), fidx * 16)
     }
-    strings.append(g.arena, &fn_body, "  }\n")
+    strings.push(&fn_body, "  }\n")
 
     fidx += 1
     f = f.next
   }
 
-  strings.append(g.arena, &struct_def, "}\n\n")
-  strings.append(g.arena, &g.types_out, strings.bytes(&struct_def))
-  strings.append(g.arena, &fn_body, "  return out\n}\n\n")
-  strings.append(g.arena, &g.funcs_out, strings.bytes(&fn_body))
+  strings.push(&struct_def, "}\n\n")
+  strings.push(&g.types_out, strings.bytes(&struct_def))
+  strings.push(&fn_body, "  return out\n}\n\n")
+  strings.push(&g.funcs_out, strings.bytes(&fn_body))
   return struct_name
 }
 
 pub fn generate_dyn(arena: *mem.Arena, rules: *const dcf.Schema, root_name: []const u8, dcf_import: []const u8) []const u8 {
   root_pascal := gen_pascal(arena, root_name)
   root_snake := gen_snake(arena, root_pascal)
-  g := DynGen{ arena: arena, names: GenNames{ arena: arena } }
+  g := DynGen{
+    arena: arena,
+    names: GenNames{ arena: arena },
+    types_out: strings.Builder{ arena: arena },
+    funcs_out: strings.Builder{ arena: arena },
+  }
   actual_root := dyn_gen_table_struct(&g, &rules.root, root_pascal, "")
   embedded_schema := gen_serialize_resolved_schema(arena, rules)
 
-  out: strings.Builder
-  strings.append(arena, &out, "// Generated by `dcf gen dyn` — do not edit by hand.\n")
+  out := strings.Builder{ arena: arena }
+  strings.push(&out, "// Generated by `dcf gen dyn` — do not edit by hand.\n")
   if g.uses_bytes {
-    strings.append(arena, &out, "use \"core/bytes\"\n")
+    strings.push(&out, "use \"core/bytes\"\n")
   }
-  strings.append(arena, &out, strings.format(arena, "use dcf {}\n", gen_escape_string(arena, dcf_import)))
-  strings.append(arena, &out, "use \"heap/mem\"\n\n")
-  strings.append(arena, &out, strings.format(arena, "pub const {}Schema: []const u8 = {}\n\n", actual_root, gen_escape_string(arena, embedded_schema)))
-  strings.append(arena, &out, strings.bytes(&g.types_out))
-  strings.append(arena, &out, strings.bytes(&g.funcs_out))
+  strings.push(&out, strings.format(arena, "use dcf {}\n", gen_escape_string(arena, dcf_import)))
+  strings.push(&out, "use \"heap/mem\"\n\n")
+  strings.push(&out, strings.format(arena, "pub const {}Schema: []const u8 = {}\n\n", actual_root, gen_escape_string(arena, embedded_schema)))
+  strings.push(&out, strings.bytes(&g.types_out))
+  strings.push(&out, strings.bytes(&g.funcs_out))
 
   // Public entry points: decode_<root> and parse_<root>
-  strings.append(arena, &out, strings.format(arena, "// Validates value against {}Schema, applies schema defaults, and decodes into {}.\n", actual_root, actual_root))
-  strings.append(arena, &out, strings.format(arena, "pub fn decode_{}(arena: *mem.Arena, value: *const dcf.Value) {}!dcf.Error {{\n", root_snake, actual_root))
-  strings.append(arena, &out, strings.format(arena, "  rules := try dcf.parse_schema(arena, {}Schema)\n", actual_root))
-  strings.append(arena, &out, "  problem: dcf.Problem\n")
-  strings.append(arena, &out, "  resolved := dcf.resolve(arena, value, rules, &problem) catch err {\n")
-  strings.append(arena, &out, "    case err {\n")
-  strings.append(arena, &out, "      dcf.Err.Syntax => fail dcf.Error.Syntax(problem)\n")
-  strings.append(arena, &out, "      dcf.Err.Schema => fail dcf.Error.Schema(problem)\n")
-  strings.append(arena, &out, "      dcf.Err.Data => fail dcf.Error.Data(problem)\n")
-  strings.append(arena, &out, "    }\n")
-  strings.append(arena, &out, "  }\n")
-  strings.append(arena, &out, strings.format(arena, "  return decode_struct_{}(arena, resolved)\n", gen_snake(arena, actual_root)))
-  strings.append(arena, &out, "}\n\n")
+  strings.push(&out, strings.format(arena, "// Validates value against {}Schema, applies schema defaults, and decodes into {}.\n", actual_root, actual_root))
+  strings.push(&out, strings.format(arena, "pub fn decode_{}(arena: *mem.Arena, value: *const dcf.Value) {}!dcf.Error {{\n", root_snake, actual_root))
+  strings.push(&out, strings.format(arena, "  rules := try dcf.parse_schema(arena, {}Schema)\n", actual_root))
+  strings.push(&out, "  problem: dcf.Problem\n")
+  strings.push(&out, "  resolved := dcf.resolve(arena, value, rules, &problem) catch err {\n")
+  strings.push(&out, "    case err {\n")
+  strings.push(&out, "      dcf.Err.Syntax => fail dcf.Error.Syntax(problem)\n")
+  strings.push(&out, "      dcf.Err.Schema => fail dcf.Error.Schema(problem)\n")
+  strings.push(&out, "      dcf.Err.Data => fail dcf.Error.Data(problem)\n")
+  strings.push(&out, "    }\n")
+  strings.push(&out, "  }\n")
+  strings.push(&out, strings.format(arena, "  return decode_struct_{}(arena, resolved)\n", gen_snake(arena, actual_root)))
+  strings.push(&out, "}\n\n")
 
-  strings.append(arena, &out, strings.format(arena, "// Parses DCF text, validates against {}Schema, applies defaults, and returns {}.\n", actual_root, actual_root))
-  strings.append(arena, &out, strings.format(arena, "pub fn parse_{}(arena: *mem.Arena, source: []const u8) {}!dcf.Error {{\n", root_snake, actual_root))
-  strings.append(arena, &out, "  value := try dcf.parse_value(arena, source)\n")
-  strings.append(arena, &out, strings.format(arena, "  return try decode_{}(arena, value)\n", root_snake))
-  strings.append(arena, &out, "}\n")
+  strings.push(&out, strings.format(arena, "// Parses DCF text, validates against {}Schema, applies defaults, and returns {}.\n", actual_root, actual_root))
+  strings.push(&out, strings.format(arena, "pub fn parse_{}(arena: *mem.Arena, source: []const u8) {}!dcf.Error {{\n", root_snake, actual_root))
+  strings.push(&out, "  value := try dcf.parse_value(arena, source)\n")
+  strings.push(&out, strings.format(arena, "  return try decode_{}(arena, value)\n", root_snake))
+  strings.push(&out, "}\n")
 
   return strings.bytes(&out)
 }
@@ -803,11 +806,11 @@ fn c_gen_choice_enum(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8 
 
   vnames := GenNames{ arena: g.arena }
   gen_doc_lines_c(g.arena, &g.types_out, r.doc, "")
-  strings.append(g.arena, &g.types_out, "typedef enum {\n")
+  strings.push(&g.types_out, "typedef enum {\n")
 
-  fn_body: strings.Builder
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "static inline {} {}_decode(const dcf_value *v) {{\n", enum_name, enum_name))
-  strings.append(g.arena, &fn_body, "  const char *s = dcf_string(v, NULL);\n")
+  fn_body := strings.Builder{ arena: g.arena }
+  strings.push(&fn_body, strings.format(g.arena, "static inline {} {}_decode(const dcf_value *v) {{\n", enum_name, enum_name))
+  strings.push(&fn_body, "  const char *s = dcf_string(v, NULL);\n")
 
   it := r.one_of.first
   first_const: []const u8 = ""
@@ -815,42 +818,42 @@ fn c_gen_choice_enum(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8 
   for it != nil {
     vconst := gen_alloc_name(&vnames, strings.format(g.arena, "{}_{}", enum_upper, gen_upper_snake(g.arena, it.text)))
     if first_const.len == 0 { first_const = vconst }
-    strings.append(g.arena, &g.types_out, strings.format(g.arena, "  {} = {},\n", vconst, idx))
-    strings.append(g.arena, &fn_body, strings.format(g.arena, "  if (strcmp(s, {}) == 0) return {};\n", gen_escape_string(g.arena, it.text), vconst))
+    strings.push(&g.types_out, strings.format(g.arena, "  {} = {},\n", vconst, idx))
+    strings.push(&fn_body, strings.format(g.arena, "  if (strcmp(s, {}) == 0) return {};\n", gen_escape_string(g.arena, it.text), vconst))
     idx += 1
     it = it.next
   }
-  strings.append(g.arena, &g.types_out, strings.format(g.arena, "}} {};\n\n", enum_name))
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "  return {};\n}}\n\n", first_const))
-  strings.append(g.arena, &g.funcs_out, strings.bytes(&fn_body))
+  strings.push(&g.types_out, strings.format(g.arena, "}} {};\n\n", enum_name))
+  strings.push(&fn_body, strings.format(g.arena, "  return {};\n}}\n\n", first_const))
+  strings.push(&g.funcs_out, strings.bytes(&fn_body))
   return enum_name
 }
 
 fn c_gen_assign_stmt(g: *CGen, r: *const dcf.Rule, ctype: []const u8, val_expr: []const u8, target_expr: []const u8, out: *strings.Builder, indent: []const u8) {
   if r.one_of != nil {
-    strings.append(g.arena, out, strings.format(g.arena, "{}{} = {}_decode({});\n", indent, target_expr, ctype, val_expr))
+    strings.push(out, strings.format(g.arena, "{}{} = {}_decode({});\n", indent, target_expr, ctype, val_expr))
     return
   }
   case r.accepts {
-    dcf.Type.String => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf_string({}, NULL);\n", indent, target_expr, val_expr)) }
-    dcf.Type.Bool => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf_bool({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.I8 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = (int8_t)dcf_int64({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.I16 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = (int16_t)dcf_int64({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.I32 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = (int32_t)dcf_int64({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.I64 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf_int64({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.U8 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = (uint8_t)dcf_uint64({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.U16 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = (uint16_t)dcf_uint64({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.U32 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = (uint32_t)dcf_uint64({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.U64 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf_uint64({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.F32 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = (float)dcf_float64({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.F64 => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf_float64({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.Duration => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf_duration_ns({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.Size => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = dcf_size_bytes({});\n", indent, target_expr, val_expr)) }
-    dcf.Type.Any => { strings.append(g.arena, out, strings.format(g.arena, "{}{} = {};\n", indent, target_expr, val_expr)) }
-    dcf.Type.List => { strings.append(g.arena, out, strings.format(g.arena, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr)) }
-    dcf.Type.Map => { strings.append(g.arena, out, strings.format(g.arena, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr)) }
-    dcf.Type.Table => { strings.append(g.arena, out, strings.format(g.arena, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr)) }
-    dcf.Type.Union => { strings.append(g.arena, out, strings.format(g.arena, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr)) }
+    dcf.Type.String => { strings.push(out, strings.format(g.arena, "{}{} = dcf_string({}, NULL);\n", indent, target_expr, val_expr)) }
+    dcf.Type.Bool => { strings.push(out, strings.format(g.arena, "{}{} = dcf_bool({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.I8 => { strings.push(out, strings.format(g.arena, "{}{} = (int8_t)dcf_int64({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.I16 => { strings.push(out, strings.format(g.arena, "{}{} = (int16_t)dcf_int64({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.I32 => { strings.push(out, strings.format(g.arena, "{}{} = (int32_t)dcf_int64({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.I64 => { strings.push(out, strings.format(g.arena, "{}{} = dcf_int64({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.U8 => { strings.push(out, strings.format(g.arena, "{}{} = (uint8_t)dcf_uint64({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.U16 => { strings.push(out, strings.format(g.arena, "{}{} = (uint16_t)dcf_uint64({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.U32 => { strings.push(out, strings.format(g.arena, "{}{} = (uint32_t)dcf_uint64({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.U64 => { strings.push(out, strings.format(g.arena, "{}{} = dcf_uint64({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.F32 => { strings.push(out, strings.format(g.arena, "{}{} = (float)dcf_float64({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.F64 => { strings.push(out, strings.format(g.arena, "{}{} = dcf_float64({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.Duration => { strings.push(out, strings.format(g.arena, "{}{} = dcf_duration_ns({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.Size => { strings.push(out, strings.format(g.arena, "{}{} = dcf_size_bytes({});\n", indent, target_expr, val_expr)) }
+    dcf.Type.Any => { strings.push(out, strings.format(g.arena, "{}{} = {};\n", indent, target_expr, val_expr)) }
+    dcf.Type.List => { strings.push(out, strings.format(g.arena, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr)) }
+    dcf.Type.Map => { strings.push(out, strings.format(g.arena, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr)) }
+    dcf.Type.Table => { strings.push(out, strings.format(g.arena, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr)) }
+    dcf.Type.Union => { strings.push(out, strings.format(g.arena, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr)) }
   }
 }
 
@@ -859,31 +862,31 @@ fn c_gen_list_type(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8 {
   elem_t := c_gen_type_for_rule(g, r.item, item_hint)
   list_name := gen_alloc_name(&g.names, strings.format(g.arena, "{}_{}_list", g.prefix, hint))
 
-  strings.append(g.arena, &g.types_out, strings.format(g.arena, "typedef struct {{\n  {} *items;\n  size_t count;\n}} {};\n\n", elem_t, list_name))
+  strings.push(&g.types_out, strings.format(g.arena, "typedef struct {{\n  {} *items;\n  size_t count;\n}} {};\n\n", elem_t, list_name))
 
-  fn_body: strings.Builder
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "static inline dcf_status {}_decode(const dcf_value *v, {} *out) {{\n", list_name, list_name))
-  strings.append(g.arena, &fn_body, "  out->items = NULL;\n  out->count = 0;\n")
-  strings.append(g.arena, &fn_body, "  size_t n = dcf_length(v);\n")
-  strings.append(g.arena, &fn_body, "  if (n == 0) return DCF_OK;\n")
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "  out->items = ({} *)calloc(n, sizeof({}));\n", elem_t, elem_t))
-  strings.append(g.arena, &fn_body, "  if (!out->items) return DCF_OUT_OF_MEMORY;\n")
-  strings.append(g.arena, &fn_body, "  out->count = n;\n")
-  strings.append(g.arena, &fn_body, "  size_t i = 0;\n")
-  strings.append(g.arena, &fn_body, "  for (const dcf_value *it = v->first; it; it = it->next, i++) {\n")
+  fn_body := strings.Builder{ arena: g.arena }
+  strings.push(&fn_body, strings.format(g.arena, "static inline dcf_status {}_decode(const dcf_value *v, {} *out) {{\n", list_name, list_name))
+  strings.push(&fn_body, "  out->items = NULL;\n  out->count = 0;\n")
+  strings.push(&fn_body, "  size_t n = dcf_length(v);\n")
+  strings.push(&fn_body, "  if (n == 0) return DCF_OK;\n")
+  strings.push(&fn_body, strings.format(g.arena, "  out->items = ({} *)calloc(n, sizeof({}));\n", elem_t, elem_t))
+  strings.push(&fn_body, "  if (!out->items) return DCF_OUT_OF_MEMORY;\n")
+  strings.push(&fn_body, "  out->count = n;\n")
+  strings.push(&fn_body, "  size_t i = 0;\n")
+  strings.push(&fn_body, "  for (const dcf_value *it = v->first; it; it = it->next, i++) {\n")
   c_gen_assign_stmt(g, r.item, elem_t, "it", "out->items[i]", &fn_body, "    ")
-  strings.append(g.arena, &fn_body, "  }\n  return DCF_OK;\n}\n\n")
-  strings.append(g.arena, &g.funcs_out, strings.bytes(&fn_body))
+  strings.push(&fn_body, "  }\n  return DCF_OK;\n}\n\n")
+  strings.push(&g.funcs_out, strings.bytes(&fn_body))
 
-  fr_body: strings.Builder
-  strings.append(g.arena, &fr_body, strings.format(g.arena, "static inline void {}_free({} *v) {{\n", list_name, list_name))
-  strings.append(g.arena, &fr_body, "  if (!v) return;\n")
+  fr_body := strings.Builder{ arena: g.arena }
+  strings.push(&fr_body, strings.format(g.arena, "static inline void {}_free({} *v) {{\n", list_name, list_name))
+  strings.push(&fr_body, "  if (!v) return;\n")
   if c_gen_needs_free(r.item) {
-    strings.append(g.arena, &fr_body, "  for (size_t i = 0; i < v->count; i++) ")
-    strings.append(g.arena, &fr_body, strings.format(g.arena, "{}_free(&v->items[i]);\n", elem_t))
+    strings.push(&fr_body, "  for (size_t i = 0; i < v->count; i++) ")
+    strings.push(&fr_body, strings.format(g.arena, "{}_free(&v->items[i]);\n", elem_t))
   }
-  strings.append(g.arena, &fr_body, "  free(v->items);\n  v->items = NULL;\n  v->count = 0;\n}\n\n")
-  strings.append(g.arena, &g.frees_out, strings.bytes(&fr_body))
+  strings.push(&fr_body, "  free(v->items);\n  v->items = NULL;\n  v->count = 0;\n}\n\n")
+  strings.push(&g.frees_out, strings.bytes(&fr_body))
 
   return list_name
 }
@@ -894,34 +897,34 @@ fn c_gen_map_type(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8 {
   entry_name := gen_alloc_name(&g.names, strings.format(g.arena, "{}_{}_entry", g.prefix, hint))
   map_name := gen_alloc_name(&g.names, strings.format(g.arena, "{}_{}_map", g.prefix, hint))
 
-  strings.append(g.arena, &g.types_out, strings.format(g.arena, "typedef struct {{\n  const char *key;\n  size_t key_len;\n  {} value;\n}} {};\n\n", val_t, entry_name))
-  strings.append(g.arena, &g.types_out, strings.format(g.arena, "typedef struct {{\n  {} *entries;\n  size_t count;\n}} {};\n\n", entry_name, map_name))
+  strings.push(&g.types_out, strings.format(g.arena, "typedef struct {{\n  const char *key;\n  size_t key_len;\n  {} value;\n}} {};\n\n", val_t, entry_name))
+  strings.push(&g.types_out, strings.format(g.arena, "typedef struct {{\n  {} *entries;\n  size_t count;\n}} {};\n\n", entry_name, map_name))
 
-  fn_body: strings.Builder
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "static inline dcf_status {}_decode(const dcf_value *v, {} *out) {{\n", map_name, map_name))
-  strings.append(g.arena, &fn_body, "  out->entries = NULL;\n  out->count = 0;\n")
-  strings.append(g.arena, &fn_body, "  size_t n = dcf_length(v);\n")
-  strings.append(g.arena, &fn_body, "  if (n == 0) return DCF_OK;\n")
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "  out->entries = ({} *)calloc(n, sizeof({}));\n", entry_name, entry_name))
-  strings.append(g.arena, &fn_body, "  if (!out->entries) return DCF_OUT_OF_MEMORY;\n")
-  strings.append(g.arena, &fn_body, "  out->count = n;\n")
-  strings.append(g.arena, &fn_body, "  size_t i = 0;\n")
-  strings.append(g.arena, &fn_body, "  for (const dcf_value *it = v->first; it; it = it->next, i++) {\n")
-  strings.append(g.arena, &fn_body, "    out->entries[i].key = it->key;\n")
-  strings.append(g.arena, &fn_body, "    out->entries[i].key_len = it->key_length;\n")
+  fn_body := strings.Builder{ arena: g.arena }
+  strings.push(&fn_body, strings.format(g.arena, "static inline dcf_status {}_decode(const dcf_value *v, {} *out) {{\n", map_name, map_name))
+  strings.push(&fn_body, "  out->entries = NULL;\n  out->count = 0;\n")
+  strings.push(&fn_body, "  size_t n = dcf_length(v);\n")
+  strings.push(&fn_body, "  if (n == 0) return DCF_OK;\n")
+  strings.push(&fn_body, strings.format(g.arena, "  out->entries = ({} *)calloc(n, sizeof({}));\n", entry_name, entry_name))
+  strings.push(&fn_body, "  if (!out->entries) return DCF_OUT_OF_MEMORY;\n")
+  strings.push(&fn_body, "  out->count = n;\n")
+  strings.push(&fn_body, "  size_t i = 0;\n")
+  strings.push(&fn_body, "  for (const dcf_value *it = v->first; it; it = it->next, i++) {\n")
+  strings.push(&fn_body, "    out->entries[i].key = it->key;\n")
+  strings.push(&fn_body, "    out->entries[i].key_len = it->key_length;\n")
   c_gen_assign_stmt(g, r.value, val_t, "it", "out->entries[i].value", &fn_body, "    ")
-  strings.append(g.arena, &fn_body, "  }\n  return DCF_OK;\n}\n\n")
-  strings.append(g.arena, &g.funcs_out, strings.bytes(&fn_body))
+  strings.push(&fn_body, "  }\n  return DCF_OK;\n}\n\n")
+  strings.push(&g.funcs_out, strings.bytes(&fn_body))
 
-  fr_body: strings.Builder
-  strings.append(g.arena, &fr_body, strings.format(g.arena, "static inline void {}_free({} *v) {{\n", map_name, map_name))
-  strings.append(g.arena, &fr_body, "  if (!v) return;\n")
+  fr_body := strings.Builder{ arena: g.arena }
+  strings.push(&fr_body, strings.format(g.arena, "static inline void {}_free({} *v) {{\n", map_name, map_name))
+  strings.push(&fr_body, "  if (!v) return;\n")
   if c_gen_needs_free(r.value) {
-    strings.append(g.arena, &fr_body, "  for (size_t i = 0; i < v->count; i++) ")
-    strings.append(g.arena, &fr_body, strings.format(g.arena, "{}_free(&v->entries[i].value);\n", val_t))
+    strings.push(&fr_body, "  for (size_t i = 0; i < v->count; i++) ")
+    strings.push(&fr_body, strings.format(g.arena, "{}_free(&v->entries[i].value);\n", val_t))
   }
-  strings.append(g.arena, &fr_body, "  free(v->entries);\n  v->entries = NULL;\n  v->count = 0;\n}\n\n")
-  strings.append(g.arena, &g.frees_out, strings.bytes(&fr_body))
+  strings.push(&fr_body, "  free(v->entries);\n  v->entries = NULL;\n  v->count = 0;\n}\n\n")
+  strings.push(&g.frees_out, strings.bytes(&fr_body))
 
   return map_name
 }
@@ -933,20 +936,20 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8
   tag_enum := strings.format(g.arena, "{}_tag", uname)
   upper := gen_upper_snake(g.arena, uname)
 
-  tdef: strings.Builder
-  udef: strings.Builder
-  fn_body: strings.Builder
-  fr_body: strings.Builder
+  tdef := strings.Builder{ arena: g.arena }
+  udef := strings.Builder{ arena: g.arena }
+  fn_body := strings.Builder{ arena: g.arena }
+  fr_body := strings.Builder{ arena: g.arena }
 
-  strings.append(g.arena, &tdef, "typedef enum {\n")
+  strings.push(&tdef, "typedef enum {\n")
   gen_doc_lines_c(g.arena, &udef, r.doc, "")
-  strings.append(g.arena, &udef, strings.format(g.arena, "typedef struct {{\n  {} tag;\n  union {{\n", tag_enum))
+  strings.push(&udef, strings.format(g.arena, "typedef struct {{\n  {} tag;\n  union {{\n", tag_enum))
 
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "static inline dcf_status {}_decode(const dcf_value *v, {} *out) {{\n", uname, uname))
-  strings.append(g.arena, &fn_body, "  memset(out, 0, sizeof(*out));\n")
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "  const char *tag = dcf_string(dcf_get(v, {}), NULL);\n", gen_escape_string(g.arena, r.tag_key)))
+  strings.push(&fn_body, strings.format(g.arena, "static inline dcf_status {}_decode(const dcf_value *v, {} *out) {{\n", uname, uname))
+  strings.push(&fn_body, "  memset(out, 0, sizeof(*out));\n")
+  strings.push(&fn_body, strings.format(g.arena, "  const char *tag = dcf_string(dcf_get(v, {}), NULL);\n", gen_escape_string(g.arena, r.tag_key)))
 
-  strings.append(g.arena, &fr_body, strings.format(g.arena, "static inline void {}_free({} *v) {{\n  if (!v) return;\n  switch (v->tag) {{\n", uname, uname))
+  strings.push(&fr_body, strings.format(g.arena, "static inline void {}_free({} *v) {{\n  if (!v) return;\n  switch (v->tag) {{\n", uname, uname))
 
   vnames := GenNames{ arena: g.arena }
   has_any_payload := false
@@ -961,44 +964,44 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8
     }
     vfield := gen_alloc_name(&vnames, gen_c_ident(g.arena, raw_vfield))
     tconst := strings.format(g.arena, "{}_{}", upper, gen_upper_snake(g.arena, vfield))
-    strings.append(g.arena, &tdef, strings.format(g.arena, "  {} = {},\n", tconst, idx))
+    strings.push(&tdef, strings.format(g.arena, "  {} = {},\n", tconst, idx))
     if gen_variant_has_payload(v, r.tag_key) {
       has_any_payload = true
       vhint := strings.format(g.arena, "{}_{}", hint, vfield)
       vstruct := c_gen_table_struct(g, v, vhint, r.tag_key, false)
-      strings.append(g.arena, &udef, strings.format(g.arena, "    {} {};\n", vstruct, vfield))
+      strings.push(&udef, strings.format(g.arena, "    {} {};\n", vstruct, vfield))
       if tag_val.len == 0 {
         fallback_tail = strings.format(g.arena, "  out->tag = {};\n  return {}_decode(v, &out->as.{});\n", tconst, vstruct, vfield)
       } else {
-        strings.append(g.arena, &fn_body, strings.format(g.arena, "  if (strcmp(tag, {}) == 0) {{\n    out->tag = {};\n    return {}_decode(v, &out->as.{});\n  }}\n", gen_escape_string(g.arena, tag_val), tconst, vstruct, vfield))
+        strings.push(&fn_body, strings.format(g.arena, "  if (strcmp(tag, {}) == 0) {{\n    out->tag = {};\n    return {}_decode(v, &out->as.{});\n  }}\n", gen_escape_string(g.arena, tag_val), tconst, vstruct, vfield))
       }
       if c_gen_needs_free(v) {
-        strings.append(g.arena, &fr_body, strings.format(g.arena, "    case {}: {}_free(&v->as.{}); break;\n", tconst, vstruct, vfield))
+        strings.push(&fr_body, strings.format(g.arena, "    case {}: {}_free(&v->as.{}); break;\n", tconst, vstruct, vfield))
       }
     } else {
       if tag_val.len == 0 {
         fallback_tail = strings.format(g.arena, "  out->tag = {};\n  return DCF_OK;\n", tconst)
       } else {
-        strings.append(g.arena, &fn_body, strings.format(g.arena, "  if (strcmp(tag, {}) == 0) {{ out->tag = {}; return DCF_OK; }}\n", gen_escape_string(g.arena, tag_val), tconst))
+        strings.push(&fn_body, strings.format(g.arena, "  if (strcmp(tag, {}) == 0) {{ out->tag = {}; return DCF_OK; }}\n", gen_escape_string(g.arena, tag_val), tconst))
       }
     }
     idx += 1
     v = v.next
   }
   if !has_any_payload {
-    strings.append(g.arena, &udef, "    int _empty;\n")
+    strings.push(&udef, "    int _empty;\n")
   }
-  strings.append(g.arena, &tdef, strings.format(g.arena, "}} {};\n\n", tag_enum))
-  strings.append(g.arena, &udef, strings.format(g.arena, "  }} as;\n}} {};\n\n", uname))
-  strings.append(g.arena, &g.types_out, strings.bytes(&tdef))
-  strings.append(g.arena, &g.types_out, strings.bytes(&udef))
+  strings.push(&tdef, strings.format(g.arena, "}} {};\n\n", tag_enum))
+  strings.push(&udef, strings.format(g.arena, "  }} as;\n}} {};\n\n", uname))
+  strings.push(&g.types_out, strings.bytes(&tdef))
+  strings.push(&g.types_out, strings.bytes(&udef))
 
-  strings.append(g.arena, &fn_body, fallback_tail)
-  strings.append(g.arena, &fn_body, "}\n\n")
-  strings.append(g.arena, &g.funcs_out, strings.bytes(&fn_body))
+  strings.push(&fn_body, fallback_tail)
+  strings.push(&fn_body, "}\n\n")
+  strings.push(&g.funcs_out, strings.bytes(&fn_body))
 
-  strings.append(g.arena, &fr_body, "    default: break;\n  }\n}\n\n")
-  strings.append(g.arena, &g.frees_out, strings.bytes(&fr_body))
+  strings.push(&fr_body, "    default: break;\n  }\n}\n\n")
+  strings.push(&g.frees_out, strings.bytes(&fr_body))
 
   return uname
 }
@@ -1010,22 +1013,22 @@ fn c_gen_table_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8, skip_key: 
   }
   sname := gen_alloc_name(&g.names, base)
 
-  sdef: strings.Builder
+  sdef := strings.Builder{ arena: g.arena }
   gen_doc_lines_c(g.arena, &sdef, r.doc, "")
-  strings.append(g.arena, &sdef, "typedef struct {\n")
+  strings.push(&sdef, "typedef struct {\n")
   if is_root {
-    strings.append(g.arena, &sdef, "  dcf_document *_doc;\n")
+    strings.push(&sdef, "  dcf_document *_doc;\n")
   }
 
-  fn_body: strings.Builder
-  strings.append(g.arena, &fn_body, strings.format(g.arena, "static inline dcf_status {}_decode(const dcf_value *v, {} *out) {{\n", sname, sname))
+  fn_body := strings.Builder{ arena: g.arena }
+  strings.push(&fn_body, strings.format(g.arena, "static inline dcf_status {}_decode(const dcf_value *v, {} *out) {{\n", sname, sname))
   if !is_root {
-    strings.append(g.arena, &fn_body, "  memset(out, 0, sizeof(*out));\n")
+    strings.push(&fn_body, "  memset(out, 0, sizeof(*out));\n")
   }
-  strings.append(g.arena, &fn_body, "  (void)v;\n  (void)out;\n")
+  strings.push(&fn_body, "  (void)v;\n  (void)out;\n")
 
-  fr_body: strings.Builder
-  strings.append(g.arena, &fr_body, strings.format(g.arena, "static inline void {}_free({} *v) {{\n  if (!v) return;\n", sname, sname))
+  fr_body := strings.Builder{ arena: g.arena }
+  strings.push(&fr_body, strings.format(g.arena, "static inline void {}_free({} *v) {{\n  if (!v) return;\n", sname, sname))
 
   fnames := GenNames{ arena: g.arena }
   f := r.fields
@@ -1040,78 +1043,77 @@ fn c_gen_table_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8, skip_key: 
     ctype := c_gen_type_for_rule(g, f, child_hint)
     gen_doc_lines_c(g.arena, &sdef, f.doc, "  ")
     if f.optional {
-      strings.append(g.arena, &sdef, strings.format(g.arena, "  int has_{};\n", fname))
+      strings.push(&sdef, strings.format(g.arena, "  int has_{};\n", fname))
     }
     if f.accepts == dcf.Type.Duration {
-      strings.append(g.arena, &sdef, strings.format(g.arena, "  {} {}; /* nanoseconds */\n", ctype, fname))
+      strings.push(&sdef, strings.format(g.arena, "  {} {}; /* nanoseconds */\n", ctype, fname))
     } else if f.accepts == dcf.Type.Size {
-      strings.append(g.arena, &sdef, strings.format(g.arena, "  {} {}; /* bytes */\n", ctype, fname))
+      strings.push(&sdef, strings.format(g.arena, "  {} {}; /* bytes */\n", ctype, fname))
     } else {
-      strings.append(g.arena, &sdef, strings.format(g.arena, "  {} {};\n", ctype, fname))
+      strings.push(&sdef, strings.format(g.arena, "  {} {};\n", ctype, fname))
     }
 
-    strings.append(g.arena, &fn_body, "  {\n")
-    strings.append(g.arena, &fn_body, strings.format(g.arena, "    const dcf_value *fv = dcf_get(v, {});\n", gen_escape_string(g.arena, f.name)))
-    strings.append(g.arena, &fn_body, "    if (fv->kind != DCF_MISSING) {\n")
+    strings.push(&fn_body, "  {\n")
+    strings.push(&fn_body, strings.format(g.arena, "    const dcf_value *fv = dcf_get(v, {});\n", gen_escape_string(g.arena, f.name)))
+    strings.push(&fn_body, "    if (fv->kind != DCF_MISSING) {\n")
     if f.optional {
-      strings.append(g.arena, &fn_body, strings.format(g.arena, "      out->has_{} = 1;\n", fname))
+      strings.push(&fn_body, strings.format(g.arena, "      out->has_{} = 1;\n", fname))
     }
     c_gen_assign_stmt(g, f, ctype, "fv", strings.format(g.arena, "out->{}", fname), &fn_body, "      ")
-    strings.append(g.arena, &fn_body, "    }\n  }\n")
+    strings.push(&fn_body, "    }\n  }\n")
 
     if c_gen_needs_free(f) {
-      strings.append(g.arena, &fr_body, strings.format(g.arena, "  {}_free(&v->{});\n", ctype, fname))
+      strings.push(&fr_body, strings.format(g.arena, "  {}_free(&v->{});\n", ctype, fname))
     }
     field_count += 1
     f = f.next
   }
 
   if field_count == 0 && !is_root {
-    strings.append(g.arena, &sdef, "  int _empty;\n")
+    strings.push(&sdef, "  int _empty;\n")
   }
-  strings.append(g.arena, &sdef, strings.format(g.arena, "}} {};\n\n", sname))
-  strings.append(g.arena, &g.types_out, strings.bytes(&sdef))
+  strings.push(&sdef, strings.format(g.arena, "}} {};\n\n", sname))
+  strings.push(&g.types_out, strings.bytes(&sdef))
 
-  strings.append(g.arena, &fn_body, "  return DCF_OK;\n}\n\n")
-  strings.append(g.arena, &g.funcs_out, strings.bytes(&fn_body))
+  strings.push(&fn_body, "  return DCF_OK;\n}\n\n")
+  strings.push(&g.funcs_out, strings.bytes(&fn_body))
 
   if is_root {
-    strings.append(g.arena, &fr_body, "  dcf_free(v->_doc);\n  v->_doc = NULL;\n")
+    strings.push(&fr_body, "  dcf_free(v->_doc);\n  v->_doc = NULL;\n")
   }
-  strings.append(g.arena, &fr_body, "}\n\n")
-  strings.append(g.arena, &g.frees_out, strings.bytes(&fr_body))
+  strings.push(&fr_body, "}\n\n")
+  strings.push(&g.frees_out, strings.bytes(&fr_body))
 
   return sname
 }
 
 fn c_emit_embedded_schema(arena: *mem.Arena, out: *strings.Builder, prefix: []const u8, schema_text: []const u8) {
   if schema_text.len <= 3500 {
-    strings.append(arena, out, strings.format(arena, "static const char {}_schema_source[] =\n", prefix))
+    strings.push(out, strings.format(arena, "static const char {}_schema_source[] =\n", prefix))
     if schema_text.len == 0 {
-      strings.append(arena, out, "  \"\";\n\n")
+      strings.push(out, "  \"\";\n\n")
       return
     }
     pieces := bytes.splitter(schema_text, "\n")
     first := true
-    for {
-      line := bytes.next_split(&pieces)
-      if pieces.ended { break }
+    for bytes.next(&pieces) {
+      line := pieces.item
       if !first && line.len == 0 && pieces.ended { break }
       if first { first = false }
       if line.len == 0 { continue }
-      strings.append(arena, out, "  ")
-      strings.append(arena, out, gen_escape_string(arena, strings.format(arena, "{}\n", line)))
-      strings.append(arena, out, "\n")
+      strings.push(out, "  ")
+      strings.push(out, gen_escape_string(arena, strings.format(arena, "{}\n", line)))
+      strings.push(out, "\n")
     }
-    strings.append(arena, out, ";\n\n")
+    strings.push(out, ";\n\n")
   } else {
     // Byte array avoids C99 -Woverlength-strings for large schemas.
-    strings.append(arena, out, strings.format(arena, "static const char {}_schema_source[] = {{\n  ", prefix))
+    strings.push(out, strings.format(arena, "static const char {}_schema_source[] = {{\n  ", prefix))
     for b, i in schema_text {
-      strings.append(arena, out, strings.format(arena, "{},", #cast(i32, b)))
-      if (i + 1) % 16 == 0 { strings.append(arena, out, "\n  ") } else { strings.append(arena, out, " ") }
+      strings.push(out, strings.format(arena, "{},", #cast(i32, b)))
+      if (i + 1) % 16 == 0 { strings.push(out, "\n  ") } else { strings.push(out, " ") }
     }
-    strings.append(arena, out, "0\n};\n\n")
+    strings.push(out, "0\n};\n\n")
   }
 }
 
@@ -1127,39 +1129,42 @@ pub fn generate_c(arena: *mem.Arena, rules: *const dcf.Schema, prefix_raw: []con
     prefix: prefix,
     prefix_upper: gen_upper_snake(arena, prefix),
     names: GenNames{ arena: arena },
+    types_out: strings.Builder{ arena: arena },
+    funcs_out: strings.Builder{ arena: arena },
+    frees_out: strings.Builder{ arena: arena },
   }
   root_struct := c_gen_table_struct(&g, &rules.root, root_hint, "", true)
   embedded_schema := gen_serialize_resolved_schema(arena, rules)
 
-  out: strings.Builder
-  strings.append(arena, &out, "/* Generated by `dcf gen c` — do not edit by hand. */\n")
-  strings.append(arena, &out, strings.format(arena, "#ifndef {}\n#define {}\n\n", guard, guard))
-  strings.append(arena, &out, "#include \"dcf.h\"\n#include <stddef.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\n")
-  strings.append(arena, &out, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
+  out := strings.Builder{ arena: arena }
+  strings.push(&out, "/* Generated by `dcf gen c` — do not edit by hand. */\n")
+  strings.push(&out, strings.format(arena, "#ifndef {}\n#define {}\n\n", guard, guard))
+  strings.push(&out, "#include \"dcf.h\"\n#include <stddef.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\n")
+  strings.push(&out, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
   c_emit_embedded_schema(arena, &out, prefix, embedded_schema)
-  strings.append(arena, &out, strings.bytes(&g.types_out))
-  strings.append(arena, &out, strings.bytes(&g.frees_out))
-  strings.append(arena, &out, strings.bytes(&g.funcs_out))
+  strings.push(&out, strings.bytes(&g.types_out))
+  strings.push(&out, strings.bytes(&g.frees_out))
+  strings.push(&out, strings.bytes(&g.funcs_out))
 
-  strings.append(arena, &out, strings.format(arena, "static inline dcf_status {}_parse(const char *text, size_t len, {} *out, dcf_problem *problem) {{\n", prefix, root_struct))
-  strings.append(arena, &out, "  memset(out, 0, sizeof(*out));\n")
-  strings.append(arena, &out, "  dcf_schema *schema = NULL;\n")
-  strings.append(arena, &out, strings.format(arena, "  dcf_status st = dcf_schema_parse({}_schema_source, sizeof({}_schema_source) - 1, &schema, problem);\n", prefix, prefix))
-  strings.append(arena, &out, "  if (st != DCF_OK) return st;\n")
-  strings.append(arena, &out, "  dcf_document *doc = NULL;\n")
-  strings.append(arena, &out, "  st = dcf_parse(text, len, &doc, problem);\n")
-  strings.append(arena, &out, "  if (st != DCF_OK) { dcf_schema_free(schema); return st; }\n")
-  strings.append(arena, &out, "  st = dcf_resolve(doc, schema, problem);\n")
-  strings.append(arena, &out, "  dcf_schema_free(schema);\n")
-  strings.append(arena, &out, "  if (st != DCF_OK) { dcf_free(doc); return st; }\n")
-  strings.append(arena, &out, "  out->_doc = doc;\n")
-  strings.append(arena, &out, strings.format(arena, "  st = {}_decode(dcf_root(doc), out);\n", root_struct))
-  strings.append(arena, &out, strings.format(arena, "  if (st != DCF_OK) {{ {}_free(out); return st; }}\n", root_struct))
-  strings.append(arena, &out, "  return DCF_OK;\n}\n\n")
+  strings.push(&out, strings.format(arena, "static inline dcf_status {}_parse(const char *text, size_t len, {} *out, dcf_problem *problem) {{\n", prefix, root_struct))
+  strings.push(&out, "  memset(out, 0, sizeof(*out));\n")
+  strings.push(&out, "  dcf_schema *schema = NULL;\n")
+  strings.push(&out, strings.format(arena, "  dcf_status st = dcf_schema_parse({}_schema_source, sizeof({}_schema_source) - 1, &schema, problem);\n", prefix, prefix))
+  strings.push(&out, "  if (st != DCF_OK) return st;\n")
+  strings.push(&out, "  dcf_document *doc = NULL;\n")
+  strings.push(&out, "  st = dcf_parse(text, len, &doc, problem);\n")
+  strings.push(&out, "  if (st != DCF_OK) { dcf_schema_free(schema); return st; }\n")
+  strings.push(&out, "  st = dcf_resolve(doc, schema, problem);\n")
+  strings.push(&out, "  dcf_schema_free(schema);\n")
+  strings.push(&out, "  if (st != DCF_OK) { dcf_free(doc); return st; }\n")
+  strings.push(&out, "  out->_doc = doc;\n")
+  strings.push(&out, strings.format(arena, "  st = {}_decode(dcf_root(doc), out);\n", root_struct))
+  strings.push(&out, strings.format(arena, "  if (st != DCF_OK) {{ {}_free(out); return st; }}\n", root_struct))
+  strings.push(&out, "  return DCF_OK;\n}\n\n")
 
-  strings.append(arena, &out, strings.format(arena, "static inline void {}_free({} *v) {{ {}_free(v); }}\n\n", prefix, root_struct, root_struct))
+  strings.push(&out, strings.format(arena, "static inline void {}_free({} *v) {{ {}_free(v); }}\n\n", prefix, root_struct, root_struct))
 
-  strings.append(arena, &out, "#ifdef __cplusplus\n}\n#endif\n\n")
-  strings.append(arena, &out, strings.format(arena, "#endif /* {} */\n", guard))
+  strings.push(&out, "#ifdef __cplusplus\n}\n#endif\n\n")
+  strings.push(&out, strings.format(arena, "#endif /* {} */\n", guard))
   return strings.bytes(&out)
 }

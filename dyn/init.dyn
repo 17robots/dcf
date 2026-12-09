@@ -24,7 +24,7 @@ struct Scaffold {
 }
 
 fn sc_put(s: *Scaffold, text: []const u8) {
-  strings.append(s.arena, &s.output, text)
+  strings.push(&s.output, text)
 }
 
 fn sc_prefix(s: *Scaffold, indent: usize, commented: bool) {
@@ -54,9 +54,8 @@ fn sc_comment_line(s: *Scaffold, indent: usize, commented: bool, text: []const u
 fn sc_doc_lines(s: *Scaffold, doc: []const u8, indent: usize, commented: bool) {
   if doc.len == 0 { return }
   pieces := bytes.splitter(doc, "\n")
-  for {
-    piece := bytes.next_split(&pieces)
-    if pieces.ended { break }
+  for bytes.next(&pieces) {
+    piece := pieces.item
     sc_comment_line(s, indent, commented, piece)
   }
 }
@@ -137,30 +136,30 @@ fn sc_fit_format_bounds(arena: *mem.Arena, fmt: dcf.Format, base: []const u8, mi
   if out_val.len < min_len {
     need := min_len - out_val.len
     if fmt == dcf.Format.Url {
-      b: strings.Builder
-      strings.append(arena, &b, out_val)
+      b := strings.Builder{ arena: arena }
+      strings.push(&b, out_val)
       if need > 0 {
-        strings.append(arena, &b, "/")
+        strings.push(&b, "/")
         need -= 1
       }
-      for _ in 0..need { strings.append(arena, &b, "a") }
+      for _ in 0..need { strings.push(&b, "a") }
       out_val = strings.bytes(&b)
     } else if fmt == dcf.Format.Email {
-      b: strings.Builder
-      for _ in 0..need { strings.append(arena, &b, "a") }
-      strings.append(arena, &b, out_val)
+      b := strings.Builder{ arena: arena }
+      for _ in 0..need { strings.push(&b, "a") }
+      strings.push(&b, out_val)
       out_val = strings.bytes(&b)
     } else if fmt == dcf.Format.Host {
-      b: strings.Builder
-      for _ in 0..need { strings.append(arena, &b, "a") }
-      strings.append(arena, &b, out_val)
+      b := strings.Builder{ arena: arena }
+      for _ in 0..need { strings.push(&b, "a") }
+      strings.push(&b, out_val)
       out_val = strings.bytes(&b)
     } else if fmt == dcf.Format.Semver {
-      b: strings.Builder
-      strings.append(arena, &b, out_val)
+      b := strings.Builder{ arena: arena }
+      strings.push(&b, out_val)
       if need >= 2 {
-        strings.append(arena, &b, "-")
-        for _ in 1..need { strings.append(arena, &b, "a") }
+        strings.push(&b, "-")
+        for _ in 1..need { strings.push(&b, "a") }
       }
       out_val = strings.bytes(&b)
     }
@@ -187,10 +186,10 @@ fn sc_string_placeholder(arena: *mem.Arena, rule: *const dcf.Rule, hint_name: []
   if has_max && max_len == 0 { return "" }
   if has_max && base.len > max_len { base = base[..max_len] }
   if base.len < min_len {
-    out: strings.Builder
-    strings.append(arena, &out, base)
+    out := strings.Builder{ arena: arena }
+    strings.push(&out, base)
     for strings.bytes(&out).len < min_len {
-      strings.append(arena, &out, "x")
+      strings.push(&out, "x")
     }
     base = strings.bytes(&out)
   }
@@ -235,19 +234,19 @@ fn sc_map_key_placeholder(arena: *mem.Arena, key_rule: *const dcf.Rule, idx: usi
         if num.len >= max_len {
           base = num[num.len - max_len..]
         } else {
-          b: strings.Builder
+          b := strings.Builder{ arena: arena }
           prefix_len := max_len - num.len
-          for _ in 0..prefix_len { strings.append(arena, &b, "k") }
-          strings.append(arena, &b, num)
+          for _ in 0..prefix_len { strings.push(&b, "k") }
+          strings.push(&b, num)
           base = strings.bytes(&b)
         }
       }
     }
     if base.len < min_len {
-      out: strings.Builder
-      strings.append(arena, &out, base)
+      out := strings.Builder{ arena: arena }
+      strings.push(&out, base)
       for strings.bytes(&out).len < min_len {
-        strings.append(arena, &out, "x")
+        strings.push(&out, "x")
       }
       base = strings.bytes(&out)
     }
@@ -300,19 +299,19 @@ fn sc_size_placeholder(rule: *const dcf.Rule) []const u8 {
 }
 
 fn sc_hint_line(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
-  out: strings.Builder
+  out := strings.Builder{ arena: arena }
   if rule.required {
-    strings.append(arena, &out, "required: ")
+    strings.push(&out, "required: ")
   } else if rule.optional {
-    strings.append(arena, &out, "optional: ")
+    strings.push(&out, "optional: ")
   } else {
     return ""
   }
   if rule.one_of != nil {
     choice := rule.one_of.first
     for choice != nil {
-      if choice != rule.one_of.first { strings.append(arena, &out, " | ") }
-      strings.append(arena, &out, sc_scalar_text(arena, choice))
+      if choice != rule.one_of.first { strings.push(&out, " | ") }
+      strings.push(&out, sc_scalar_text(arena, choice))
       choice = choice.next
     }
     return strings.bytes(&out)
@@ -321,19 +320,19 @@ fn sc_hint_line(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
     if rule.tag_key.len == 0 {
       v := rule.variants
       for v != nil {
-        if v != rule.variants { strings.append(arena, &out, " | ") }
+        if v != rule.variants { strings.push(&out, " | ") }
         if v.alias_name.len > 0 {
-          strings.append(arena, &out, v.alias_name)
+          strings.push(&out, v.alias_name)
         } else {
-          strings.append(arena, &out, dcf.type_name(v.accepts))
+          strings.push(&out, dcf.type_name(v.accepts))
         }
         v = v.next
       }
       return strings.bytes(&out)
     }
-    strings.append(arena, &out, "variant table (")
-    strings.append(arena, &out, rule.tag_key)
-    strings.append(arena, &out, ": ")
+    strings.push(&out, "variant table (")
+    strings.push(&out, rule.tag_key)
+    strings.push(&out, ": ")
     v := rule.variants
     first_c := true
     for v != nil {
@@ -343,9 +342,9 @@ fn sc_hint_line(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
           if bytes.equal(f.name, rule.tag_key) && f.one_of != nil {
             c := f.one_of.first
             for c != nil {
-              if !first_c { strings.append(arena, &out, " | ") }
+              if !first_c { strings.push(&out, " | ") }
               first_c = false
-              strings.append(arena, &out, sc_scalar_text(arena, c))
+              strings.push(&out, sc_scalar_text(arena, c))
               c = c.next
             }
             break
@@ -353,31 +352,31 @@ fn sc_hint_line(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
           f = f.next
         }
       } else {
-        if !first_c { strings.append(arena, &out, " | ") }
+        if !first_c { strings.push(&out, " | ") }
         first_c = false
-        strings.append(arena, &out, dcf.type_name(v.accepts))
+        strings.push(&out, dcf.type_name(v.accepts))
       }
       v = v.next
     }
-    strings.append(arena, &out, ")")
+    strings.push(&out, ")")
     return strings.bytes(&out)
   }
   if rule.alias_name.len > 0 {
-    strings.append(arena, &out, rule.alias_name)
+    strings.push(&out, rule.alias_name)
   } else {
-    strings.append(arena, &out, dcf.type_name(rule.accepts))
+    strings.push(&out, dcf.type_name(rule.accepts))
   }
   if rule.format != dcf.Format.None {
-    strings.append(arena, &out, " format ")
-    strings.append(arena, &out, dcf.format_name(rule.format))
+    strings.push(&out, " format ")
+    strings.push(&out, dcf.format_name(rule.format))
   }
   if rule.min != nil {
-    strings.append(arena, &out, " min ")
-    strings.append(arena, &out, rule.min.text)
+    strings.push(&out, " min ")
+    strings.push(&out, rule.min.text)
   }
   if rule.max != nil {
-    strings.append(arena, &out, " max ")
-    strings.append(arena, &out, rule.max.text)
+    strings.push(&out, " max ")
+    strings.push(&out, rule.max.text)
   }
   return strings.bytes(&out)
 }
@@ -593,7 +592,7 @@ fn sc_emit_table_fields(s: *Scaffold, table_rule: *const dcf.Rule, indent: usize
 
 pub fn generate_field_snippet(arena: *mem.Arena, field: *const dcf.Rule, indent: usize) []const u8 {
   opts := InitOptions{ optional_mode: OptionalMode.Exclude, minimal: true, comments: false }
-  s := Scaffold{ arena: arena, opts: opts }
+  s := Scaffold{ arena: arena, opts: opts, output: strings.Builder{ arena: arena } }
   is_block := sc_is_block_rule(field)
   sc_prefix(&s, indent, false)
   sc_put(&s, key_text(arena, field.name))
@@ -610,7 +609,7 @@ pub fn generate_field_snippet(arena: *mem.Arena, field: *const dcf.Rule, indent:
 }
 
 pub fn generate_from_schema(arena: *mem.Arena, rules: *const dcf.Schema, opts: InitOptions) []const u8 {
-  s := Scaffold{ arena: arena, opts: opts }
+  s := Scaffold{ arena: arena, opts: opts, output: strings.Builder{ arena: arena } }
   if opts.schema_header.len > 0 {
     sc_put(&s, "//@schema ")
     sc_put(&s, opts.schema_header)

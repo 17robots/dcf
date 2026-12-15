@@ -747,9 +747,15 @@ pub fn key_text(arena: *mem.Arena, key: []const u8) []const u8 {
 }
 
 pub fn quote(arena: *mem.Arena, text: []const u8) []const u8 {
+  digits := "0123456789abcdef"
   output := strings.Builder{ arena: arena }
-  strings.push(&output, "\"")
-  for byte in text {
+  strings.push_byte(&output, '"')
+  start: usize = 0
+  for i in 0..text.len {
+    byte := text[i]
+    if byte != '"' && byte != '\\' && byte >= 0x20 && byte != 0x7f { continue }
+    if i > start { strings.push(&output, text[start..i]) }
+    start = i + 1
     if byte == '"' {
       strings.push(&output, "\\\"")
     } else if byte == '\\' {
@@ -760,16 +766,13 @@ pub fn quote(arena: *mem.Arena, text: []const u8) []const u8 {
       strings.push(&output, "\\r")
     } else if byte == '\t' {
       strings.push(&output, "\\t")
-    } else if byte < 0x20 || byte == 0x7f {
-      digits := "0123456789abcdef"
+    } else {
       escape: [6]u8 = ['\\', 'u', '{', digits[byte >> 4], digits[byte & 15], '}']
       strings.push(&output, escape[..])
-    } else {
-      single: [1]u8 = [byte]
-      strings.push(&output, single[..])
     }
   }
-  strings.push(&output, "\"")
+  if text.len > start { strings.push(&output, text[start..]) }
+  strings.push_byte(&output, '"')
   return strings.bytes(&output)
 }
 

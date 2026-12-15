@@ -74,13 +74,14 @@ fn json_schema_format(fmt: dcf.Format) []const u8 {
 fn rule_to_json_schema(arena: *mem.Arena, rule: *const dcf.Rule, aliases: *const dcf.Alias, use_ref: bool) *json.Value {
   obj := json.push_object(arena)
   if rule.doc.len > 0 { json.add_member(obj, "description", json.push_string(arena, rule.doc)) }
-  if use_ref && rule.alias_name.len > 0 {
-    alias := find_schema_alias(aliases, rule.alias_name)
+  aname := dcf.rule_alias_name(rule)
+  if use_ref && aname.len > 0 {
+    alias := find_schema_alias(aliases, aname)
     has_extra_min := alias != nil && rule.min != nil && rule.min != alias.rule.min
     has_extra_max := alias != nil && rule.max != nil && rule.max != alias.rule.max
     has_extra_fmt := alias != nil && rule.format != dcf.Format.None && rule.format != alias.rule.format
     if !has_extra_min && !has_extra_max && !has_extra_fmt {
-      json.add_member(obj, "$ref", json.push_string(arena, strings.format(arena, "#/$defs/{}", rule.alias_name)))
+      json.add_member(obj, "$ref", json.push_string(arena, strings.format(arena, "#/$defs/{}", aname)))
       if rule.default != nil { json.add_member(obj, "default", dcf_value_to_json(arena, rule.default)) }
       return obj
     }

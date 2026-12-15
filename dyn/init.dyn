@@ -317,12 +317,13 @@ fn sc_hint_line(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
     return strings.bytes(&out)
   }
   if rule.accepts == dcf.Type.Union {
-    if rule.tag_key.len == 0 {
+    tkey := dcf.rule_tag_key(rule)
+    if tkey.len == 0 {
       v := rule.variants
       for v != nil {
         if v != rule.variants { strings.push(&out, " | ") }
-        if v.alias_name.len > 0 {
-          strings.push(&out, v.alias_name)
+        if dcf.rule_alias_name(v).len > 0 {
+          strings.push(&out, dcf.rule_alias_name(v))
         } else {
           strings.push(&out, dcf.type_name(v.accepts))
         }
@@ -331,7 +332,7 @@ fn sc_hint_line(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
       return strings.bytes(&out)
     }
     strings.push(&out, "variant table (")
-    strings.push(&out, rule.tag_key)
+    strings.push(&out, tkey)
     strings.push(&out, ": ")
     v := rule.variants
     first_c := true
@@ -339,7 +340,7 @@ fn sc_hint_line(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
       if v.accepts == dcf.Type.Table {
         f := v.fields
         for f != nil {
-          if bytes.equal(f.name, rule.tag_key) && f.one_of != nil {
+          if bytes.equal(f.name, tkey) && f.one_of != nil {
             c := f.one_of.first
             for c != nil {
               if !first_c { strings.push(&out, " | ") }
@@ -361,8 +362,8 @@ fn sc_hint_line(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
     strings.push(&out, ")")
     return strings.bytes(&out)
   }
-  if rule.alias_name.len > 0 {
-    strings.push(&out, rule.alias_name)
+  if dcf.rule_alias_name(rule).len > 0 {
+    strings.push(&out, dcf.rule_alias_name(rule))
   } else {
     strings.push(&out, dcf.type_name(rule.accepts))
   }
@@ -525,10 +526,11 @@ fn sc_emit_union_alternatives(s: *Scaffold, field: *const dcf.Rule, indent: usiz
   for alt != nil {
     alt_block := alt.accepts == dcf.Type.Table || alt.accepts == dcf.Type.Map
     tag_desc: []const u8 = ""
-    if alt.accepts == dcf.Type.Table && field.tag_key.len > 0 {
+    ftkey := dcf.rule_tag_key(field)
+    if alt.accepts == dcf.Type.Table && ftkey.len > 0 {
       tf := alt.fields
       for tf != nil {
-        if bytes.equal(tf.name, field.tag_key) && tf.one_of != nil && tf.one_of.first != nil {
+        if bytes.equal(tf.name, ftkey) && tf.one_of != nil && tf.one_of.first != nil {
           tag_desc = sc_scalar_text(s.arena, tf.one_of.first)
           break
         }
@@ -536,9 +538,9 @@ fn sc_emit_union_alternatives(s: *Scaffold, field: *const dcf.Rule, indent: usiz
       }
     }
     if tag_desc.len > 0 {
-      sc_comment_line(s, indent, commented, strings.format(s.arena, "Alternative ({} = {}):", field.tag_key, tag_desc))
-    } else if alt.alias_name.len > 0 {
-      sc_comment_line(s, indent, commented, strings.format(s.arena, "Alternative ({}):", alt.alias_name))
+      sc_comment_line(s, indent, commented, strings.format(s.arena, "Alternative ({} = {}):", ftkey, tag_desc))
+    } else if dcf.rule_alias_name(alt).len > 0 {
+      sc_comment_line(s, indent, commented, strings.format(s.arena, "Alternative ({}):", dcf.rule_alias_name(alt)))
     } else {
       sc_comment_line(s, indent, commented, strings.format(s.arena, "Alternative ({}):", dcf.type_name(alt.accepts)))
     }

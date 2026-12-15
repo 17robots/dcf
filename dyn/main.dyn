@@ -918,9 +918,10 @@ fn resolve_append_modifiers(arena: *mem.Arena, out: *strings.Builder, rule: *con
   }
 }
 
-fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dcf.Rule, indent: usize) {
-  if rule.alias_name.len > 0 {
-    strings.push(out, rule.alias_name)
+fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dcf.Rule, indent: usize, use_alias: bool) {
+  aname := dcf.rule_alias_name(rule)
+  if use_alias && aname.len > 0 {
+    strings.push(out, aname)
     return
   }
   if rule.one_of != nil {
@@ -952,7 +953,7 @@ fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dc
         resolve_append_doc(arena, out, rule.rest.doc, indent + 2)
         resolve_append_indent(arena, out, indent + 2)
         strings.push(out, "...: ")
-        resolve_append_type(arena, out, rule.rest, indent + 2)
+        resolve_append_type(arena, out, rule.rest, indent + 2, true)
         resolve_append_modifiers(arena, out, rule.rest)
         strings.push(out, "\n")
       }
@@ -962,7 +963,7 @@ fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dc
     dcf.Type.List => {
       strings.push(out, "[")
       if rule.item != nil {
-        resolve_append_type(arena, out, rule.item, indent)
+        resolve_append_type(arena, out, rule.item, indent, true)
         resolve_append_modifiers(arena, out, rule.item)
       }
       strings.push(out, "]")
@@ -971,13 +972,13 @@ fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dc
       strings.push(out, "map ")
       if rule.key_rule != nil {
         strings.push(out, "(")
-        resolve_append_type(arena, out, rule.key_rule, indent)
+        resolve_append_type(arena, out, rule.key_rule, indent, true)
         resolve_append_modifiers(arena, out, rule.key_rule)
         strings.push(out, ") ")
       }
       strings.push(out, "{ ")
       if rule.value != nil {
-        resolve_append_type(arena, out, rule.value, indent)
+        resolve_append_type(arena, out, rule.value, indent, true)
         resolve_append_modifiers(arena, out, rule.value)
       }
       strings.push(out, " }")
@@ -986,8 +987,8 @@ fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dc
       v := rule.variants
       for v != nil {
         if v != rule.variants { strings.push(out, " | ") }
-        resolve_append_type(arena, out, v, indent)
-        if v.alias_name.len == 0 { resolve_append_modifiers(arena, out, v) }
+        resolve_append_type(arena, out, v, indent, true)
+        if dcf.rule_alias_name(v).len == 0 { resolve_append_modifiers(arena, out, v) }
         v = v.next
       }
     }
@@ -1010,7 +1011,7 @@ fn resolve_append_field(arena: *mem.Arena, out: *strings.Builder, f: *const dcf.
   if resolve_is_bare_key(f.name) { strings.push(out, f.name) } else { strings.push(out, quote(arena, f.name)) }
   if f.optional { strings.push(out, "?") }
   strings.push(out, ": ")
-  resolve_append_type(arena, out, f, indent)
+  resolve_append_type(arena, out, f, indent, true)
   if f.default != nil {
     strings.push(out, " = ")
     strings.push(out, value_text(arena, f.default))
@@ -1030,10 +1031,8 @@ fn format_resolved_schema(arena: *mem.Arena, rules: *const dcf.Schema) []const u
     strings.push(&out, " = ")
     if a.rule != nil {
       // Print the underlying definition rather than the alias name itself.
-      unaliased := a.rule.*
-      unaliased.alias_name = ""
-      resolve_append_type(arena, &out, &unaliased, 0)
-      resolve_append_modifiers(arena, &out, &unaliased)
+      resolve_append_type(arena, &out, a.rule, 0, false)
+      resolve_append_modifiers(arena, &out, a.rule)
     }
     strings.push(&out, "\n")
     a = a.next
@@ -1049,7 +1048,7 @@ fn format_resolved_schema(arena: *mem.Arena, rules: *const dcf.Schema) []const u
   if rules.root.rest != nil {
     resolve_append_doc(arena, &out, rules.root.rest.doc, 0)
     strings.push(&out, "...: ")
-    resolve_append_type(arena, &out, rules.root.rest, 0)
+    resolve_append_type(arena, &out, rules.root.rest, 0, true)
     resolve_append_modifiers(arena, &out, rules.root.rest)
     strings.push(&out, "\n")
   }

@@ -736,3 +736,102 @@ fn test_general_unions_and_open_tables() {
   testing.expect(bytes.equal(dcf.text(dcf.get(r2, "ingress")), "localhost/"), "union scalar default filled")
   testing.expect(bytes.equal(dcf.text(dcf.get(r2, "cmd")), "echo hi"), "union string variant")
 }
+
+struct WideStruct {
+  f00: i64,
+  f01: i64,
+  f02: i64,
+  f03: i64,
+  f04: i64,
+  f05: i64,
+  f06: i64,
+  f07: i64,
+  f08: i64,
+  f09: i64,
+  f10: i64,
+  f11: i64,
+  f12: i64,
+  f13: i64,
+  f14: i64,
+  f15: i64,
+  f16: i64,
+  f17: i64,
+  f18: []const u8,
+  f19: bool,
+}
+
+fn test_perf_and_layout_invariants() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+
+  // Compact struct layout invariants.
+  testing.expect(#sizeof(dcf.Value) == 112, strings.format(arena, "Value size: {}", #sizeof(dcf.Value)))
+  testing.expect(#sizeof(dcf.Rule) == 152, strings.format(arena, "Rule size: {}", #sizeof(dcf.Rule)))
+
+  // Large table + large schema (exercises TableIndex & RuleIndex >= 16 threshold).
+  doc_b := strings.Builder{ arena: arena }
+  sch_b := strings.Builder{ arena: arena }
+  ovr_b := strings.Builder{ arena: arena }
+  for i in 0..80 {
+    strings.push_format(&doc_b, "k{} = {}\n", i, i)
+    strings.push_format(&sch_b, "k{}: i64\n", i)
+  }
+  strings.push(&sch_b, "k80: i64 = 800\n")
+  strings.push(&ovr_b, "k0 = 999\nk79 = 790\nk81 = 810\n")
+
+  prob: dcf.Problem
+  rules := dcf.schema(arena, strings.bytes(&sch_b), &prob) catch {
+    testing.expect(false, dcf.describe(arena, &prob))
+    return
+  }
+  doc := dcf.parse_tree(arena, strings.bytes(&doc_b), &prob) catch {
+    testing.expect(false, dcf.describe(arena, &prob))
+    return
+  }
+  resolved := dcf.resolve(arena, doc, rules, &prob) catch {
+    testing.expect(false, dcf.describe(arena, &prob))
+    return
+  }
+  testing.expect(dcf.int64(dcf.get(resolved, "k0")) == 0, "indexed k0")
+  testing.expect(dcf.int64(dcf.get(resolved, "k42")) == 42, "indexed k42")
+  testing.expect(dcf.int64(dcf.get(resolved, "k79")) == 79, "indexed k79")
+  testing.expect(dcf.int64(dcf.get(resolved, "k80")) == 800, "indexed default k80")
+  testing.expect(dcf.is_missing(dcf.get(resolved, "missing_key")), "indexed missing")
+
+  ovr := dcf.parse_tree(arena, strings.bytes(&ovr_b), &prob) catch {
+    testing.expect(false, dcf.describe(arena, &prob))
+    return
+  }
+  merged := dcf.merge(arena, doc, ovr)
+  testing.expect(dcf.int64(dcf.get(merged, "k0")) == 999, "merged replaced k0")
+  testing.expect(dcf.int64(dcf.get(merged, "k42")) == 42, "merged kept k42")
+  testing.expect(dcf.int64(dcf.get(merged, "k79")) == 790, "merged replaced k79")
+  testing.expect(dcf.int64(dcf.get(merged, "k81")) == 810, "merged added k81")
+
+  // Wide struct decode (>= 16 fields hash index path + schema defaults).
+  wide_sch_src := "f00: i64\nf01: i64\nf02: i64\nf03: i64\nf04: i64\nf05: i64\nf06: i64\nf07: i64\nf08: i64\nf09: i64\nf10: i64\nf11: i64\nf12: i64\nf13: i64\nf14: i64\nf15: i64\nf16: i64\nf17: i64 = 170\nf18: string = \"def\"\nf19: bool = true\n"
+  wide_rules := dcf.parse_schema(arena, wide_sch_src) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  wide_doc := "f00 = 0\nf01 = 1\nf02 = 2\nf03 = 3\nf04 = 4\nf05 = 5\nf06 = 6\nf07 = 7\nf08 = 8\nf09 = 9\nf10 = 10\nf11 = 11\nf12 = 12\nf13 = 13\nf14 = 14\nf15 = 15\nf16 = 16\n"
+  wide := dcf.parse_with_schema<WideStruct>(arena, wide_doc, wide_rules) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  testing.expect(wide.f00 == 0 && wide.f16 == 16 && wide.f17 == 170 && bytes.equal(wide.f18, "def") && wide.f19, "wide struct decoded")
+
+  // Incremental UTF-8 column tracking on single line with multi-byte chars.
+  utf8_doc := "a = \"😀é中\", b = -0, c = 1_000, d = 0xff, e = 1_000ms, f = 2.5E2\n"
+  uv := dcf.parse_value(arena, utf8_doc) catch err {
+    testing.expect(false, dcf.format_error(arena, err))
+    return
+  }
+  vb := dcf.get(uv, "b")
+  testing.expect(vb.key_line == 1 && vb.key_column == 12, strings.format(arena, "utf8 col b: {}", vb.key_column))
+  testing.expect(bytes.equal(vb.text, "0") && !vb.negative, "neg zero normalized")
+  testing.expect(bytes.equal(dcf.get(uv, "c").text, "1000"), "underscore int text")
+  testing.expect(bytes.equal(dcf.get(uv, "d").text, "255"), "hex int text")
+  testing.expect(bytes.equal(dcf.get(uv, "e").text, "1000ms") && dcf.duration_ns(dcf.get(uv, "e")) == 1000000000, "underscore duration")
+  testing.expect(bytes.equal(dcf.get(uv, "f").text, "2.5e2"), "upper E normalized")
+}

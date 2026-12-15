@@ -456,7 +456,7 @@ fn dyn_gen_type_for_rule(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []con
 fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const u8 {
   g.uses_bytes = true
   base := hint
-  if r.alias_name.len > 0 { base = gen_pascal(g.arena, r.alias_name) }
+  if dcf.rule_alias_name(r).len > 0 { base = gen_pascal(g.arena, dcf.rule_alias_name(r)) }
   enum_name := gen_alloc_name(&g.names, base)
 
   // Build unique variant names.
@@ -491,7 +491,7 @@ fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const
 fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const u8 {
   g.uses_bytes = true
   base := hint
-  if r.alias_name.len > 0 { base = gen_pascal(g.arena, r.alias_name) }
+  if dcf.rule_alias_name(r).len > 0 { base = gen_pascal(g.arena, dcf.rule_alias_name(r)) }
   enum_name := gen_alloc_name(&g.names, base)
 
   vnames := GenNames{ arena: g.arena }
@@ -501,23 +501,24 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: []const u8) []const 
 
   fn_name := strings.format(g.arena, "decode_union_{}", gen_snake(g.arena, enum_name))
   fn_body := strings.Builder{ arena: g.arena }
+  tkey := dcf.rule_tag_key(r)
   strings.push(&fn_body, strings.format(g.arena, "fn {}(arena: *mem.Arena, v: *const dcf.Value) {} {{\n", fn_name, enum_name))
-  strings.push(&fn_body, strings.format(g.arena, "  tag := dcf.text(dcf.get(v, {}))\n", gen_escape_string(g.arena, r.tag_key)))
+  strings.push(&fn_body, strings.format(g.arena, "  tag := dcf.text(dcf.get(v, {}))\n", gen_escape_string(g.arena, tkey)))
 
   fallback_ret: []const u8 = ""
   has_fallback := false
   has_explicit_fallback := false
   v := r.variants
   for v != nil {
-    tag_val := gen_union_variant_tag(v, r.tag_key)
+    tag_val := gen_union_variant_tag(v, tkey)
     raw_vname := tag_val
     if raw_vname.len == 0 {
-      if v.alias_name.len > 0 { raw_vname = v.alias_name } else { raw_vname = "other" }
+      if dcf.rule_alias_name(v).len > 0 { raw_vname = dcf.rule_alias_name(v) } else { raw_vname = "other" }
     }
     vname := gen_alloc_name(&vnames, gen_pascal(g.arena, raw_vname))
-    if gen_variant_has_payload(v, r.tag_key) {
+    if gen_variant_has_payload(v, tkey) {
       struct_hint := strings.format(g.arena, "{}{}", enum_name, vname)
-      sname := dyn_gen_table_struct(g, v, struct_hint, r.tag_key)
+      sname := dyn_gen_table_struct(g, v, struct_hint, tkey)
       strings.push(&enum_def, strings.format(g.arena, "  {}({}),\n", vname, sname))
       ret_expr := strings.format(g.arena, "{}.{}(decode_struct_{}(arena, v))", enum_name, vname, gen_snake(g.arena, sname))
       if tag_val.len == 0 {
@@ -624,7 +625,7 @@ fn dyn_gen_value_expr(g: *DynGen, r: *const dcf.Rule, type_name: []const u8, val
 
 fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: []const u8, skip_key: []const u8) []const u8 {
   base := hint
-  if skip_key.len == 0 && r.alias_name.len > 0 { base = gen_pascal(g.arena, r.alias_name) }
+  if skip_key.len == 0 && dcf.rule_alias_name(r).len > 0 { base = gen_pascal(g.arena, dcf.rule_alias_name(r)) }
   struct_name := gen_alloc_name(&g.names, base)
 
   struct_def := strings.Builder{ arena: g.arena }
@@ -800,7 +801,7 @@ fn c_gen_needs_free(r: *const dcf.Rule) bool {
 
 fn c_gen_choice_enum(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8 {
   base := strings.format(g.arena, "{}_{}", g.prefix, hint)
-  if r.alias_name.len > 0 { base = strings.format(g.arena, "{}_{}", g.prefix, gen_snake(g.arena, r.alias_name)) }
+  if dcf.rule_alias_name(r).len > 0 { base = strings.format(g.arena, "{}_{}", g.prefix, gen_snake(g.arena, dcf.rule_alias_name(r))) }
   enum_name := gen_alloc_name(&g.names, base)
   enum_upper := gen_upper_snake(g.arena, enum_name)
 
@@ -931,7 +932,7 @@ fn c_gen_map_type(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8 {
 
 fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8 {
   base := strings.format(g.arena, "{}_{}", g.prefix, hint)
-  if r.alias_name.len > 0 { base = strings.format(g.arena, "{}_{}", g.prefix, gen_snake(g.arena, r.alias_name)) }
+  if dcf.rule_alias_name(r).len > 0 { base = strings.format(g.arena, "{}_{}", g.prefix, gen_snake(g.arena, dcf.rule_alias_name(r))) }
   uname := gen_alloc_name(&g.names, base)
   tag_enum := strings.format(g.arena, "{}_tag", uname)
   upper := gen_upper_snake(g.arena, uname)
@@ -941,13 +942,14 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8
   fn_body := strings.Builder{ arena: g.arena }
   fr_body := strings.Builder{ arena: g.arena }
 
+  tkey := dcf.rule_tag_key(r)
   strings.push(&tdef, "typedef enum {\n")
   gen_doc_lines_c(g.arena, &udef, r.doc, "")
   strings.push(&udef, strings.format(g.arena, "typedef struct {{\n  {} tag;\n  union {{\n", tag_enum))
 
   strings.push(&fn_body, strings.format(g.arena, "static inline dcf_status {}_decode(const dcf_value *v, {} *out) {{\n", uname, uname))
   strings.push(&fn_body, "  memset(out, 0, sizeof(*out));\n")
-  strings.push(&fn_body, strings.format(g.arena, "  const char *tag = dcf_string(dcf_get(v, {}), NULL);\n", gen_escape_string(g.arena, r.tag_key)))
+  strings.push(&fn_body, strings.format(g.arena, "  const char *tag = dcf_string(dcf_get(v, {}), NULL);\n", gen_escape_string(g.arena, tkey)))
 
   strings.push(&fr_body, strings.format(g.arena, "static inline void {}_free({} *v) {{\n  if (!v) return;\n  switch (v->tag) {{\n", uname, uname))
 
@@ -957,18 +959,18 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8
   v := r.variants
   idx: usize = 0
   for v != nil {
-    tag_val := gen_union_variant_tag(v, r.tag_key)
+    tag_val := gen_union_variant_tag(v, tkey)
     raw_vfield := tag_val
     if raw_vfield.len == 0 {
-      if v.alias_name.len > 0 { raw_vfield = v.alias_name } else { raw_vfield = "other" }
+      if dcf.rule_alias_name(v).len > 0 { raw_vfield = dcf.rule_alias_name(v) } else { raw_vfield = "other" }
     }
     vfield := gen_alloc_name(&vnames, gen_c_ident(g.arena, raw_vfield))
     tconst := strings.format(g.arena, "{}_{}", upper, gen_upper_snake(g.arena, vfield))
     strings.push(&tdef, strings.format(g.arena, "  {} = {},\n", tconst, idx))
-    if gen_variant_has_payload(v, r.tag_key) {
+    if gen_variant_has_payload(v, tkey) {
       has_any_payload = true
       vhint := strings.format(g.arena, "{}_{}", hint, vfield)
-      vstruct := c_gen_table_struct(g, v, vhint, r.tag_key, false)
+      vstruct := c_gen_table_struct(g, v, vhint, tkey, false)
       strings.push(&udef, strings.format(g.arena, "    {} {};\n", vstruct, vfield))
       if tag_val.len == 0 {
         fallback_tail = strings.format(g.arena, "  out->tag = {};\n  return {}_decode(v, &out->as.{});\n", tconst, vstruct, vfield)
@@ -1008,8 +1010,8 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8) []const u8
 
 fn c_gen_table_struct(g: *CGen, r: *const dcf.Rule, hint: []const u8, skip_key: []const u8, is_root: bool) []const u8 {
   base := strings.format(g.arena, "{}_{}", g.prefix, hint)
-  if !is_root && skip_key.len == 0 && r.alias_name.len > 0 {
-    base = strings.format(g.arena, "{}_{}", g.prefix, gen_snake(g.arena, r.alias_name))
+  if !is_root && skip_key.len == 0 && dcf.rule_alias_name(r).len > 0 {
+    base = strings.format(g.arena, "{}_{}", g.prefix, gen_snake(g.arena, dcf.rule_alias_name(r)))
   }
   sname := gen_alloc_name(&g.names, base)
 

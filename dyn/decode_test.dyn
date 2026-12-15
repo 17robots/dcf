@@ -1,15 +1,15 @@
 use "dcf"
 use "heap/mem"
+use "heap/strings"
 use "std/testing"
-use "core/bytes"
 
 enum Level { Debug, Info, Warn }
 
-struct Database { path: []const u8, cache_size: usize }
-struct Route { method: []const u8, path: []const u8 }
+struct Database { path: str, cache_size: usize }
+struct Route { method: str, path: str }
 
 struct Settings {
-  name: []const u8,
+  name: str,
   port: u16,
   log: bool,
   level: Level,
@@ -21,7 +21,7 @@ struct Settings {
   ids: [3]i32,
 }
 
-const Data: []const u8 = `name = chirp
+const Data: str = `name = chirp
 level = Warn
 ratio = 0.5
 offset = -128
@@ -34,7 +34,7 @@ routes = [
 ids = [1, -2, 3]
 `
 
-const Rules: []const u8 = `type Port = u16 min 1
+const Rules: str = `type Port = u16 min 1
 type Route = { method: string, path: string }
 
 /// Shown in logs.
@@ -66,17 +66,17 @@ fn test_decode_with_schema() {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
-  testing.expect(bytes.equal(settings.name, "chirp"), "name")
+  testing.expect(settings.name == "chirp", "name")
   testing.expect(settings.port == 8080, "port default")
   testing.expect(settings.log, "log default")
   testing.expect(settings.level == Level.Warn, "enum")
   testing.expect(settings.ratio == 0.5, "f32")
   testing.expect(settings.offset == -128, "i8")
   testing.expect(settings.timeout_ns == 5000000000, "duration decoded to ns")
-  testing.expect(bytes.equal(settings.database.path, "chirp.sqlite3"), "nested")
+  testing.expect(settings.database.path == "chirp.sqlite3", "nested")
   testing.expect(settings.database.cache_size == 65536, "size default decoded to bytes")
   testing.expect(settings.routes.len == 2, "slice length")
-  testing.expect(bytes.equal(settings.routes[1].path, "/login"), "slice item")
+  testing.expect(settings.routes[1].path == "/login", "slice item")
   testing.expect(settings.ids[1] == -2 && settings.ids[2] == 3, "array")
 }
 
@@ -143,7 +143,7 @@ fn test_schema_doc() {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
-  testing.expect(bytes.equal(rules.root.fields.doc, "Shown in logs."), "doc")
+  testing.expect(rules.root.fields.doc == "Shown in logs.", "doc")
   testing.expect(rules.root.fields.next.doc.len == 0, "no doc")
 }
 
@@ -157,7 +157,7 @@ fn test_dotted_keys() {
   }
   a := dcf.get(root, "a")
   testing.expect(dcf.length(root) == 2 && dcf.length(a) == 2, "two tables, two members")
-  testing.expect(bytes.equal(dcf.text(dcf.get(a, "d")), "x"), "bare word")
+  testing.expect(dcf.text(dcf.get(a, "d")) == "x", "bare word")
   _ = dcf.parse_tree(arena, "a { b = 1 }\na.c = 2\n", &problem) catch {
     testing.expect(problem.line == 2 && problem.column == 1, "a block and a dotted key")
     return
@@ -165,7 +165,7 @@ fn test_dotted_keys() {
   testing.expect(false, "a block and a dotted key fail")
 }
 
-fn expect_schema_err(arena: *mem.Arena, source: []const u8, expected: dcf.Err, label: []const u8) {
+fn expect_schema_err(arena: *mem.Arena, source: str, expected: dcf.Err, label: str) {
   problem: dcf.Problem
   _ = problem
   _ = dcf.schema(arena, source, &problem) catch err {
@@ -200,7 +200,7 @@ fn test_v03_constraints() {
     failed = err == dcf.Err.Data
   }
   testing.expect(failed, "item exceeds max")
-  testing.expect(bytes.equal(problem.path, "tags[1]"), "item error path")
+  testing.expect(problem.path == "tags[1]", "item error path")
   bad_map := dcf.parse_tree(arena, "tags = [ok]\nenv { k = toolong }\n", &problem) catch {
     testing.expect(false, dcf.describe(arena, &problem))
     return
@@ -210,7 +210,7 @@ fn test_v03_constraints() {
     failed = err == dcf.Err.Data
   }
   testing.expect(failed, "map value exceeds max")
-  testing.expect(bytes.equal(problem.path, "env.k"), "map value error path")
+  testing.expect(problem.path == "env.k", "map value error path")
   expect_schema_err(arena, "tags: [string required]\n", dcf.Err.Schema, "required inside list fails")
   expect_schema_err(arena, "env: map { string = x }\n", dcf.Err.Schema, "default inside map fails")
   expect_schema_err(arena, "env: map [string]\n", dcf.Err.Syntax, "0.2 map brackets fail")
@@ -230,9 +230,9 @@ fn test_merge_and_resolve() {
     return
   }
   merged := dcf.merge(arena, base, overlay)
-  testing.expect(bytes.equal(dcf.text(dcf.get(merged, "name")), "app"), "base kept")
+  testing.expect(dcf.text(dcf.get(merged, "name")) == "app", "base kept")
   db := dcf.get(merged, "db")
-  testing.expect(bytes.equal(dcf.text(dcf.get(db, "host")), "localhost"), "nested base kept")
+  testing.expect(dcf.text(dcf.get(db, "host")) == "localhost", "nested base kept")
   testing.expect(dcf.uint64(dcf.get(db, "port")) == 6432, "nested overlay applied")
   testing.expect(dcf.length(dcf.get(merged, "tags")) == 1, "list replaced")
   testing.expect(dcf.duration_ns(dcf.get(merged, "timeout")) == 15000000000, "duration overlay")
@@ -248,13 +248,13 @@ fn test_merge_and_resolve() {
   testing.expect(dcf.uint64(dcf.get(resolved, "retries")) == 3, "resolve filled default")
 }
 
-struct TlsConfig { cert: []const u8, key: []const u8 }
-struct Storage { kind: []const u8, path: []const u8, bucket: []const u8, region: []const u8 }
+struct TlsConfig { cert: str, key: str }
+struct Storage { kind: str, path: str, bucket: str, region: str }
 struct AppV04 {
   timeout: dcf.Duration,
   limit: dcf.Size,
   tls: *TlsConfig,
-  env: []dcf.MapEntry<[]const u8>,
+  env: []dcf.MapEntry<str>,
   storage: Storage,
   big: i64,
 }
@@ -288,10 +288,10 @@ big = -42
   testing.expect(app1.limit.bytes == 4096, "Size decoded")
   testing.expect(app1.tls == nil, "absent optional pointer stays nil")
   testing.expect(app1.env.len == 2, "map entries decoded")
-  testing.expect(bytes.equal(app1.env[0].key, "LANG") && bytes.equal(app1.env[0].value, "en_US.UTF-8"), "map entry 0")
-  testing.expect(bytes.equal(app1.env[1].key, "MODE") && bytes.equal(app1.env[1].value, "fast"), "map entry 1")
-  testing.expect(bytes.equal(app1.storage.kind, "s3") && bytes.equal(app1.storage.bucket, "data"), "union decoded")
-  testing.expect(bytes.equal(app1.storage.region, "us-east-1"), "union variant default applied")
+  testing.expect(app1.env[0].key == "LANG" && app1.env[0].value == "en_US.UTF-8", "map entry 0")
+  testing.expect(app1.env[1].key == "MODE" && app1.env[1].value == "fast", "map entry 1")
+  testing.expect(app1.storage.kind == "s3" && app1.storage.bucket == "data", "union decoded")
+  testing.expect(app1.storage.region == "us-east-1", "union variant default applied")
   testing.expect(app1.big == -42, "i128 decoded")
 
   // 2. Present optional pointer is allocated and populated.
@@ -304,7 +304,7 @@ storage { kind = local, path = /var/data }
     return
   }
   testing.expect(app2.tls != nil, "present optional pointer allocated")
-  testing.expect(bytes.equal(app2.tls.cert, "cert.pem") && bytes.equal(app2.tls.key, "key.pem"), "optional pointer contents")
+  testing.expect(app2.tls.cert == "cert.pem" && app2.tls.key == "key.pem", "optional pointer contents")
 
   // 3. Strict distinct Duration rejects plain integer without schema.
   bad_dur := AppV04{}
@@ -321,60 +321,48 @@ storage { kind = local, path = /var/data }
   testing.expect(problems.len == 4, "check_all collected all 4 errors (timeout, limit, extra, missing storage)")
 }
 
-fn mem_schema_loader(arena: *mem.Arena, user: rawptr, from_path: []const u8, import_path: []const u8) dcf.SchemaLoadResult {
+fn mem_schema_loader(arena: *mem.Arena, user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult {
   _ = arena
   _ = user
   _ = from_path
-  if bytes.equal(import_path, "types.schema.dcf") {
-    return dcf.SchemaLoadResult{
+  return case import_path {
+    "types.schema.dcf" => .{
       source: "type Port = u16 min 1\n",
       resolved_path: "types.schema.dcf",
       ok: true,
     }
-  }
-  if bytes.equal(import_path, "base.schema.dcf") {
-    return dcf.SchemaLoadResult{
+    "base.schema.dcf" => .{
       source: "use types.schema.dcf\nname: string\n",
       resolved_path: "base.schema.dcf",
       ok: true,
     }
-  }
-  if bytes.equal(import_path, "app.schema.dcf") {
-    return dcf.SchemaLoadResult{
+    "app.schema.dcf" => .{
       source: "use types.schema.dcf\nhost: string = localhost\nport: Port = 8080\n",
       resolved_path: "app.schema.dcf",
       ok: true,
     }
-  }
-  if bytes.equal(import_path, "local.schema.dcf") {
-    return dcf.SchemaLoadResult{
+    "local.schema.dcf" => .{
       source: "kind: \"local\"\npath: string\n",
       resolved_path: "local.schema.dcf",
       ok: true,
     }
-  }
-  if bytes.equal(import_path, "s3.schema.dcf") {
-    return dcf.SchemaLoadResult{
+    "s3.schema.dcf" => .{
       source: "kind: \"s3\"\nbucket: string\n",
       resolved_path: "s3.schema.dcf",
       ok: true,
     }
-  }
-  if bytes.equal(import_path, "cycle_a.schema.dcf") {
-    return dcf.SchemaLoadResult{
+    "cycle_a.schema.dcf" => .{
       source: "use cycle_b.schema.dcf\na: int\n",
       resolved_path: "cycle_a.schema.dcf",
       ok: true,
     }
-  }
-  if bytes.equal(import_path, "cycle_b.schema.dcf") {
-    return dcf.SchemaLoadResult{
+    "cycle_b.schema.dcf" => .{
       source: "use cycle_a.schema.dcf\nb: int\n",
       resolved_path: "cycle_b.schema.dcf",
       ok: true,
     }
+    _ => .{ ok: false, error_message: "missing test schema" }
   }
-  return dcf.SchemaLoadResult{ ok: false, error_message: "missing test schema" }
 }
 
 fn test_schema_imports_and_merge() {
@@ -403,7 +391,7 @@ extra: Port = 9000
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
-  testing.expect(bytes.equal(dcf.text(dcf.get(dcf.get(resolved, "app"), "host")), "localhost"), "app default resolved")
+  testing.expect(dcf.text(dcf.get(dcf.get(resolved, "app"), "host")) == "localhost", "app default resolved")
   testing.expect(dcf.uint64(dcf.get(resolved, "extra")) == 9000, "imported alias Port default resolved")
 
   // 2. Hard error on key conflict from `use`.
@@ -446,7 +434,7 @@ extra: Port = 9000
 }
 
 struct FreeformConfig {
-  name: []const u8,
+  name: str,
   extra: *const dcf.Value,
   metadata: *const dcf.Value,
 }
@@ -466,46 +454,40 @@ fn test_any_and_raw_value_decode() {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
-  testing.expect(bytes.equal(cfg.name, "demo"), "name decoded")
+  testing.expect(cfg.name == "demo", "name decoded")
   testing.expect(cfg.extra != nil && dcf.boolean(dcf.get(cfg.extra, "flag")), "extra decoded as *const dcf.Value")
   testing.expect(dcf.int64(dcf.get(cfg.extra, "count")) == 3, "extra.count decoded")
   testing.expect(cfg.metadata != nil && cfg.metadata.kind == dcf.Kind.Table && cfg.metadata.count == 0, "any default decoded")
 }
 
-fn mem_data_loader(arena: *mem.Arena, user: rawptr, from_path: []const u8, import_path: []const u8) dcf.SchemaLoadResult {
+fn mem_data_loader(arena: *mem.Arena, user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult {
   _ = arena
   _ = user
   _ = from_path
-  if bytes.equal(import_path, "base.dcf") {
-    return dcf.SchemaLoadResult{
+  return case import_path {
+    "base.dcf" => .{
       source: "name = base_app\nport = 8080\ndatabase { host = localhost, path = base.db }\n",
       resolved_path: "base.dcf",
       ok: true,
     }
-  }
-  if bytes.equal(import_path, "db.dcf") {
-    return dcf.SchemaLoadResult{
+    "db.dcf" => .{
       source: "host = db.internal\npath = prod.db\n",
       resolved_path: "db.dcf",
       ok: true,
     }
+    "cyc_a.dcf" => .{ source: "use cyc_b.dcf\n", resolved_path: "cyc_a.dcf", ok: true }
+    "cyc_b.dcf" => .{ source: "use cyc_a.dcf\n", resolved_path: "cyc_b.dcf", ok: true }
+    _ => .{ ok: false, error_message: "missing test data file" }
   }
-  if bytes.equal(import_path, "cyc_a.dcf") {
-    return dcf.SchemaLoadResult{ source: "use cyc_b.dcf\n", resolved_path: "cyc_a.dcf", ok: true }
-  }
-  if bytes.equal(import_path, "cyc_b.dcf") {
-    return dcf.SchemaLoadResult{ source: "use cyc_a.dcf\n", resolved_path: "cyc_b.dcf", ok: true }
-  }
-  return dcf.SchemaLoadResult{ ok: false, error_message: "missing test data file" }
 }
 
 struct UseDb {
-  host: []const u8,
-  path: []const u8,
+  host: str,
+  path: str,
 }
 
 struct UseSettings {
-  name: []const u8,
+  name: str,
   port: u16,
   database: UseDb,
   backup: UseDb,
@@ -523,11 +505,11 @@ fn test_data_use_imports() {
     testing.expect(false, dcf.describe(arena, &problem))
     return
   }
-  testing.expect(bytes.equal(s.name, "base_app"), "inherited name from extend")
+  testing.expect(s.name == "base_app", "inherited name from extend")
   testing.expect(s.port == 443, "overridden port")
-  testing.expect(bytes.equal(s.database.host, "localhost"), "preserved nested table key")
-  testing.expect(bytes.equal(s.database.path, "override.db"), "overridden dotted key")
-  testing.expect(bytes.equal(s.backup.host, "db.internal"), "value-position use decoded")
+  testing.expect(s.database.host == "localhost", "preserved nested table key")
+  testing.expect(s.database.path == "override.db", "overridden dotted key")
+  testing.expect(s.backup.host == "db.internal", "value-position use decoded")
 
   // Strict `use` rejects conflicting keys.
   strict_conf := dcf.parse_tree_with_loader(arena, "use base.dcf\nport = 443\n", "prod.dcf", &loader, &problem) catch nil
@@ -545,12 +527,12 @@ fn test_data_use_imports() {
 enum SdkMode { dev, staging, prod }
 
 struct SdkDb {
-  host: []const u8 = "localhost",
+  host: str = "localhost",
   port: u16 = 5432,
 }
 
 struct SdkConfig {
-  name: []const u8,
+  name: str,
   port: u16 = 8080,
   enabled: bool = true,
   ratio: f64 = 1.5,
@@ -558,10 +540,10 @@ struct SdkConfig {
   max_body: dcf.Size,
   mode: SdkMode,
   db: SdkDb,
-  tags: [][]const u8,
+  tags: []str,
   pair: [2]i32,
-  env: []dcf.MapEntry<[]const u8>,
-  note: *const []const u8,
+  env: []dcf.MapEntry<str>,
+  note: *const str,
   extra: *const dcf.Value,
 }
 
@@ -575,11 +557,11 @@ fn test_ergonomic_parse_and_error() {
     testing.expect(false, dcf.format_error(arena, err))
     return
   }
-  testing.expect(bytes.equal(cfg.name, "demo"), "parse<T> name")
+  testing.expect(cfg.name == "demo", "parse<T> name")
   testing.expect(cfg.port == 8080, "parse<T> preserves struct default port")
   testing.expect(cfg.enabled, "parse<T> preserves struct default enabled")
   testing.expect(cfg.db.port == 5432, "parse<T> preserves nested struct default")
-  testing.expect(bytes.equal(cfg.db.host, "db.local"), "parse<T> nested host")
+  testing.expect(cfg.db.host == "db.local", "parse<T> nested host")
   testing.expect(cfg.timeout.ns == 5000000000, "parse<T> duration")
   testing.expect(cfg.max_body.bytes == 10485760, "parse<T> size")
   testing.expect(cfg.mode == SdkMode.prod, "parse<T> enum")
@@ -592,7 +574,7 @@ fn test_ergonomic_parse_and_error() {
     _ = dcf.parse<SdkConfig>(arena, "name = ok\nunknown_key = 1\n") catch err {
       case err {
         dcf.Error.Data(p) => {
-          got_data_err = p.line == 2 && bytes.equal(p.path, "unknown_key")
+          got_data_err = p.line == 2 && p.path == "unknown_key"
         }
         _ => {}
       }
@@ -631,7 +613,7 @@ fn test_ergonomic_parse_and_error() {
   }
   testing.expect(cfg2.port == 9090, "decode_value overlay port")
   testing.expect(cfg2.db.port == 6432, "decode_value overlay nested port")
-  testing.expect(cfg2.note != nil && bytes.equal(cfg2.note.*, "overridden"), "decode_value overlay optional")
+  testing.expect(cfg2.note != nil && cfg2.note.* == "overridden", "decode_value overlay optional")
 
   // parse_with_loader<T>
   loader := dcf.SchemaLoader{ load: mem_data_loader, user: nil }
@@ -639,7 +621,7 @@ fn test_ergonomic_parse_and_error() {
     testing.expect(false, dcf.format_error(arena, err))
     return
   }
-  testing.expect(bytes.equal(us.name, "base_app") && us.port == 8443, "parse_with_loader<T>")
+  testing.expect(us.name == "base_app" && us.port == 8443, "parse_with_loader<T>")
 }
 
 fn test_encode_and_schema_of_roundtrip() {
@@ -672,18 +654,18 @@ fn test_encode_and_schema_of_roundtrip() {
     testing.expect(false, dcf.format_error(arena, err))
     return
   }
-  testing.expect(bytes.equal(round.name, orig.name), "encode roundtrip name")
+  testing.expect(round.name == orig.name, "encode roundtrip name")
   testing.expect(round.port == 3000, "encode roundtrip port")
   testing.expect(!round.enabled, "encode roundtrip bool")
   testing.expect(round.ratio == 2.5, "encode roundtrip float")
   testing.expect(round.timeout.ns == 250000000, "encode roundtrip duration")
   testing.expect(round.max_body.bytes == 65536, "encode roundtrip size")
   testing.expect(round.mode == SdkMode.staging, "encode roundtrip enum")
-  testing.expect(bytes.equal(round.db.host, "127.0.0.1") && round.db.port == 5433, "encode roundtrip nested struct")
-  testing.expect(round.tags.len == 2 && bytes.equal(round.tags[1], "with space"), "encode roundtrip slice")
+  testing.expect(round.db.host == "127.0.0.1" && round.db.port == 5433, "encode roundtrip nested struct")
+  testing.expect(round.tags.len == 2 && round.tags[1] == "with space", "encode roundtrip slice")
   testing.expect(round.pair[0] == -7 && round.pair[1] == 42, "encode roundtrip array")
-  testing.expect(round.env.len == 2 && bytes.equal(round.env[1].key, "B.C") && bytes.equal(round.env[1].value, "two words"), "encode roundtrip map")
-  testing.expect(round.note != nil && bytes.equal(round.note.*, "remember me"), "encode roundtrip optional")
+  testing.expect(round.env.len == 2 && round.env[1].key == "B.C" && round.env[1].value == "two words", "encode roundtrip map")
+  testing.expect(round.note != nil && round.note.* == "remember me", "encode roundtrip optional")
   testing.expect(round.extra != nil && dcf.boolean(dcf.get(round.extra, "flag")), "encode roundtrip any")
 
   // 3. format_value roundtrip on untyped tree.
@@ -696,7 +678,7 @@ fn test_encode_and_schema_of_roundtrip() {
     testing.expect(false, dcf.format_error(arena, err))
     return
   }
-  testing.expect(round2.port == 3000 && bytes.equal(round2.name, "hello world"), "format_value roundtrip")
+  testing.expect(round2.port == 3000 && round2.name == "hello world", "format_value roundtrip")
 }
 
 fn test_general_unions_and_open_tables() {
@@ -721,7 +703,7 @@ fn test_general_unions_and_open_tables() {
   }
   ing := dcf.get(r1, "ingress")
   testing.expect(ing.kind == dcf.Kind.Table, "union table variant")
-  testing.expect(bytes.equal(dcf.text(dcf.get(ing, "path")), "/"), "union table variant default filled")
+  testing.expect(dcf.text(dcf.get(ing, "path")) == "/", "union table variant default filled")
   testing.expect(dcf.size_bytes(dcf.get(dcf.get(r1, "spec"), "storage")) == 10737418240, "open table extra key")
 
   // String shorthand variant passes cleanly too!
@@ -733,8 +715,8 @@ fn test_general_unions_and_open_tables() {
     testing.expect(false, dcf.describe(arena, &prob))
     return
   }
-  testing.expect(bytes.equal(dcf.text(dcf.get(r2, "ingress")), "localhost/"), "union scalar default filled")
-  testing.expect(bytes.equal(dcf.text(dcf.get(r2, "cmd")), "echo hi"), "union string variant")
+  testing.expect(dcf.text(dcf.get(r2, "ingress")) == "localhost/", "union scalar default filled")
+  testing.expect(dcf.text(dcf.get(r2, "cmd")) == "echo hi", "union string variant")
 }
 
 struct WideStruct {
@@ -780,11 +762,11 @@ fn test_perf_and_layout_invariants() {
   strings.push(&ovr_b, "k0 = 999\nk79 = 790\nk81 = 810\n")
 
   prob: dcf.Problem
-  rules := dcf.schema(arena, strings.bytes(&sch_b), &prob) catch {
+  rules := dcf.schema(arena, strings.text(&sch_b), &prob) catch {
     testing.expect(false, dcf.describe(arena, &prob))
     return
   }
-  doc := dcf.parse_tree(arena, strings.bytes(&doc_b), &prob) catch {
+  doc := dcf.parse_tree(arena, strings.text(&doc_b), &prob) catch {
     testing.expect(false, dcf.describe(arena, &prob))
     return
   }
@@ -798,7 +780,7 @@ fn test_perf_and_layout_invariants() {
   testing.expect(dcf.int64(dcf.get(resolved, "k80")) == 800, "indexed default k80")
   testing.expect(dcf.is_missing(dcf.get(resolved, "missing_key")), "indexed missing")
 
-  ovr := dcf.parse_tree(arena, strings.bytes(&ovr_b), &prob) catch {
+  ovr := dcf.parse_tree(arena, strings.text(&ovr_b), &prob) catch {
     testing.expect(false, dcf.describe(arena, &prob))
     return
   }
@@ -819,7 +801,7 @@ fn test_perf_and_layout_invariants() {
     testing.expect(false, dcf.format_error(arena, err))
     return
   }
-  testing.expect(wide.f00 == 0 && wide.f16 == 16 && wide.f17 == 170 && bytes.equal(wide.f18, "def") && wide.f19, "wide struct decoded")
+  testing.expect(wide.f00 == 0 && wide.f16 == 16 && wide.f17 == 170 && strings.from_bytes(wide.f18) == "def" && wide.f19, "wide struct decoded")
 
   // Incremental UTF-8 column tracking on single line with multi-byte chars.
   utf8_doc := "a = \"😀é中\", b = -0, c = 1_000, d = 0xff, e = 1_000ms, f = 2.5E2\n"
@@ -829,9 +811,9 @@ fn test_perf_and_layout_invariants() {
   }
   vb := dcf.get(uv, "b")
   testing.expect(vb.key_line == 1 && vb.key_column == 12, strings.format(arena, "utf8 col b: {}", vb.key_column))
-  testing.expect(bytes.equal(vb.text, "0") && !vb.negative, "neg zero normalized")
-  testing.expect(bytes.equal(dcf.get(uv, "c").text, "1000"), "underscore int text")
-  testing.expect(bytes.equal(dcf.get(uv, "d").text, "255"), "hex int text")
-  testing.expect(bytes.equal(dcf.get(uv, "e").text, "1000ms") && dcf.duration_ns(dcf.get(uv, "e")) == 1000000000, "underscore duration")
-  testing.expect(bytes.equal(dcf.get(uv, "f").text, "2.5e2"), "upper E normalized")
+  testing.expect(vb.text == "0" && !vb.negative, "neg zero normalized")
+  testing.expect(dcf.get(uv, "c").text == "1000", "underscore int text")
+  testing.expect(dcf.get(uv, "d").text == "255", "hex int text")
+  testing.expect(dcf.get(uv, "e").text == "1000ms" && dcf.duration_ns(dcf.get(uv, "e")) == 1000000000, "underscore duration")
+  testing.expect(dcf.get(uv, "f").text == "2.5e2", "upper E normalized")
 }

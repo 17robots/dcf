@@ -15,15 +15,15 @@ const LspMaxCacheEntries: usize = 64
 
 struct LspDoc {
   text_arena: *mem.Arena,
-  uri: []const u8,
-  path: []const u8,
-  text: []const u8,
+  uri: str,
+  path: str,
+  text: str,
   version: u64,
   next: *LspDoc,
 }
 
 struct LspFileStamp {
-  path: []const u8,
+  path: str,
   size: u64,
   inode: u64,
   modified_seconds: i64,
@@ -35,7 +35,7 @@ struct LspFileStamp {
 
 struct LspSchemaCacheEntry {
   arena: *mem.Arena,
-  path: []const u8,
+  path: str,
   schema: *const dcf.Schema,
   stamps: *LspFileStamp,
   prefix_gen: u64,
@@ -43,24 +43,24 @@ struct LspSchemaCacheEntry {
 }
 
 struct LspDocStamp {
-  path: []const u8,
+  path: str,
   version: u64,
   next: *LspDocStamp,
 }
 
 struct LspInferCacheEntry {
   arena: *mem.Arena,
-  target_path: []const u8,
+  target_path: str,
   found: bool,
-  parent_path: []const u8,
-  fragment: []const u8,
+  parent_path: str,
+  fragment: str,
   headers: [32]SchemaHeader,
   hcount: usize,
   parent_stamp: LspFileStamp,
-  dir0: []const u8,
+  dir0: str,
   dir0_has: bool,
   dir0_meta: fs.Metadata,
-  dir1: []const u8,
+  dir1: str,
   dir1_has: bool,
   dir1_meta: fs.Metadata,
   scanned_stamps: *LspFileStamp,
@@ -81,25 +81,25 @@ struct LspServer {
   shutdown: bool,
 }
 
-fn lsp_find_doc(server: *LspServer, uri: []const u8) *LspDoc {
+fn lsp_find_doc(server: *LspServer, uri: str) *LspDoc {
   cur := server.docs
   for cur != nil {
-    if bytes.equal(cur.uri, uri) { return cur }
+    if cur.uri == uri { return cur }
     cur = cur.next
   }
   return nil
 }
 
-fn lsp_find_doc_by_path(server: *LspServer, path: []const u8) *LspDoc {
+fn lsp_find_doc_by_path(server: *LspServer, path: str) *LspDoc {
   cur := server.docs
   for cur != nil {
-    if bytes.equal(cur.path, path) { return cur }
+    if cur.path == path { return cur }
     cur = cur.next
   }
   return nil
 }
 
-fn lsp_set_doc(server: *LspServer, uri: []const u8, text: []const u8) {
+fn lsp_set_doc(server: *LspServer, uri: str, text: str) {
   server.doc_seq += 1
   existing := lsp_find_doc(server, uri)
   if existing != nil {
@@ -120,12 +120,12 @@ fn lsp_set_doc(server: *LspServer, uri: []const u8, text: []const u8) {
   server.docs = doc
 }
 
-fn lsp_remove_doc(server: *LspServer, uri: []const u8) {
+fn lsp_remove_doc(server: *LspServer, uri: str) {
   server.doc_seq += 1
   prev: *LspDoc = nil
   cur := server.docs
   for cur != nil {
-    if bytes.equal(cur.uri, uri) {
+    if cur.uri == uri {
       if prev == nil { server.docs = cur.next } else { prev.next = cur.next }
       if cur.text_arena != nil { mem.arena_release(cur.text_arena) }
       cur.text_arena = nil
@@ -166,21 +166,22 @@ fn lsp_write_message(arena: *mem.Arena, value: *const json.Value) {
   body := json.encode(arena, value)
   header := strings.format(arena, "Content-Length: {}\r\n\r\n", body.len)
   out := console.stdout()
-  _ = io.write(out, header) catch {}
-  _ = io.write(out, body) catch {}
+  _ = io.write_str(out, header) catch {}
+  _ = io.write_str(out, body) catch {}
 }
 
-fn lsp_read_message(arena: *mem.Arena, br: *bufio.Reader) []const u8 {
+fn lsp_read_message(arena: *mem.Arena, br: *bufio.Reader) str {
   content_len: usize = 0
   has_len := false
   for {
-    line := bufio.read_line(br) catch { return "" }
-    if br.ended && line.len == 0 { return "" }
+    raw_line := bufio.read_line(br) catch { return "" }
+    if br.ended && raw_line.len == 0 { return "" }
+    line := #cast(str, raw_line)
     if line.len == 0 {
       if has_len { break }
       continue
     }
-    if bytes.starts_with(line, "Content-Length:") || bytes.starts_with(line, "content-length:") {
+    if strings.starts_with(line, "Content-Length:") || strings.starts_with(line, "content-length:") {
       rest := line[15..]
       at: usize = 0
       for at < rest.len && (rest[at] == ' ' || rest[at] == '\t') {
@@ -194,16 +195,16 @@ fn lsp_read_message(arena: *mem.Arena, br: *bufio.Reader) []const u8 {
   buf := mem.push_bytes(arena, content_len)
   got := io.read_exact(bufio.reader_adapter(br), buf) catch 0
   if got < content_len { return "" }
-  return buf
+  return #cast(str, buf)
 }
 
-fn lsp_is_schema_uri(uri: []const u8) bool {
-  return bytes.ends_with(uri, ".schema.dcf") || bytes.ends_with(uri, "/schema.dcf")
+fn lsp_is_schema_uri(uri: str) bool {
+  return strings.ends_with(uri, ".schema.dcf") || strings.ends_with(uri, "/schema.dcf")
 }
 
-fn uri_to_path(arena: *mem.Arena, uri: []const u8) []const u8 {
+fn uri_to_path(arena: *mem.Arena, uri: str) str {
   raw := uri
-  if bytes.starts_with(raw, "file://") { raw = raw[7..] }
+  if strings.starts_with(raw, "file://") { raw = raw[7..] }
   out := strings.Builder{ arena: arena }
   i: usize = 0
   for i < raw.len {
@@ -211,8 +212,7 @@ fn uri_to_path(arena: *mem.Arena, uri: []const u8) []const u8 {
       hi := lsp_hex(raw[i + 1])
       lo := lsp_hex(raw[i + 2])
       if hi < 16 && lo < 16 {
-        b: [1]u8 = [#cast(u8, hi * 16 + lo)]
-        strings.push(&out, b[..])
+        strings.push_byte(&out, #cast(u8, hi * 16 + lo))
         i += 3
         continue
       }
@@ -220,7 +220,7 @@ fn uri_to_path(arena: *mem.Arena, uri: []const u8) []const u8 {
     strings.push(&out, raw[i..i + 1])
     i += 1
   }
-  decoded := strings.bytes(&out)
+  decoded := strings.text(&out)
   // Windows file URIs look like file:///C:/path -> /C:/path; strip leading '/'.
   if decoded.len >= 3 && decoded[0] == '/' && bytes.ascii_is_alpha(decoded[1]) && decoded[2] == ':' {
     return decoded[1..]
@@ -235,34 +235,34 @@ fn lsp_hex(c: u8) u32 {
   return 16
 }
 
-fn lsp_path_to_uri(arena: *mem.Arena, path: []const u8) []const u8 {
+fn lsp_path_to_uri(arena: *mem.Arena, path: str) str {
   norm := normalize_path(arena, path)
   if norm.len > 0 && norm[0] == '/' { return strings.format(arena, "file://{}", norm) }
   return strings.format(arena, "file:///{}", norm)
 }
 
-fn lsp_schema_loader_fn(arena: *mem.Arena, user: rawptr, from_path: []const u8, import_path: []const u8) dcf.SchemaLoadResult {
+fn lsp_schema_loader_fn(arena: *mem.Arena, user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult {
   server := #cast(*LspServer, user)
   resolved := resolve_relative_path(arena, from_path, import_path)
   schema_uri := lsp_path_to_uri(arena, resolved)
   if server != nil {
     open_doc := lsp_find_doc(server, schema_uri)
     if open_doc != nil {
-      return dcf.SchemaLoadResult{
+      return .{
         source: open_doc.text,
         resolved_path: resolved,
         ok: true,
       }
     }
   }
-  source := fs.read_all(arena, resolved, 4 * mem.MiB) catch err {
-    return dcf.SchemaLoadResult{
+  source := fs.read_text(arena, resolved) catch err {
+    return .{
       resolved_path: resolved,
       error_message: strings.format(arena, "cannot read imported schema \"{}\": {}", import_path, err),
       ok: false,
     }
   }
-  return dcf.SchemaLoadResult{
+  return .{
     source: source,
     resolved_path: resolved,
     ok: true,
@@ -270,22 +270,22 @@ fn lsp_schema_loader_fn(arena: *mem.Arena, user: rawptr, from_path: []const u8, 
 }
 
 fn lsp_make_schema_loader(server: *LspServer) dcf.SchemaLoader {
-  return dcf.SchemaLoader{ load: lsp_schema_loader_fn, user: #cast(rawptr, server) }
+  return .{ load: lsp_schema_loader_fn, user: #cast(rawptr, server) }
 }
 
-fn lsp_parse_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, prob: *dcf.Problem) *const dcf.Schema!dcf.Err {
+fn lsp_parse_schema_doc(arena: *mem.Arena, server: *LspServer, uri: str, text: str, prob: *dcf.Problem) *const dcf.Schema!dcf.Err {
   file_path := normalize_path(arena, uri_to_path(arena, uri))
   loader := lsp_make_schema_loader(server)
   return try dcf.schema_with_loader(arena, text, file_path, &loader, prob)
 }
 
-fn lsp_parse_data_doc(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, prob: *dcf.Problem) *const dcf.Value!dcf.Err {
+fn lsp_parse_data_doc(arena: *mem.Arena, server: *LspServer, uri: str, text: str, prob: *dcf.Problem) *const dcf.Value!dcf.Err {
   file_path := normalize_path(arena, uri_to_path(arena, uri))
   loader := lsp_make_schema_loader(server)
   return try dcf.parse_tree_with_loader(arena, text, file_path, &loader, prob)
 }
 
-fn lsp_discover_schemas_flag(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, out: []SchemaHeader, out_disabled: *bool) usize {
+fn lsp_discover_schemas_flag(arena: *mem.Arena, server: *LspServer, uri: str, text: str, out: []SchemaHeader, out_disabled: *bool) usize {
   file_path := normalize_path(arena, uri_to_path(arena, uri))
   // Leading //@schema <path> directives (or inherited via `extend <path>`, or //@schema off / none to opt out).
   schema_disabled := false
@@ -296,15 +296,15 @@ fn lsp_discover_schemas_flag(arena: *mem.Arena, server: *LspServer, uri: []const
   return 0
 }
 
-fn lsp_discover_schemas(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, out: []SchemaHeader) usize {
+fn lsp_discover_schemas(arena: *mem.Arena, server: *LspServer, uri: str, text: str, out: []SchemaHeader) usize {
   disabled := false
   return lsp_discover_schemas_flag(arena, server, uri, text, out, &disabled)
 }
 
-fn lsp_find_use_fragment_in_parent(arena: *mem.Arena, parent_path: []const u8, text: []const u8, target_path: []const u8) []const u8 {
+fn lsp_find_use_fragment_in_parent(arena: *mem.Arena, parent_path: str, text: str, target_path: str) str {
   // Lightweight block-aware scanner: tracks enclosing `{` key names and `[` list frames while
   // skipping comments and strings, matching `use <path>` statements targeting `target_path`.
-  frames: [32][]const u8
+  frames: [32]str
   is_list: [32]bool
   top: usize = 0
   at: usize = 0
@@ -359,7 +359,7 @@ fn lsp_find_use_fragment_in_parent(arena: *mem.Arena, parent_path: []const u8, t
       if prev_ok {
         p := at + kw_len + 1
         for p < text.len && (text[p] == ' ' || text[p] == '\t') { p += 1 }
-        rel: []const u8 = ""
+        rel: str = ""
         if p < text.len && text[p] == '"' {
           q := p + 1
           for q < text.len && text[q] != '"' && text[q] != '\n' { q += 1 }
@@ -374,7 +374,7 @@ fn lsp_find_use_fragment_in_parent(arena: *mem.Arena, parent_path: []const u8, t
         }
         if rel.len > 0 && rel[0] != '=' && rel[0] != '{' && rel[0] != ':' {
           resolved := normalize_path(arena, resolve_relative_path(arena, parent_path, rel))
-          if bytes.equal(resolved, target_path) {
+          if resolved == target_path {
             if top == 0 { return "." }
             b := strings.Builder{ arena: arena }
             for fi in 0..top {
@@ -382,7 +382,7 @@ fn lsp_find_use_fragment_in_parent(arena: *mem.Arena, parent_path: []const u8, t
               if frames[fi].len > 0 { strings.push(&b, frames[fi]) }
               if is_list[fi] { strings.push(&b, "[]") }
             }
-            frag := strings.bytes(&b)
+            frag := strings.text(&b)
             if frag.len == 0 { return "." }
             return frag
           }
@@ -416,7 +416,7 @@ fn lsp_stamp_valid(server: *LspServer, st: *const LspFileStamp) bool {
     md.modified_seconds == st.modified_seconds && md.modified_nanoseconds == st.modified_nanoseconds
 }
 
-fn lsp_make_stamp(arena: *mem.Arena, server: *LspServer, path: []const u8) LspFileStamp {
+fn lsp_make_stamp(arena: *mem.Arena, server: *LspServer, path: str) LspFileStamp {
   st := LspFileStamp{ path: strings.clone(arena, path) }
   if server != nil {
     open_doc := lsp_find_doc_by_path(server, path)
@@ -440,21 +440,21 @@ struct LspTrackedLoader {
   stamps: *LspFileStamp,
 }
 
-fn lsp_tracked_schema_loader_fn(arena: *mem.Arena, user: rawptr, from_path: []const u8, import_path: []const u8) dcf.SchemaLoadResult {
+fn lsp_tracked_schema_loader_fn(arena: *mem.Arena, user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult {
   tl := #cast(*LspTrackedLoader, user)
   resolved := resolve_relative_path(arena, from_path, import_path)
   if tl.server != nil {
     open_doc := lsp_find_doc_by_path(tl.server, resolved)
     if open_doc != nil {
       st := mem.push<LspFileStamp>(tl.entry_arena)
-      st.* = LspFileStamp{
+      st.* = .{
         path: strings.clone(tl.entry_arena, resolved),
         from_open_doc: true,
         doc_version: open_doc.version,
         next: tl.stamps,
       }
       tl.stamps = st
-      return dcf.SchemaLoadResult{
+      return .{
         source: strings.clone(arena, open_doc.text),
         resolved_path: resolved,
         ok: true,
@@ -462,15 +462,15 @@ fn lsp_tracked_schema_loader_fn(arena: *mem.Arena, user: rawptr, from_path: []co
     }
   }
   md := fs.metadata(resolved) catch fs.Metadata{}
-  source := fs.read_all(arena, resolved, 4 * mem.MiB) catch err {
-    return dcf.SchemaLoadResult{
+  source := fs.read_text(arena, resolved) catch err {
+    return .{
       resolved_path: resolved,
       error_message: strings.format(arena, "cannot read imported schema \"{}\": {}", import_path, err),
       ok: false,
     }
   }
   st := mem.push<LspFileStamp>(tl.entry_arena)
-  st.* = LspFileStamp{
+  st.* = .{
     path: strings.clone(tl.entry_arena, resolved),
     size: md.size,
     inode: md.inode,
@@ -479,17 +479,17 @@ fn lsp_tracked_schema_loader_fn(arena: *mem.Arena, user: rawptr, from_path: []co
     next: tl.stamps,
   }
   tl.stamps = st
-  return dcf.SchemaLoadResult{
+  return .{
     source: source,
     resolved_path: resolved,
     ok: true,
   }
 }
 
-fn lsp_schema_cache_find(server: *LspServer, path: []const u8) *LspSchemaCacheEntry {
+fn lsp_schema_cache_find(server: *LspServer, path: str) *LspSchemaCacheEntry {
   cur := server.schema_cache
   for cur != nil {
-    if bytes.equal(cur.path, path) { return cur }
+    if cur.path == path { return cur }
     cur = cur.next
   }
   return nil
@@ -545,17 +545,17 @@ fn lsp_load_cached_schema(req_arena: *mem.Arena, server: *LspServer, h: SchemaHe
   norm_path := strings.clone(entry_arena, h.resolved_path)
   open_doc := lsp_find_doc_by_path(server, h.resolved_path)
   root_stamp := mem.push<LspFileStamp>(entry_arena)
-  schema_text: []const u8 = ""
+  schema_text: str = ""
   if open_doc != nil {
     schema_text = strings.clone(entry_arena, open_doc.text)
-    root_stamp.* = LspFileStamp{
+    root_stamp.* = .{
       path: norm_path,
       from_open_doc: true,
       doc_version: open_doc.version,
     }
   } else {
     md := fs.metadata(h.resolved_path) catch fs.Metadata{}
-    schema_text = fs.read_all(entry_arena, h.resolved_path, 4 * mem.MiB) catch err {
+    schema_text = fs.read_text(entry_arena, h.resolved_path) catch err {
       if diags != nil && h.line > 0 {
         prob := dcf.Problem{
           line: h.line,
@@ -567,7 +567,7 @@ fn lsp_load_cached_schema(req_arena: *mem.Arena, server: *LspServer, h: SchemaHe
       mem.arena_release(entry_arena)
       return nil
     }
-    root_stamp.* = LspFileStamp{
+    root_stamp.* = .{
       path: norm_path,
       size: md.size,
       inode: md.inode,
@@ -594,7 +594,7 @@ fn lsp_load_cached_schema(req_arena: *mem.Arena, server: *LspServer, h: SchemaHe
     lsp_schema_cache_evict_tail(server)
   }
   entry := mem.push<LspSchemaCacheEntry>(server.meta_arena)
-  entry.* = LspSchemaCacheEntry{
+  entry.* = .{
     arena: entry_arena,
     path: norm_path,
     schema: parsed,
@@ -648,30 +648,30 @@ fn lsp_load_explicit_schema(arena: *mem.Arena, server: *LspServer, headers: []co
   return merged
 }
 
-fn lsp_infer_open_stamps_match(server: *LspServer, target_path: []const u8, stamps: *const LspDocStamp) bool {
+fn lsp_infer_open_stamps_match(server: *LspServer, target_path: str, stamps: *const LspDocStamp) bool {
   // Check every open doc (except target_path) matches stamps in order.
   st := stamps
   doc := server.docs
   for doc != nil {
-    if bytes.equal(doc.path, target_path) {
+    if doc.path == target_path {
       doc = doc.next
       continue
     }
-    if st == nil || doc.version != st.version || !bytes.equal(doc.path, st.path) { return false }
+    if st == nil || doc.version != st.version || doc.path != st.path { return false }
     st = st.next
     doc = doc.next
   }
   return st == nil
 }
 
-fn lsp_infer_capture_open_stamps(arena: *mem.Arena, server: *LspServer, target_path: []const u8) *LspDocStamp {
+fn lsp_infer_capture_open_stamps(arena: *mem.Arena, server: *LspServer, target_path: str) *LspDocStamp {
   head: *LspDocStamp = nil
   tail: *LspDocStamp = nil
   doc := server.docs
   for doc != nil {
-    if !bytes.equal(doc.path, target_path) {
+    if doc.path != target_path {
       node := mem.push<LspDocStamp>(arena)
-      node.* = LspDocStamp{ path: strings.clone(arena, doc.path), version: doc.version }
+      node.* = .{ path: strings.clone(arena, doc.path), version: doc.version }
       if tail == nil { head = node } else { tail.next = node }
       tail = node
     }
@@ -680,10 +680,10 @@ fn lsp_infer_capture_open_stamps(arena: *mem.Arena, server: *LspServer, target_p
   return head
 }
 
-fn lsp_infer_cache_find(server: *LspServer, target_path: []const u8) *LspInferCacheEntry {
+fn lsp_infer_cache_find(server: *LspServer, target_path: str) *LspInferCacheEntry {
   cur := server.infer_cache
   for cur != nil {
-    if bytes.equal(cur.target_path, target_path) { return cur }
+    if cur.target_path == target_path { return cur }
     cur = cur.next
   }
   return nil
@@ -750,7 +750,7 @@ fn lsp_infer_entry_valid(server: *LspServer, entry: *const LspInferCacheEntry) b
 }
 
 fn lsp_clone_schema_header(arena: *mem.Arena, h: SchemaHeader) SchemaHeader {
-  return SchemaHeader{
+  return .{
     raw_path: strings.clone(arena, h.raw_path),
     resolved_path: strings.clone(arena, h.resolved_path),
     fragment: strings.clone(arena, h.fragment),
@@ -758,10 +758,10 @@ fn lsp_clone_schema_header(arena: *mem.Arena, h: SchemaHeader) SchemaHeader {
   }
 }
 
-fn lsp_try_parent_candidate_info(arena: *mem.Arena, server: *LspServer, cand_path: []const u8, cand_text: []const u8, target_path: []const u8, out_frag: *[]const u8, out_headers: []SchemaHeader, out_hcount: *usize) *const dcf.Schema {
-  if bytes.equal(cand_path, target_path) { return nil }
-  if bytes.ends_with(cand_path, ".schema.dcf") { return nil }
-  if !bytes.contains(cand_text, "//@schema") || (!bytes.contains(cand_text, "use") && !bytes.contains(cand_text, "extend")) { return nil }
+fn lsp_try_parent_candidate_info(arena: *mem.Arena, server: *LspServer, cand_path: str, cand_text: str, target_path: str, out_frag: *str, out_headers: []SchemaHeader, out_hcount: *usize) *const dcf.Schema {
+  if cand_path == target_path { return nil }
+  if strings.ends_with(cand_path, ".schema.dcf") { return nil }
+  if !strings.contains(cand_text, "//@schema") || (!strings.contains(cand_text, "use") && !strings.contains(cand_text, "extend")) { return nil }
   frag := lsp_find_use_fragment_in_parent(arena, cand_path, cand_text, target_path)
   if frag.len == 0 { return nil }
   pdisabled := false
@@ -771,7 +771,7 @@ fn lsp_try_parent_candidate_info(arena: *mem.Arena, server: *LspServer, cand_pat
   if parent_schema == nil { return nil }
   out_frag.* = frag
   out_hcount.* = pcount
-  if bytes.equal(frag, ".") { return parent_schema }
+  if frag == "." { return parent_schema }
   return schema_select_fragment(arena, parent_schema, frag)
 }
 
@@ -786,9 +786,9 @@ fn lsp_infer_store_entry(server: *LspServer, entry_arena: *mem.Arena, entry: *Ls
   server.infer_cache_count += 1
 }
 
-fn lsp_infer_parent_fragment_schema(arena: *mem.Arena, server: *LspServer, uri: []const u8) *const dcf.Schema {
+fn lsp_infer_parent_fragment_schema(arena: *mem.Arena, server: *LspServer, uri: str) *const dcf.Schema {
   target_path := normalize_path(arena, uri_to_path(arena, uri))
-  if !bytes.ends_with(target_path, ".dcf") || bytes.ends_with(target_path, ".schema.dcf") { return nil }
+  if !strings.ends_with(target_path, ".dcf") || strings.ends_with(target_path, ".schema.dcf") { return nil }
 
   existing := lsp_infer_cache_find(server, target_path)
   if existing != nil {
@@ -796,7 +796,7 @@ fn lsp_infer_parent_fragment_schema(arena: *mem.Arena, server: *LspServer, uri: 
       if !existing.found { return nil }
       parent_schema := lsp_load_explicit_schema(arena, server, existing.headers[..], existing.hcount, nil)
       if parent_schema == nil { return nil }
-      if bytes.equal(existing.fragment, ".") { return parent_schema }
+      if existing.fragment == "." { return parent_schema }
       return schema_select_fragment(arena, parent_schema, existing.fragment)
     }
     lsp_infer_cache_remove(server, existing)
@@ -804,7 +804,7 @@ fn lsp_infer_parent_fragment_schema(arena: *mem.Arena, server: *LspServer, uri: 
 
   entry_arena := mem.arena_alloc(0)
   entry := mem.push<LspInferCacheEntry>(server.meta_arena)
-  entry.* = LspInferCacheEntry{
+  entry.* = .{
     target_path: strings.clone(entry_arena, target_path),
     open_stamps: lsp_infer_capture_open_stamps(entry_arena, server, target_path),
   }
@@ -813,7 +813,7 @@ fn lsp_infer_parent_fragment_schema(arena: *mem.Arena, server: *LspServer, uri: 
   pheaders: [32]SchemaHeader
   cur := server.docs
   for cur != nil {
-    frag: []const u8 = ""
+    frag: str = ""
     pcount: usize = 0
     inferred := lsp_try_parent_candidate_info(arena, server, cur.path, cur.text, target_path, &frag, pheaders[..], &pcount)
     if inferred != nil {
@@ -822,7 +822,7 @@ fn lsp_infer_parent_fragment_schema(arena: *mem.Arena, server: *LspServer, uri: 
       entry.fragment = strings.clone(entry_arena, frag)
       entry.hcount = pcount
       for hi in 0..pcount { entry.headers[hi] = lsp_clone_schema_header(entry_arena, pheaders[hi]) }
-      entry.parent_stamp = LspFileStamp{
+      entry.parent_stamp = .{
         path: entry.parent_path,
         from_open_doc: true,
         doc_version: cur.version,
@@ -835,10 +835,10 @@ fn lsp_infer_parent_fragment_schema(arena: *mem.Arena, server: *LspServer, uri: 
 
   // 2. Scan same directory and parent directory for `.dcf` files that `use` this fragment.
   dir0 := cli_path_dirname(target_path)
-  dirs: [2][]const u8 = [dir0, ""]
+  dirs: [2]str = [dir0, ""]
   if dir0.len > 1 {
     d1 := cli_path_dirname(dir0)
-    if d1.len > 0 && !bytes.equal(d1, dir0) { dirs[1] = d1 }
+    if d1.len > 0 && d1 != dir0 { dirs[1] = d1 }
   }
   if dirs[0].len > 0 {
     entry.dir0 = strings.clone(entry_arena, dirs[0])
@@ -864,16 +864,16 @@ fn lsp_infer_parent_fragment_schema(arena: *mem.Arena, server: *LspServer, uri: 
     if dir.len == 0 { continue }
     entries := fs.list(arena, dir) catch { continue }
     for e in entries {
-      if e.kind != .File || !bytes.ends_with(e.name, ".dcf") || bytes.ends_with(e.name, ".schema.dcf") { continue }
+      if e.kind != .File || !strings.ends_with(e.name, ".dcf") || strings.ends_with(e.name, ".schema.dcf") { continue }
       cp := normalize_path(arena, strings.format(arena, "{}/{}", dir, e.name))
-      if bytes.equal(cp, target_path) { continue }
+      if cp == target_path { continue }
       if lsp_find_doc_by_path(server, cp) != nil { continue }
       st := mem.push<LspFileStamp>(entry_arena)
       st.* = lsp_make_stamp(entry_arena, nil, cp)
       st.next = entry.scanned_stamps
       entry.scanned_stamps = st
-      ctext := fs.read_all(arena, cp, 1 * mem.MiB) catch { continue }
-      frag: []const u8 = ""
+      ctext := fs.read_text(arena, cp) catch { continue }
+      frag: str = ""
       pcount: usize = 0
       inferred := lsp_try_parent_candidate_info(arena, server, cp, ctext, target_path, &frag, pheaders[..], &pcount)
       if inferred != nil {
@@ -894,8 +894,8 @@ fn lsp_infer_parent_fragment_schema(arena: *mem.Arena, server: *LspServer, uri: 
   return nil
 }
 
-fn lsp_find_sibling_schema(arena: *mem.Arena, file_path: []const u8) []const u8 {
-  if !bytes.ends_with(file_path, ".dcf") || bytes.ends_with(file_path, ".schema.dcf") { return "" }
+fn lsp_find_sibling_schema(arena: *mem.Arena, file_path: str) str {
+  if !strings.ends_with(file_path, ".dcf") || strings.ends_with(file_path, ".schema.dcf") { return "" }
   stem := file_path[..file_path.len - 4]
   cand := normalize_path(arena, strings.format(arena, "{}.schema.dcf", stem))
   if fs.is_file(fs.metadata(cand) catch fs.Metadata{}) {
@@ -907,7 +907,7 @@ fn lsp_find_sibling_schema(arena: *mem.Arena, file_path: []const u8) []const u8 
   return ""
 }
 
-fn lsp_load_schema_for_diags(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, diags: *json.Value) *const dcf.Schema {
+fn lsp_load_schema_for_diags(arena: *mem.Arena, server: *LspServer, uri: str, text: str, diags: *json.Value) *const dcf.Schema {
   headers: [32]SchemaHeader
   disabled := false
   hcount := lsp_discover_schemas_flag(arena, server, uri, text, headers[..], &disabled)
@@ -917,7 +917,7 @@ fn lsp_load_schema_for_diags(arena: *mem.Arena, server: *LspServer, uri: []const
   return lsp_infer_parent_fragment_schema(arena, server, uri)
 }
 
-fn lsp_load_schema_for(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8) *const dcf.Schema {
+fn lsp_load_schema_for(arena: *mem.Arena, server: *LspServer, uri: str, text: str) *const dcf.Schema {
   return lsp_load_schema_for_diags(arena, server, uri, text, nil)
 }
 
@@ -935,12 +935,9 @@ fn lsp_make_range(arena: *mem.Arena, line0: usize, col0: usize, end_line0: usize
 }
 
 fn lsp_make_diag(arena: *mem.Arena, problem: *const dcf.Problem) *json.Value {
-  line0: usize = 0
-  if problem.line > 0 { line0 = problem.line - 1 }
-  col0: usize = 0
-  if problem.column > 0 { col0 = problem.column - 1 }
-  msg := problem.message
-  if problem.path.len > 0 { msg = strings.format(arena, "{}: {}", problem.path, problem.message) }
+  line0: usize = if problem.line > 0 { problem.line - 1 } else { 0 }
+  col0: usize = if problem.column > 0 { problem.column - 1 } else { 0 }
+  msg := if problem.path.len > 0 { strings.format(arena, "{}: {}", problem.path, problem.message) } else { problem.message }
   diag := json.push_object(arena)
   json.add_member(diag, "range", lsp_make_range(arena, line0, col0, line0, col0 + 1))
   json.add_member(diag, "severity", json.push_number(arena, "1"))
@@ -949,11 +946,11 @@ fn lsp_make_diag(arena: *mem.Arena, problem: *const dcf.Problem) *json.Value {
   return diag
 }
 
-fn lsp_deprecated_reason(doc: []const u8) []const u8 {
+fn lsp_deprecated_reason(doc: str) str {
   if doc.len == 0 { return "" }
-  idx := bytes.find(doc, "@deprecated") catch { return "" }
+  idx := strings.find(doc, "@deprecated") catch { return "" }
   rest := doc[idx + 11..]
-  end := bytes.find_byte(rest, '\n') catch rest.len
+  end := strings.find_byte(rest, '\n') catch rest.len
   reason := lsp_trim_ws(rest[..end])
   if reason.len > 0 && (reason[0] == ':' || reason[0] == '-') {
     reason = lsp_trim_ws(reason[1..])
@@ -1021,13 +1018,12 @@ fn lsp_collect_deprecated(arena: *mem.Arena, value: *const dcf.Value, rule: *con
       if field != nil {
         reason := lsp_deprecated_reason(field.doc)
         if reason.len > 0 {
-          line0: usize = 0
-          if m.key_line > 0 { line0 = m.key_line - 1 }
-          col0: usize = 0
-          if m.key_column > 0 { col0 = m.key_column - 1 }
-          msg := strings.format(arena, "\"{}\" is deprecated", m.key)
-          if !bytes.equal(reason, "deprecated") {
-            msg = strings.format(arena, "\"{}\" is deprecated: {}", m.key, reason)
+          line0: usize = if m.key_line > 0 { m.key_line - 1 } else { 0 }
+          col0: usize = if m.key_column > 0 { m.key_column - 1 } else { 0 }
+          msg := if reason != "deprecated" {
+            strings.format(arena, "\"{}\" is deprecated: {}", m.key, reason)
+          } else {
+            strings.format(arena, "\"{}\" is deprecated", m.key)
           }
           diag := json.push_object(arena)
           json.add_member(diag, "range", lsp_make_range(arena, line0, col0, line0, col0 + m.key.len))
@@ -1066,20 +1062,20 @@ fn lsp_is_ref_char(c: u8) bool {
   return lsp_is_id(c) || c == '.' || c == '-' || c == '[' || c == ']' || c == '*'
 }
 
-fn lsp_strip_bracket_suffix(name: []const u8) []const u8 {
+fn lsp_strip_bracket_suffix(name: str) str {
   for i in 0..name.len {
     if name[i] == '[' { return name[..i] }
   }
   return name
 }
 
-fn lsp_resolve_ref_expr(expr: []const u8, data_root: *const dcf.Value) *const dcf.Value {
+fn lsp_resolve_ref_expr(expr: str, data_root: *const dcf.Value) *const dcf.Value {
   if data_root == nil || data_root.kind != dcf.Kind.Table || expr.len == 0 { return nil }
   // 1. Direct DCF path lookup (e.g. `locals.servers`, `inputs.region`)
   direct := lsp_walk_dotted_value(data_root, expr)
   if direct != nil && direct.kind != dcf.Kind.Missing { return direct }
   // 2. Template aliases (`ref.<res>.<attr>`, `input.<name>`, `data.<name>.<attr>`)
-  if bytes.starts_with(expr, "ref.") {
+  if strings.starts_with(expr, "ref.") {
     rest := expr[4..]
     dot := rest.len
     for i in 0..rest.len {
@@ -1096,7 +1092,7 @@ fn lsp_resolve_ref_expr(expr: []const u8, data_root: *const dcf.Value) *const dc
         if hit.kind != dcf.Kind.Missing { return hit }
       }
     }
-  } else if bytes.starts_with(expr, "input.") {
+  } else if strings.starts_with(expr, "input.") {
     iname := lsp_trim_ws(expr[6..])
     if iname.len > 0 {
       in_tbl := dcf.get(data_root, "inputs")
@@ -1105,7 +1101,7 @@ fn lsp_resolve_ref_expr(expr: []const u8, data_root: *const dcf.Value) *const dc
         if hit.kind != dcf.Kind.Missing { return hit }
       }
     }
-  } else if bytes.starts_with(expr, "data.") {
+  } else if strings.starts_with(expr, "data.") {
     rest := expr[5..]
     dot := rest.len
     for i in 0..rest.len {
@@ -1122,7 +1118,7 @@ fn lsp_resolve_ref_expr(expr: []const u8, data_root: *const dcf.Value) *const dc
         if hit.kind != dcf.Kind.Missing { return hit }
       }
     }
-  } else if bytes.starts_with(expr, "module.") {
+  } else if strings.starts_with(expr, "module.") {
     rest := expr[7..]
     dot := rest.len
     for i in 0..rest.len {
@@ -1144,7 +1140,7 @@ fn lsp_resolve_ref_expr(expr: []const u8, data_root: *const dcf.Value) *const dc
 }
 
 // Extracts a `$path` or `${...}` reference spanning `col0` on `line` and resolves it in `data_root`.
-fn lsp_ref_target_at(line: []const u8, col0: usize, data_root: *const dcf.Value) *const dcf.Value {
+fn lsp_ref_target_at(line: str, col0: usize, data_root: *const dcf.Value) *const dcf.Value {
   if data_root == nil || line.len == 0 { return nil }
   pos := col0
   if pos >= line.len { pos = line.len - 1 }
@@ -1187,11 +1183,9 @@ fn lsp_ref_target_at(line: []const u8, col0: usize, data_root: *const dcf.Value)
   return nil
 }
 
-fn lsp_add_ref_warning(arena: *mem.Arena, node: *const dcf.Value, msg: []const u8, diags: *json.Value) {
-  line0: usize = 0
-  if node.line > 0 { line0 = node.line - 1 }
-  col0: usize = 0
-  if node.column > 0 { col0 = node.column - 1 }
+fn lsp_add_ref_warning(arena: *mem.Arena, node: *const dcf.Value, msg: str, diags: *json.Value) {
+  line0: usize = if node.line > 0 { node.line - 1 } else { 0 }
+  col0: usize = if node.column > 0 { node.column - 1 } else { 0 }
   diag := json.push_object(arena)
   json.add_member(diag, "range", lsp_make_range(arena, line0, col0, line0, col0 + 1))
   json.add_member(diag, "severity", json.push_number(arena, "2"))
@@ -1212,8 +1206,8 @@ fn lsp_collect_ref_warnings(arena: *mem.Arena, node: *const dcf.Value, root: *co
         if close < txt.len {
           expr := lsp_trim_ws(txt[i + 2..close])
           // Skip nested dynamic expressions (e.g. `ref.server[${each.key}].ip`)
-          if !bytes.contains(expr, "${") {
-            if bytes.starts_with(expr, "ref.") {
+          if !strings.contains(expr, "${") {
+            if strings.starts_with(expr, "ref.") {
               res_tbl := dcf.get(root, "resources")
               if res_tbl.kind == dcf.Kind.Table {
                 rest := expr[4..]
@@ -1229,7 +1223,7 @@ fn lsp_collect_ref_warnings(arena: *mem.Arena, node: *const dcf.Value, root: *co
                   lsp_add_ref_warning(arena, node, strings.format(arena, "unknown resource reference \"{}\"", base), diags)
                 }
               }
-            } else if bytes.starts_with(expr, "input.") {
+            } else if strings.starts_with(expr, "input.") {
               in_tbl := dcf.get(root, "inputs")
               if in_tbl.kind == dcf.Kind.Table {
                 iname := lsp_trim_ws(expr[6..])
@@ -1237,7 +1231,7 @@ fn lsp_collect_ref_warnings(arena: *mem.Arena, node: *const dcf.Value, root: *co
                   lsp_add_ref_warning(arena, node, strings.format(arena, "unknown input reference \"{}\"", iname), diags)
                 }
               }
-            } else if bytes.starts_with(expr, "data.") {
+            } else if strings.starts_with(expr, "data.") {
               dtbl := dcf.get(root, "data")
               if dtbl.kind == dcf.Kind.Table {
                 rest := expr[5..]
@@ -1253,7 +1247,7 @@ fn lsp_collect_ref_warnings(arena: *mem.Arena, node: *const dcf.Value, root: *co
                   lsp_add_ref_warning(arena, node, strings.format(arena, "unknown data reference \"{}\"", dname), diags)
                 }
               }
-            } else if bytes.starts_with(expr, "module.") {
+            } else if strings.starts_with(expr, "module.") {
               mtbl := dcf.get(root, "modules")
               if mtbl.kind == dcf.Kind.Table {
                 rest := expr[7..]
@@ -1288,7 +1282,7 @@ fn lsp_collect_ref_warnings(arena: *mem.Arena, node: *const dcf.Value, root: *co
   }
 }
 
-fn lsp_collect_diags(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, diags: *json.Value) {
+fn lsp_collect_diags(arena: *mem.Arena, server: *LspServer, uri: str, text: str, diags: *json.Value) {
   prob: dcf.Problem
   if lsp_is_schema_uri(uri) {
     _ = lsp_parse_schema_doc(arena, server, uri, text, &prob) catch {
@@ -1312,7 +1306,7 @@ fn lsp_collect_diags(arena: *mem.Arena, server: *LspServer, uri: []const u8, tex
   lsp_collect_ref_warnings(arena, doc, doc, diags)
 }
 
-fn lsp_publish_diagnostics(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8) {
+fn lsp_publish_diagnostics(arena: *mem.Arena, server: *LspServer, uri: str, text: str) {
   diags := json.push_array(arena)
   lsp_collect_diags(arena, server, uri, text, diags)
   params := json.push_object(arena)
@@ -1325,17 +1319,17 @@ fn lsp_publish_diagnostics(arena: *mem.Arena, server: *LspServer, uri: []const u
   lsp_write_message(arena, notif)
 }
 
-fn lsp_republish_open_data_docs(arena: *mem.Arena, server: *LspServer, changed_uri: []const u8) {
+fn lsp_republish_open_data_docs(arena: *mem.Arena, server: *LspServer, changed_uri: str) {
   cur := server.docs
   for cur != nil {
-    if !bytes.equal(cur.uri, changed_uri) {
+    if cur.uri != changed_uri {
       lsp_publish_diagnostics(arena, server, cur.uri, cur.text)
     }
     cur = cur.next
   }
 }
 
-fn lsp_line_at(text: []const u8, line0: usize) []const u8 {
+fn lsp_line_at(text: str, line0: usize) str {
   cur: usize = 0
   start: usize = 0
   for i in 0..text.len {
@@ -1358,7 +1352,7 @@ fn lsp_is_id(c: u8) bool {
   return bytes.ascii_is_alpha(c) || bytes.ascii_is_digit(c) || c == '_'
 }
 
-fn lsp_word_at(line: []const u8, col0: usize) []const u8 {
+fn lsp_word_at(line: str, col0: usize) str {
   if line.len == 0 { return "" }
   pos := col0
   if pos >= line.len { pos = line.len - 1 }
@@ -1372,7 +1366,7 @@ fn lsp_word_at(line: []const u8, col0: usize) []const u8 {
   return line[start..end]
 }
 
-fn lsp_key_word_at(line: []const u8, col0: usize) []const u8 {
+fn lsp_key_word_at(line: str, col0: usize) str {
   if line.len == 0 { return "" }
   pos := col0
   if pos >= line.len { pos = line.len - 1 }
@@ -1400,7 +1394,7 @@ fn lsp_key_word_at(line: []const u8, col0: usize) []const u8 {
   return line[start..end]
 }
 
-fn lsp_trim_ws(s: []const u8) []const u8 {
+fn lsp_trim_ws(s: str) str {
   a: usize = 0
   for a < s.len && (s[a] == ' ' || s[a] == '\t') { a += 1 }
   b := s.len
@@ -1408,12 +1402,12 @@ fn lsp_trim_ws(s: []const u8) []const u8 {
   return s[a..b]
 }
 
-fn lsp_find_field(rule: *const dcf.Rule, name: []const u8) *const dcf.Rule {
+fn lsp_find_field(rule: *const dcf.Rule, name: str) *const dcf.Rule {
   if rule == nil { return nil }
   if rule.accepts == dcf.Type.Table {
     f := rule.fields
     for f != nil {
-      if bytes.equal(f.name, name) { return f }
+      if f.name == name { return f }
       f = f.next
     }
     if rule.rest != nil { return rule.rest }
@@ -1432,12 +1426,12 @@ fn lsp_find_field(rule: *const dcf.Rule, name: []const u8) *const dcf.Rule {
   return nil
 }
 
-fn lsp_walk_dotted_field(scope: *const dcf.Rule, dotted: []const u8) *const dcf.Rule {
+fn lsp_walk_dotted_field(scope: *const dcf.Rule, dotted: str) *const dcf.Rule {
   cur := scope
   trimmed := lsp_trim_ws(dotted)
   if trimmed.len == 0 { return nil }
-  parts := bytes.splitter(trimmed, ".")
-  for bytes.next(&parts) {
+  parts := strings.splitter(trimmed, ".")
+  for strings.next(&parts) {
     seg := parts.item
     s := lsp_trim_ws(seg)
     if s.len == 0 { return nil }
@@ -1448,12 +1442,12 @@ fn lsp_walk_dotted_field(scope: *const dcf.Rule, dotted: []const u8) *const dcf.
 }
 
 // Extracts the dotted key path immediately before an opening '{' or '[' at `at`.
-fn lsp_unquote(s: []const u8) []const u8 {
+fn lsp_unquote(s: str) str {
   if s.len >= 2 && s[0] == '"' && s[s.len - 1] == '"' { return s[1..s.len - 1] }
   return s
 }
 
-fn lsp_key_before_open(text: []const u8, at: usize) []const u8 {
+fn lsp_key_before_open(text: str, at: usize) str {
   scan := at
   for scan > 0 && (text[scan - 1] == ' ' || text[scan - 1] == '\t' || text[scan - 1] == '=') { scan -= 1 }
   if scan > 0 && text[scan - 1] == '"' {
@@ -1472,7 +1466,7 @@ fn lsp_key_before_open(text: []const u8, at: usize) []const u8 {
 // Walks braces/brackets up to (line0, col0) to find the enclosing schema rule.
 // When `data_root` is available, discriminated table unions are narrowed along parent frames
 // so nested blocks inherit the active variant's schema.
-fn lsp_enclosing_rule(text: []const u8, line0: usize, col0: usize, rules: *const dcf.Schema, data_root: *const dcf.Value) *const dcf.Rule {
+fn lsp_enclosing_rule(text: str, line0: usize, col0: usize, rules: *const dcf.Schema, data_root: *const dcf.Value) *const dcf.Rule {
   stack: [64]*const dcf.Rule
   val_stack: [64]*const dcf.Value
   list_idx: [64]usize
@@ -1728,7 +1722,7 @@ fn lsp_append_rule_type(arena: *mem.Arena, out: *strings.Builder, rule: *const d
   }
 }
 
-fn lsp_rule_summary(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
+fn lsp_rule_summary(arena: *mem.Arena, rule: *const dcf.Rule) str {
   out := strings.Builder{ arena: arena }
   strings.push(&out, rule.name)
   if rule.optional { strings.push(&out, "?") }
@@ -1750,12 +1744,12 @@ fn lsp_rule_summary(arena: *mem.Arena, rule: *const dcf.Rule) []const u8 {
     strings.push(&out, " format ")
     strings.push(&out, dcf.format_name(rule.format))
   }
-  return strings.bytes(&out)
+  return strings.text(&out)
 }
 
 // Resolves the schema rule for the key hovered/clicked on `line` at `col0`.
 // Returns nil if `col0` is past `=` (in value position) or inside a comment.
-fn lsp_data_key_rule_at(doc_text: []const u8, line0: usize, col0: usize, rules: *const dcf.Schema, data_root: *const dcf.Value) *const dcf.Rule {
+fn lsp_data_key_rule_at(doc_text: str, line0: usize, col0: usize, rules: *const dcf.Schema, data_root: *const dcf.Value) *const dcf.Rule {
   line := lsp_line_at(doc_text, line0)
   // Find segment start after last '{' or ',' before col0 on this line.
   seg_start: usize = 0
@@ -1781,10 +1775,10 @@ fn lsp_data_key_rule_at(doc_text: []const u8, line0: usize, col0: usize, rules: 
   }
   lhs := lsp_trim_ws(line[seg_start..lhs_end])
   if lhs.len == 0 { return nil }
-  parts := bytes.splitter(lhs, ".")
+  parts := strings.splitter(lhs, ".")
   cur := scope
   cur_val := scope_val
-  for bytes.next(&parts) {
+  for strings.next(&parts) {
     seg := parts.item
     s := lsp_unquote(lsp_trim_ws(seg))
     cur = lsp_find_field(cur, s)
@@ -1793,13 +1787,13 @@ fn lsp_data_key_rule_at(doc_text: []const u8, line0: usize, col0: usize, rules: 
     } else {
       cur_val = nil
     }
-    if bytes.equal(s, word) { return lsp_narrow_union_scope(cur, cur_val) }
+    if s == word { return lsp_narrow_union_scope(cur, cur_val) }
     if cur == nil { return nil }
   }
   return nil
 }
 
-fn lsp_schema_preview(arena: *mem.Arena, label: []const u8, rules: *const dcf.Schema) []const u8 {
+fn lsp_schema_preview(arena: *mem.Arena, label: str, rules: *const dcf.Schema) str {
   out := strings.Builder{ arena: arena }
   strings.push(&out, "**Schema** `")
   strings.push(&out, label)
@@ -1836,17 +1830,14 @@ fn lsp_schema_preview(arena: *mem.Arena, label: []const u8, rules: *const dcf.Sc
     strings.push(&out, strings.format(arena, "// ... {} more\n", total - shown))
   }
   strings.push(&out, "```")
-  return strings.bytes(&out)
+  return strings.text(&out)
 }
 
-fn lsp_data_preview(arena: *mem.Arena, server: *LspServer, label: []const u8, target_path: []const u8) []const u8 {
+fn lsp_data_preview(arena: *mem.Arena, server: *LspServer, label: str, target_path: str) str {
   target_uri := lsp_path_to_uri(arena, target_path)
-  text: []const u8 = ""
   open_doc := lsp_find_doc(server, target_uri)
-  if open_doc != nil {
-    text = open_doc.text
-  } else {
-    text = fs.read_all(arena, target_path, 4 * mem.MiB) catch { return "" }
+  text := if open_doc != nil { open_doc.text } else {
+    fs.read_text(arena, target_path) catch { return "" }
   }
   prob: dcf.Problem
   _ = prob
@@ -1868,10 +1859,10 @@ fn lsp_data_preview(arena: *mem.Arena, server: *LspServer, label: []const u8, ta
         } else if m.kind == dcf.Kind.List {
           strings.push(&out, " = [...]\n")
         } else if m.kind == dcf.Kind.Bool {
-          if m.boolean { strings.push(&out, " = true\n") } else { strings.push(&out, " = false\n") }
+          strings.push(&out, if m.boolean { " = true\n" } else { " = false\n" })
         } else if m.kind == dcf.Kind.String {
           strings.push(&out, " = ")
-          if bareable(m.text) { strings.push(&out, m.text) } else { strings.push(&out, quote(arena, m.text)) }
+          strings.push(&out, if bareable(m.text) { m.text } else { quote(arena, m.text) })
           strings.push(&out, "\n")
         } else {
           strings.push(&out, " = ")
@@ -1893,21 +1884,18 @@ fn lsp_data_preview(arena: *mem.Arena, server: *LspServer, label: []const u8, ta
   if hcount > 0 {
     sch := lsp_load_schema_for(arena, server, target_uri, text)
     if sch != nil {
-      if strings.bytes(&out).len > 0 { strings.push(&out, "\n\n") }
+      if strings.text(&out).len > 0 { strings.push(&out, "\n\n") }
       strings.push(&out, lsp_schema_preview(arena, headers[0].raw_path, sch))
     }
   }
-  return strings.bytes(&out)
+  return strings.text(&out)
 }
 
-fn lsp_load_single_schema_preview(arena: *mem.Arena, server: *LspServer, label: []const u8, target_path: []const u8) []const u8 {
+fn lsp_load_single_schema_preview(arena: *mem.Arena, server: *LspServer, label: str, target_path: str) str {
   target_uri := lsp_path_to_uri(arena, target_path)
-  text: []const u8 = ""
   open_doc := lsp_find_doc(server, target_uri)
-  if open_doc != nil {
-    text = open_doc.text
-  } else {
-    text = fs.read_all(arena, target_path, 4 * mem.MiB) catch { return "" }
+  text := if open_doc != nil { open_doc.text } else {
+    fs.read_text(arena, target_path) catch { return "" }
   }
   prob: dcf.Problem
   _ = prob
@@ -1916,7 +1904,7 @@ fn lsp_load_single_schema_preview(arena: *mem.Arena, server: *LspServer, label: 
   return lsp_schema_preview(arena, label, rules)
 }
 
-fn lsp_blank_line(arena: *mem.Arena, text: []const u8, target_line0: usize) []const u8 {
+fn lsp_blank_line(arena: *mem.Arena, text: str, target_line0: usize) str {
   out := strings.Builder{ arena: arena }
   cur_line: usize = 0
   at: usize = 0
@@ -1934,10 +1922,10 @@ fn lsp_blank_line(arena: *mem.Arena, text: []const u8, target_line0: usize) []co
     }
     cur_line += 1
   }
-  return strings.bytes(&out)
+  return strings.text(&out)
 }
 
-fn lsp_parse_data_tolerant(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, line0: usize) *const dcf.Value {
+fn lsp_parse_data_tolerant(arena: *mem.Arena, server: *LspServer, uri: str, text: str, line0: usize) *const dcf.Value {
   prob: dcf.Problem
   _ = prob
   root := lsp_parse_data_doc(arena, server, uri, text, &prob) catch nil
@@ -1948,10 +1936,10 @@ fn lsp_parse_data_tolerant(arena: *mem.Arena, server: *LspServer, uri: []const u
   return lsp_parse_data_doc(arena, server, uri, blanked, &prob2) catch nil
 }
 
-fn lsp_walk_dotted_value(scope: *const dcf.Value, dotted: []const u8) *const dcf.Value {
+fn lsp_walk_dotted_value(scope: *const dcf.Value, dotted: str) *const dcf.Value {
   cur := scope
-  parts := bytes.splitter(dotted, ".")
-  for bytes.next(&parts) {
+  parts := strings.splitter(dotted, ".")
+  for strings.next(&parts) {
     seg := parts.item
     if cur == nil || cur.kind != dcf.Kind.Table { return nil }
     cur = dcf.get(cur, lsp_trim_ws(seg))
@@ -1959,7 +1947,7 @@ fn lsp_walk_dotted_value(scope: *const dcf.Value, dotted: []const u8) *const dcf
   return cur
 }
 
-fn lsp_enclosing_value(text: []const u8, target_line: usize, target_col: usize, root: *const dcf.Value) *const dcf.Value {
+fn lsp_enclosing_value(text: str, target_line: usize, target_col: usize, root: *const dcf.Value) *const dcf.Value {
   if root == nil { return nil }
   stack: [64]*const dcf.Value
   list_idx: [64]usize
@@ -2101,7 +2089,7 @@ fn lsp_enclosing_value(text: []const u8, target_line: usize, target_col: usize, 
   return stack[top]
 }
 
-fn lsp_value_brief(arena: *mem.Arena, v: *const dcf.Value) []const u8 {
+fn lsp_value_brief(arena: *mem.Arena, v: *const dcf.Value) str {
   if v == nil { return "" }
   if v.kind == dcf.Kind.Table {
     n: usize = 0
@@ -2126,24 +2114,22 @@ fn lsp_value_brief(arena: *mem.Arena, v: *const dcf.Value) []const u8 {
     return strings.format(arena, "[...] ({} items)", n)
   }
   if v.kind == dcf.Kind.Bool {
-    if v.boolean { return "true" }
-    return "false"
+    return if v.boolean { "true" } else { "false" }
   }
   if v.kind == dcf.Kind.String {
-    if bareable(v.text) { return v.text }
-    return quote(arena, v.text)
+    return if bareable(v.text) { v.text } else { quote(arena, v.text) }
   }
   return v.text
 }
 
-fn lsp_cap_lines(arena: *mem.Arena, text: []const u8, max_lines: usize) []const u8 {
-  trimmed := bytes.trim_right(text)
+fn lsp_cap_lines(arena: *mem.Arena, text: str, max_lines: usize) str {
+  trimmed := strings.trim_right(text)
   if trimmed.len == 0 { return "" }
   out := strings.Builder{ arena: arena }
-  lines := bytes.splitter(trimmed, "\n")
+  lines := strings.splitter(trimmed, "\n")
   count: usize = 0
   truncated := false
-  for bytes.next(&lines) {
+  for strings.next(&lines) {
     ln := lines.item
     if count >= max_lines {
       truncated = true
@@ -2156,17 +2142,17 @@ fn lsp_cap_lines(arena: *mem.Arena, text: []const u8, max_lines: usize) []const 
   if truncated {
     strings.push(&out, "\n// ... (truncated)")
   }
-  return strings.bytes(&out)
+  return strings.text(&out)
 }
 
-fn lsp_composite_preview(arena: *mem.Arena, heading: []const u8, val: *const dcf.Value) []const u8 {
+fn lsp_composite_preview(arena: *mem.Arena, heading: str, val: *const dcf.Value) str {
   if val == nil || val.kind != dcf.Kind.Table || val.first == nil { return "" }
   formatted := lsp_cap_lines(arena, dcf.format_value(arena, val), 32)
   if formatted.len == 0 { return "" }
   return strings.format(arena, "**{}**\n```dcf\n{}\n```", heading, formatted)
 }
 
-fn lsp_data_value_at(doc_text: []const u8, line0: usize, col0: usize, root: *const dcf.Value) *const dcf.Value {
+fn lsp_data_value_at(doc_text: str, line0: usize, col0: usize, root: *const dcf.Value) *const dcf.Value {
   if root == nil { return nil }
   line := lsp_line_at(doc_text, line0)
   seg_start: usize = 0
@@ -2188,19 +2174,19 @@ fn lsp_data_value_at(doc_text: []const u8, line0: usize, col0: usize, root: *con
   }
   lhs := lsp_trim_ws(line[seg_start..lhs_end])
   if lhs.len == 0 { return nil }
-  parts := bytes.splitter(lhs, ".")
+  parts := strings.splitter(lhs, ".")
   cur := scope
-  for bytes.next(&parts) {
+  for strings.next(&parts) {
     seg := parts.item
     s := lsp_unquote(lsp_trim_ws(seg))
     if cur == nil || cur.kind != dcf.Kind.Table { return nil }
     cur = dcf.get(cur, s)
-    if bytes.equal(s, word) { return cur }
+    if s == word { return cur }
   }
   return nil
 }
 
-fn lsp_resolved_data_for_hover(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, line0: usize) *const dcf.Value {
+fn lsp_resolved_data_for_hover(arena: *mem.Arena, server: *LspServer, uri: str, text: str, line0: usize) *const dcf.Value {
   root := lsp_parse_data_tolerant(arena, server, uri, text, line0)
   if root == nil { return nil }
   rules := lsp_load_schema_for(arena, server, uri, text)
@@ -2213,7 +2199,7 @@ fn lsp_resolved_data_for_hover(arena: *mem.Arena, server: *LspServer, uri: []con
   return root
 }
 
-fn lsp_parse_path_token(rest: []const u8) []const u8 {
+fn lsp_parse_path_token(rest: str) str {
   r: usize = 0
   for r < rest.len && (rest[r] == ' ' || rest[r] == '\t') { r += 1 }
   if r >= rest.len { return "" }
@@ -2235,23 +2221,23 @@ fn lsp_parse_path_token(rest: []const u8) []const u8 {
   return rest[r..e]
 }
 
-fn lsp_extract_use_or_extend_path(line: []const u8) []const u8 {
+fn lsp_extract_use_or_extend_path(line: str) str {
   trimmed := lsp_trim_ws(line)
   // Direct `use <path>` or `extend <path>`
-  if bytes.starts_with(trimmed, "use") && trimmed.len > 3 && (trimmed[3] == ' ' || trimmed[3] == '\t') {
+  if strings.starts_with(trimmed, "use") && trimmed.len > 3 && (trimmed[3] == ' ' || trimmed[3] == '\t') {
     return lsp_parse_path_token(trimmed[4..])
   }
-  if bytes.starts_with(trimmed, "extend") && trimmed.len > 6 && (trimmed[6] == ' ' || trimmed[6] == '\t') {
+  if strings.starts_with(trimmed, "extend") && trimmed.len > 6 && (trimmed[6] == ' ' || trimmed[6] == '\t') {
     return lsp_parse_path_token(trimmed[7..])
   }
   // Inline `key = use <path>`, `key = extend <path>`, `key: use <path>`, `key: extend <path>`
   for i in 0..trimmed.len {
     if trimmed[i] == '=' || trimmed[i] == ':' {
       rhs := lsp_trim_ws(trimmed[i + 1..])
-      if bytes.starts_with(rhs, "use") && rhs.len > 3 && (rhs[3] == ' ' || rhs[3] == '\t') {
+      if strings.starts_with(rhs, "use") && rhs.len > 3 && (rhs[3] == ' ' || rhs[3] == '\t') {
         return lsp_parse_path_token(rhs[4..])
       }
-      if bytes.starts_with(rhs, "extend") && rhs.len > 6 && (rhs[6] == ' ' || rhs[6] == '\t') {
+      if strings.starts_with(rhs, "extend") && rhs.len > 6 && (rhs[6] == ' ' || rhs[6] == '\t') {
         return lsp_parse_path_token(rhs[7..])
       }
       break
@@ -2263,18 +2249,18 @@ fn lsp_extract_use_or_extend_path(line: []const u8) []const u8 {
 fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   td := json.object_get(params, "textDocument")
   pos := json.object_get(params, "position")
-  uri := json.get<[]const u8>(td, "uri") catch { return json.push_null(arena) }
+  uri := json.get<str>(td, "uri") catch { return json.push_null(arena) }
   line0 := json.get<usize>(pos, "line") catch 0
   col0 := json.get<usize>(pos, "character") catch 0
   doc := lsp_find_doc(server, uri)
   if doc == nil { return json.push_null(arena) }
   line := lsp_line_at(doc.text, line0)
-  md: []const u8 = ""
+  md: str = ""
   if lsp_is_schema_uri(uri) {
     prob: dcf.Problem
     _ = prob
     rules := lsp_parse_schema_doc(arena, server, uri, doc.text, &prob) catch nil
-    use_target: []const u8 = ""
+    use_target: str = ""
     if rules != nil {
       // Hovering on a `use <path>` or `extend <path>` line previews the referenced schema
       // plus the resolved composite schema of the current file.
@@ -2332,8 +2318,8 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
             strings.push(&out, " format ")
             strings.push(&out, dcf.format_name(alias.rule.format))
           }
-          sig := strings.format(arena, "```dcf\n{}\n```", strings.bytes(&out))
-          if alias.doc.len > 0 { md = strings.format(arena, "{}\n\n{}", sig, alias.doc) } else { md = sig }
+          sig := strings.format(arena, "```dcf\n{}\n```", strings.text(&out))
+          md = if alias.doc.len > 0 { strings.format(arena, "{}\n\n{}", sig, alias.doc) } else { sig }
         }
       }
     }
@@ -2344,20 +2330,20 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
     rel := parse_schema_directive_path(trimmed)
     if rel.len > 0 {
       file_path := normalize_path(arena, uri_to_path(arena, uri))
-      hfrag: []const u8 = ""
+      hfrag: str = ""
       rel_base := schema_split_fragment(rel, &hfrag)
       target_path := resolve_relative_path(arena, file_path, rel_base)
       md = lsp_load_single_schema_preview(arena, server, rel, target_path)
       comp := lsp_composite_preview(arena, "Resolved composite", resolved_root)
       if comp.len > 0 {
-        if md.len > 0 { md = strings.format(arena, "{}\n\n{}", md, comp) } else { md = comp }
+        md = if md.len > 0 { strings.format(arena, "{}\n\n{}", md, comp) } else { comp }
       }
-    } else if bytes.starts_with(trimmed, "//@schema") {
+    } else if strings.starts_with(trimmed, "//@schema") {
       comp := lsp_composite_preview(arena, "Resolved composite", resolved_root)
-      if comp.len > 0 {
-        md = strings.format(arena, "**Schema disabled** (freeform)\n\n{}", comp)
+      md = if comp.len > 0 {
+        strings.format(arena, "**Schema disabled** (freeform)\n\n{}", comp)
       } else {
-        md = "**Schema disabled** (freeform)"
+        "**Schema disabled** (freeform)"
       }
     }
     // 2. Hovering on a `use <path>` or `extend <path>` line previews the data file + its schema
@@ -2366,7 +2352,7 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
       data_prob: dcf.Problem
       _ = data_prob
       data_root := lsp_parse_data_doc(arena, server, uri, doc.text, &data_prob) catch nil
-      use_target: []const u8 = ""
+      use_target: str = ""
       if data_root != nil {
         use_target = lsp_find_data_use_path_on_line(data_root, line0 + 1)
       }
@@ -2408,7 +2394,7 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
           field := lsp_data_key_rule_at(doc.text, line0, col0, rules, resolved_root)
           if field != nil {
             sig := strings.format(arena, "```dcf\n{}\n```", lsp_rule_summary(arena, field))
-            if field.doc.len > 0 { md = strings.format(arena, "{}\n\n{}", sig, field.doc) } else { md = sig }
+            md = if field.doc.len > 0 { strings.format(arena, "{}\n\n{}", sig, field.doc) } else { sig }
           }
         }
         val_at := lsp_data_value_at(doc.text, line0, col0, resolved_root)
@@ -2435,11 +2421,11 @@ fn lsp_handle_hover(arena: *mem.Arena, server: *LspServer, params: *const json.V
   return result
 }
 
-fn lsp_add_completion(arena: *mem.Arena, items: *json.Value, label: []const u8, kind: []const u8, detail: []const u8, doc: []const u8) {
+fn lsp_add_completion(arena: *mem.Arena, items: *json.Value, label: str, kind: str, detail: str, doc: str) {
   // Deduplicate labels (important when collecting union variant fields).
   for i in 0..json.count(items) {
-    existing := json.get<[]const u8>(json.at(items, i), "label") catch ""
-    if bytes.equal(existing, label) { return }
+    existing := json.get<str>(json.at(items, i), "label") catch ""
+    if existing == label { return }
   }
   item := json.push_object(arena)
   json.add_member(item, "label", json.push_string(arena, label))
@@ -2503,19 +2489,16 @@ fn lsp_complete_data_keys(arena: *mem.Arena, items: *json.Value, scope_val: *con
   m := scope_val.first
   for m != nil {
     brief := lsp_value_brief(arena, m)
-    detail: []const u8 = ""
-    if dcf.value_from_use(m) {
+    detail := if dcf.value_from_use(m) {
       if m.kind == dcf.Kind.Table {
-        detail = strings.format(arena, "inherited {}", brief)
+        strings.format(arena, "inherited {}", brief)
       } else {
-        detail = strings.format(arena, "inherited = {}", brief)
+        strings.format(arena, "inherited = {}", brief)
       }
+    } else if m.kind == dcf.Kind.Table {
+      brief
     } else {
-      if m.kind == dcf.Kind.Table {
-        detail = brief
-      } else {
-        detail = strings.format(arena, "= {}", brief)
-      }
+      strings.format(arena, "= {}", brief)
     }
     lsp_add_completion(arena, items, m.key, "5", detail, "")
     m = m.next
@@ -2541,9 +2524,8 @@ fn lsp_republish_all_docs(arena: *mem.Arena, server: *LspServer) {
   }
 }
 
-fn lsp_complete_schema_dir(arena: *mem.Arena, items: *json.Value, base_dir: []const u8, subdir: []const u8) {
-  dir := base_dir
-  if subdir.len > 0 { dir = strings.format(arena, "{}/{}", base_dir, subdir) }
+fn lsp_complete_schema_dir(arena: *mem.Arena, items: *json.Value, base_dir: str, subdir: str) {
+  dir := if subdir.len > 0 { strings.format(arena, "{}/{}", base_dir, subdir) } else { base_dir }
   entries := fs.list(arena, dir) catch { return }
   for e in entries {
     if e.name.len == 0 || e.name[0] == '.' { continue }
@@ -2554,18 +2536,16 @@ fn lsp_complete_schema_dir(arena: *mem.Arena, items: *json.Value, base_dir: []co
       lsp_complete_schema_dir(arena, items, base_dir, e.name)
       continue
     }
-    if fs.is_file(meta) && bytes.ends_with(e.name, ".schema.dcf") {
+    if fs.is_file(meta) && strings.ends_with(e.name, ".schema.dcf") {
       stem := e.name[..e.name.len - 11]
-      label := stem
-      if subdir.len > 0 { label = strings.format(arena, "{}/{}", subdir, stem) }
+      label := if subdir.len > 0 { strings.format(arena, "{}/{}", subdir, stem) } else { stem }
       lsp_add_completion(arena, items, label, "17", full, "")
     }
   }
 }
 
-fn lsp_complete_rel_dir(arena: *mem.Arena, items: *json.Value, base_dir: []const u8, rel_prefix: []const u8, schema_only: bool) {
-  dir := base_dir
-  if dir.len == 0 { dir = "." }
+fn lsp_complete_rel_dir(arena: *mem.Arena, items: *json.Value, base_dir: str, rel_prefix: str, schema_only: bool) {
+  dir := if base_dir.len > 0 { base_dir } else { "." }
   entries := fs.list(arena, dir) catch { return }
   for e in entries {
     if e.name.len == 0 || e.name[0] == '.' { continue }
@@ -2577,8 +2557,8 @@ fn lsp_complete_rel_dir(arena: *mem.Arena, items: *json.Value, base_dir: []const
       continue
     }
     if fs.is_file(meta) {
-      is_schema := bytes.ends_with(e.name, ".schema.dcf")
-      is_dcf := bytes.ends_with(e.name, ".dcf")
+      is_schema := strings.ends_with(e.name, ".schema.dcf")
+      is_dcf := strings.ends_with(e.name, ".dcf")
       if (schema_only && is_schema) || (!schema_only && is_dcf && !is_schema) {
         label := strings.format(arena, "{}{}", rel_prefix, e.name)
         lsp_add_completion(arena, items, label, "17", full, "")
@@ -2587,7 +2567,7 @@ fn lsp_complete_rel_dir(arena: *mem.Arena, items: *json.Value, base_dir: []const
   }
 }
 
-fn lsp_complete_path_arg(arena: *mem.Arena, items: *json.Value, doc_uri: []const u8, raw_arg: []const u8, schema_only: bool) {
+fn lsp_complete_path_arg(arena: *mem.Arena, items: *json.Value, doc_uri: str, raw_arg: str, schema_only: bool) {
   arg := raw_arg
   if arg.len > 0 && arg[0] == '"' { arg = arg[1..] }
   // Case 1: `$<prefix>/...` -> list schemas inside that registered prefix
@@ -2609,7 +2589,7 @@ fn lsp_complete_path_arg(arena: *mem.Arena, items: *json.Value, doc_uri: []const
     }
   }
   // Case 2: relative path `./...` or `../...` -> list matching files/dirs relative to current document
-  if bytes.starts_with(arg, "./") || bytes.starts_with(arg, "../") {
+  if strings.starts_with(arg, "./") || strings.starts_with(arg, "../") {
     last_slash: usize = arg.len
     for i in 0..arg.len {
       if arg[i] == '/' { last_slash = i }
@@ -2636,9 +2616,9 @@ fn lsp_complete_path_arg(arena: *mem.Arena, items: *json.Value, doc_uri: []const
   }
 }
 
-fn lsp_complete_schema_directive(arena: *mem.Arena, items: *json.Value, doc_uri: []const u8, before: []const u8) bool {
+fn lsp_complete_schema_directive(arena: *mem.Arena, items: *json.Value, doc_uri: str, before: str) bool {
   trimmed := lsp_trim_ws(before)
-  if !bytes.starts_with(trimmed, "//@schema") { return false }
+  if !strings.starts_with(trimmed, "//@schema") { return false }
   if trimmed.len <= 9 { return true }
   if trimmed[9] != ' ' && trimmed[9] != '\t' { return false }
   rest := lsp_trim_ws(trimmed[10..])
@@ -2646,12 +2626,12 @@ fn lsp_complete_schema_directive(arena: *mem.Arena, items: *json.Value, doc_uri:
   return true
 }
 
-fn lsp_complete_use_or_extend(arena: *mem.Arena, items: *json.Value, doc_uri: []const u8, before: []const u8, schema_only: bool) bool {
+fn lsp_complete_use_or_extend(arena: *mem.Arena, items: *json.Value, doc_uri: str, before: str, schema_only: bool) bool {
   trimmed := lsp_trim_ws(before)
-  rest: []const u8 = ""
-  if bytes.starts_with(trimmed, "use ") || bytes.starts_with(trimmed, "use\t") {
+  rest: str = ""
+  if strings.starts_with(trimmed, "use ") || strings.starts_with(trimmed, "use\t") {
     rest = lsp_trim_ws(trimmed[4..])
-  } else if bytes.starts_with(trimmed, "extend ") || bytes.starts_with(trimmed, "extend\t") {
+  } else if strings.starts_with(trimmed, "extend ") || strings.starts_with(trimmed, "extend\t") {
     rest = lsp_trim_ws(trimmed[7..])
   } else {
     return false
@@ -2662,7 +2642,7 @@ fn lsp_complete_use_or_extend(arena: *mem.Arena, items: *json.Value, doc_uri: []
   return true
 }
 
-fn lsp_blank_line0(arena: *mem.Arena, text: []const u8, target_line0: usize) []const u8 {
+fn lsp_blank_line0(arena: *mem.Arena, text: str, target_line0: usize) str {
   out := strings.Builder{ arena: arena }
   line_idx: usize = 0
   at: usize = 0
@@ -2680,10 +2660,10 @@ fn lsp_blank_line0(arena: *mem.Arena, text: []const u8, target_line0: usize) []c
     }
     line_idx += 1
   }
-  return strings.bytes(&out)
+  return strings.text(&out)
 }
 
-fn lsp_parse_schema_lenient(arena: *mem.Arena, server: *LspServer, uri: []const u8, text: []const u8, line0: usize) *const dcf.Schema {
+fn lsp_parse_schema_lenient(arena: *mem.Arena, server: *LspServer, uri: str, text: str, line0: usize) *const dcf.Schema {
   prob: dcf.Problem
   rules := lsp_parse_schema_doc(arena, server, uri, text, &prob) catch nil
   if rules != nil { return rules }
@@ -2721,7 +2701,7 @@ fn lsp_add_schema_types(arena: *mem.Arena, items: *json.Value, rules: *const dcf
   }
 }
 
-fn lsp_add_union_choices_from_expr(arena: *mem.Arena, items: *json.Value, expr: []const u8) bool {
+fn lsp_add_union_choices_from_expr(arena: *mem.Arena, items: *json.Value, expr: str) bool {
   // Checks if `expr` contains `|` separating enum-like choices (e.g. `oci | process` or `"a" | "b"`).
   has_pipe := false
   for ch in expr {
@@ -2750,13 +2730,13 @@ fn lsp_add_union_choices_from_expr(arena: *mem.Arena, items: *json.Value, expr: 
   return added
 }
 
-fn lsp_complete_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u8, doc_text: []const u8, line0: usize, before: []const u8) *json.Value {
+fn lsp_complete_schema_doc(arena: *mem.Arena, server: *LspServer, uri: str, doc_text: str, line0: usize, before: str) *json.Value {
   items := json.push_array(arena)
   trimmed := lsp_trim_ws(before)
 
   // 1. Doc comment annotations (e.g. `/// @deprecated`)
-  if bytes.starts_with(trimmed, "//") {
-    if bytes.contains(trimmed, "@") {
+  if strings.starts_with(trimmed, "//") {
+    if strings.contains(trimmed, "@") {
       lsp_add_completion(arena, items, "@deprecated", "14", "Mark field deprecated in LSP diagnostics", "")
     }
     return items
@@ -2766,7 +2746,7 @@ fn lsp_complete_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u
   if lsp_complete_use_or_extend(arena, items, uri, before, true) { return items }
 
   // 3. Context-aware completion after `format `
-  if bytes.ends_with(before, "format ") || bytes.ends_with(trimmed, "format") {
+  if strings.ends_with(before, "format ") || strings.ends_with(trimmed, "format") {
     lsp_add_completion(arena, items, "url", "12", "HTTP(S) URL", "")
     lsp_add_completion(arena, items, "email", "12", "Email address", "")
     lsp_add_completion(arena, items, "ip", "12", "IPv4 or IPv6 address", "")
@@ -2790,7 +2770,7 @@ fn lsp_complete_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u
   seg_trim := lsp_trim_ws(seg)
 
   // Check if we're in a `type Name = ...` declaration.
-  if bytes.starts_with(seg_trim, "type ") || bytes.starts_with(seg_trim, "type\t") {
+  if strings.starts_with(seg_trim, "type ") || strings.starts_with(seg_trim, "type\t") {
     eq_pos := seg_trim.len
     for i in 0..seg_trim.len {
       if seg_trim[i] == '=' {
@@ -2849,7 +2829,7 @@ fn lsp_complete_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u
   }
   if eq_pos < rhs.len {
     type_part := lsp_trim_ws(rhs[..eq_pos])
-    if bytes.equal(type_part, "bool") {
+    if type_part == "bool" {
       lsp_add_completion(arena, items, "true", "12", "bool default", "")
       lsp_add_completion(arena, items, "false", "12", "bool default", "")
       return items
@@ -2876,7 +2856,7 @@ fn lsp_complete_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u
       } else {
         // Also check `map { <type>` where `t0..t1` is `map`
         first_tok := rhs[t0..t1]
-        if bytes.equal(first_tok, "map") { in_type_pos = true }
+        if first_tok == "map" { in_type_pos = true }
       }
     }
   }
@@ -2893,12 +2873,12 @@ fn lsp_complete_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u
   t1 := t0
   for t1 < rhs.len && rhs[t1] != ' ' && rhs[t1] != '\t' && rhs[t1] != ']' { t1 += 1 }
   base_tok := rhs[t0..t1]
-  if bytes.equal(base_tok, "string") {
+  if base_tok == "string" {
     lsp_add_completion(arena, items, "min", "14", "minimum string length", "")
     lsp_add_completion(arena, items, "max", "14", "maximum string length", "")
     lsp_add_completion(arena, items, "format", "14", "built-in string format validator", "")
     lsp_add_completion(arena, items, "required", "14", "require field explicitly", "")
-  } else if bytes.equal(base_tok, "bool") {
+  } else if base_tok == "bool" {
     lsp_add_completion(arena, items, "required", "14", "require field explicitly", "")
   } else {
     lsp_add_completion(arena, items, "min", "14", "minimum value / length", "")
@@ -2909,9 +2889,9 @@ fn lsp_complete_schema_doc(arena: *mem.Arena, server: *LspServer, uri: []const u
   return items
 }
 
-fn lsp_complete_dollar_ref(arena: *mem.Arena, items: *json.Value, rhs: []const u8, data_root: *const dcf.Value) bool {
+fn lsp_complete_dollar_ref(arena: *mem.Arena, items: *json.Value, rhs: str, data_root: *const dcf.Value) bool {
   if data_root == nil || data_root.kind != dcf.Kind.Table || rhs.len == 0 { return false }
-  ref_expr: []const u8 = ""
+  ref_expr: str = ""
   is_interp := false
   // Case 1: unclosed `${...` interpolation anywhere in rhs (e.g. `$"${locals.` or `"${ref.`)
   last_open := rhs.len
@@ -2952,11 +2932,11 @@ fn lsp_complete_dollar_ref(arena: *mem.Arena, items: *json.Value, rhs: []const u
     target = lsp_walk_dotted_value(data_root, parent_path)
     if (target == nil || target.kind != dcf.Kind.Table) && is_interp {
       // Friendly template aliases (`${input.*}` -> `inputs`, `${ref.*}` -> `resources`, `${module.*}` -> `modules`)
-      if bytes.equal(parent_path, "input") {
+      if parent_path == "input" {
         target = dcf.get(data_root, "inputs")
-      } else if bytes.equal(parent_path, "ref") {
+      } else if parent_path == "ref" {
         target = dcf.get(data_root, "resources")
-      } else if bytes.equal(parent_path, "module") {
+      } else if parent_path == "module" {
         target = dcf.get(data_root, "modules")
       }
     }
@@ -2970,7 +2950,7 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
   items := json.push_array(arena)
   td := json.object_get(params, "textDocument")
   pos := json.object_get(params, "position")
-  uri := json.get<[]const u8>(td, "uri") catch { return items }
+  uri := json.get<str>(td, "uri") catch { return items }
   line0 := json.get<usize>(pos, "line") catch 0
   col0 := json.get<usize>(pos, "character") catch 0
   doc := lsp_find_doc(server, uri)
@@ -3022,7 +3002,7 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
     if raw_scope != nil {
       lhs := lsp_trim_ws(seg[..eq_pos])
       rtkey := dcf.rule_tag_key(raw_scope)
-      if raw_scope.accepts == dcf.Type.Union && rtkey.len > 0 && bytes.equal(lhs, rtkey) {
+      if raw_scope.accepts == dcf.Type.Union && rtkey.len > 0 && lhs == rtkey {
         v := raw_scope.variants
         for v != nil {
           tag_field := lsp_find_field(v, rtkey)
@@ -3061,7 +3041,7 @@ fn lsp_handle_completion(arena: *mem.Arena, server: *LspServer, params: *const j
   return items
 }
 
-fn lsp_find_use_path_on_line(rule: *const dcf.Rule, target_line: usize) []const u8 {
+fn lsp_find_use_path_on_line(rule: *const dcf.Rule, target_line: usize) str {
   if rule == nil { return "" }
   ures := dcf.rule_use_resolved(rule)
   if rule.line == target_line && ures.len > 0 { return ures }
@@ -3099,7 +3079,7 @@ fn lsp_find_use_path_on_line(rule: *const dcf.Rule, target_line: usize) []const 
   return ""
 }
 
-fn lsp_find_data_use_path_on_line(v: *const dcf.Value, target_line: usize) []const u8 {
+fn lsp_find_data_use_path_on_line(v: *const dcf.Value, target_line: usize) str {
   if v == nil { return "" }
   ures := dcf.value_use_resolved(v)
   if ures.len > 0 && (v.line == target_line || v.key_line == target_line) { return ures }
@@ -3120,8 +3100,8 @@ fn lsp_find_data_use_path_on_line(v: *const dcf.Value, target_line: usize) []con
 }
 
 struct LspSymbolRef {
-  section: []const u8,
-  name: []const u8,
+  section: str,
+  name: str,
 }
 
 struct LspSpan {
@@ -3144,60 +3124,60 @@ fn lsp_is_direct_child(parent: *const dcf.Value, target: *const dcf.Value) bool 
   return false
 }
 
-fn lsp_symbol_from_expr(expr: []const u8) LspSymbolRef {
-  if bytes.starts_with(expr, "ref.") {
+fn lsp_symbol_from_expr(expr: str) LspSymbolRef {
+  if strings.starts_with(expr, "ref.") {
     rest := expr[4..]
     end: usize = 0
     for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
-    if end > 0 { return LspSymbolRef{ section: "resources", name: rest[..end] } }
-  } else if bytes.starts_with(expr, "input.") {
+    if end > 0 { return .{ section: "resources", name: rest[..end] } }
+  } else if strings.starts_with(expr, "input.") {
     rest := expr[6..]
     end: usize = 0
     for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
-    if end > 0 { return LspSymbolRef{ section: "inputs", name: rest[..end] } }
-  } else if bytes.starts_with(expr, "data.") {
+    if end > 0 { return .{ section: "inputs", name: rest[..end] } }
+  } else if strings.starts_with(expr, "data.") {
     rest := expr[5..]
     end: usize = 0
     for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
-    if end > 0 { return LspSymbolRef{ section: "data", name: rest[..end] } }
-  } else if bytes.starts_with(expr, "locals.") {
+    if end > 0 { return .{ section: "data", name: rest[..end] } }
+  } else if strings.starts_with(expr, "locals.") {
     rest := expr[7..]
     end: usize = 0
     for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
-    if end > 0 { return LspSymbolRef{ section: "locals", name: rest[..end] } }
-  } else if bytes.starts_with(expr, "local.") {
+    if end > 0 { return .{ section: "locals", name: rest[..end] } }
+  } else if strings.starts_with(expr, "local.") {
     rest := expr[6..]
     end: usize = 0
     for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
-    if end > 0 { return LspSymbolRef{ section: "locals", name: rest[..end] } }
-  } else if bytes.starts_with(expr, "inputs.") {
+    if end > 0 { return .{ section: "locals", name: rest[..end] } }
+  } else if strings.starts_with(expr, "inputs.") {
     rest := expr[7..]
     end: usize = 0
     for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
-    if end > 0 { return LspSymbolRef{ section: "inputs", name: rest[..end] } }
-  } else if bytes.starts_with(expr, "resources.") {
+    if end > 0 { return .{ section: "inputs", name: rest[..end] } }
+  } else if strings.starts_with(expr, "resources.") {
     rest := expr[10..]
     end: usize = 0
     for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
-    if end > 0 { return LspSymbolRef{ section: "resources", name: rest[..end] } }
-  } else if bytes.starts_with(expr, "module.") {
+    if end > 0 { return .{ section: "resources", name: rest[..end] } }
+  } else if strings.starts_with(expr, "module.") {
     rest := expr[7..]
     end: usize = 0
     for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
-    if end > 0 { return LspSymbolRef{ section: "modules", name: rest[..end] } }
-  } else if bytes.starts_with(expr, "modules.") {
+    if end > 0 { return .{ section: "modules", name: rest[..end] } }
+  } else if strings.starts_with(expr, "modules.") {
     rest := expr[8..]
     end: usize = 0
     for end < rest.len && lsp_is_sym_char(rest[end]) { end += 1 }
-    if end > 0 { return LspSymbolRef{ section: "modules", name: rest[..end] } }
+    if end > 0 { return .{ section: "modules", name: rest[..end] } }
   }
-  return LspSymbolRef{}
+  return .{}
 }
 
-fn lsp_symbol_at(doc_text: []const u8, line0: usize, col0: usize, data_root: *const dcf.Value) LspSymbolRef {
-  if data_root == nil || data_root.kind != dcf.Kind.Table { return LspSymbolRef{} }
+fn lsp_symbol_at(doc_text: str, line0: usize, col0: usize, data_root: *const dcf.Value) LspSymbolRef {
+  if data_root == nil || data_root.kind != dcf.Kind.Table { return .{} }
   line := lsp_line_at(doc_text, line0)
-  if line.len == 0 { return LspSymbolRef{} }
+  if line.len == 0 { return .{} }
   pos := col0
   if pos >= line.len { pos = line.len - 1 }
 
@@ -3256,12 +3236,12 @@ fn lsp_symbol_at(doc_text: []const u8, line0: usize, col0: usize, data_root: *co
   }
   if eq_idx < line.len && pos > eq_idx {
     lhs := lsp_trim_ws(line[..eq_idx])
-    if bytes.equal(lhs, "depends_on") {
+    if lhs == "depends_on" {
       w := lsp_word_at(line, pos)
       if w.len > 0 {
         rtbl := dcf.get(data_root, "resources")
         if rtbl.kind == dcf.Kind.Table && dcf.get(rtbl, w).kind != dcf.Kind.Missing {
-          return LspSymbolRef{ section: "resources", name: w }
+          return .{ section: "resources", name: w }
         }
       }
     }
@@ -3270,28 +3250,28 @@ fn lsp_symbol_at(doc_text: []const u8, line0: usize, col0: usize, data_root: *co
   // 4. At a declaration key directly inside `resources`, `inputs`, `locals`, `data`, or `modules`
   val_at := lsp_data_value_at(doc_text, line0, col0, data_root)
   if val_at != nil && val_at.key.len > 0 {
-    sections: [5][]const u8 = ["resources", "inputs", "locals", "data", "modules"]
+    sections: [5]str = ["resources", "inputs", "locals", "data", "modules"]
     for sec in sections {
       stbl := dcf.get(data_root, sec)
-      if lsp_is_direct_child(stbl, val_at) { return LspSymbolRef{ section: sec, name: val_at.key } }
+      if lsp_is_direct_child(stbl, val_at) { return .{ section: sec, name: val_at.key } }
     }
   }
-  return LspSymbolRef{}
+  return .{}
 }
 
 fn lsp_push_span_unique(spans: *array.Array<LspSpan>, line0: usize, start0: usize, end0: usize) {
   for s in spans.items {
     if s.line0 == line0 && s.start0 == start0 && s.end0 == end0 { return }
   }
-  array.push(spans, LspSpan{ line0: line0, start0: start0, end0: end0 })
+  array.push(spans, .{ line0: line0, start0: start0, end0: end0 })
 }
 
-fn lsp_match_prefix_sym(line: []const u8, pos: usize, prefix: []const u8, name: []const u8, out_start: *usize) bool {
+fn lsp_match_prefix_sym(line: str, pos: usize, prefix: str, name: str, out_start: *usize) bool {
   if pos + prefix.len + name.len > line.len { return false }
-  if !bytes.equal(line[pos..pos + prefix.len], prefix) { return false }
+  if line[pos..pos + prefix.len] != prefix { return false }
   ns := pos + prefix.len
   ne := ns + name.len
-  if !bytes.equal(line[ns..ne], name) { return false }
+  if line[ns..ne] != name { return false }
   if ne < line.len && lsp_is_sym_char(line[ne]) { return false }
   out_start.* = ns
   return true
@@ -3299,7 +3279,7 @@ fn lsp_match_prefix_sym(line: []const u8, pos: usize, prefix: []const u8, name: 
 
 fn lsp_collect_symbol_spans(
   arena: *mem.Arena,
-  doc_text: []const u8,
+  doc_text: str,
   data_root: *const dcf.Value,
   sym: LspSymbolRef,
   include_decl: bool,
@@ -3313,8 +3293,7 @@ fn lsp_collect_symbol_spans(
       decl := dcf.get(stbl, sym.name)
       if decl.kind != dcf.Kind.Missing && decl.key_line > 0 {
         dl0 := decl.key_line - 1
-        dc0: usize = 0
-        if decl.key_column > 0 { dc0 = decl.key_column - 1 }
+        dc0: usize = if decl.key_column > 0 { decl.key_column - 1 } else { 0 }
         lsp_push_span_unique(&spans, dl0, dc0, dc0 + sym.name.len)
       }
     }
@@ -3347,15 +3326,15 @@ fn lsp_collect_symbol_spans(
     for i < code.len {
       if code[i] == '$' && i + 1 < code.len && code[i + 1] == '{' {
         ms: usize = 0
-        if bytes.equal(sym.section, "resources") && lsp_match_prefix_sym(code, i + 2, "ref.", sym.name, &ms) {
+        if sym.section == "resources" && lsp_match_prefix_sym(code, i + 2, "ref.", sym.name, &ms) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
-        } else if bytes.equal(sym.section, "inputs") && lsp_match_prefix_sym(code, i + 2, "input.", sym.name, &ms) {
+        } else if sym.section == "inputs" && lsp_match_prefix_sym(code, i + 2, "input.", sym.name, &ms) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
-        } else if bytes.equal(sym.section, "data") && lsp_match_prefix_sym(code, i + 2, "data.", sym.name, &ms) {
+        } else if sym.section == "data" && lsp_match_prefix_sym(code, i + 2, "data.", sym.name, &ms) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
-        } else if bytes.equal(sym.section, "locals") && (lsp_match_prefix_sym(code, i + 2, "locals.", sym.name, &ms) || lsp_match_prefix_sym(code, i + 2, "local.", sym.name, &ms)) {
+        } else if sym.section == "locals" && (lsp_match_prefix_sym(code, i + 2, "locals.", sym.name, &ms) || lsp_match_prefix_sym(code, i + 2, "local.", sym.name, &ms)) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
-        } else if bytes.equal(sym.section, "modules") && lsp_match_prefix_sym(code, i + 2, "module.", sym.name, &ms) {
+        } else if sym.section == "modules" && lsp_match_prefix_sym(code, i + 2, "module.", sym.name, &ms) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
         }
         i += 2
@@ -3363,15 +3342,15 @@ fn lsp_collect_symbol_spans(
       }
       if code[i] == '$' && i + 1 < code.len && code[i + 1] != '{' {
         ms: usize = 0
-        if bytes.equal(sym.section, "locals") && lsp_match_prefix_sym(code, i + 1, "locals.", sym.name, &ms) {
+        if sym.section == "locals" && lsp_match_prefix_sym(code, i + 1, "locals.", sym.name, &ms) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
-        } else if bytes.equal(sym.section, "inputs") && lsp_match_prefix_sym(code, i + 1, "inputs.", sym.name, &ms) {
+        } else if sym.section == "inputs" && lsp_match_prefix_sym(code, i + 1, "inputs.", sym.name, &ms) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
-        } else if bytes.equal(sym.section, "resources") && lsp_match_prefix_sym(code, i + 1, "resources.", sym.name, &ms) {
+        } else if sym.section == "resources" && lsp_match_prefix_sym(code, i + 1, "resources.", sym.name, &ms) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
-        } else if bytes.equal(sym.section, "data") && lsp_match_prefix_sym(code, i + 1, "data.", sym.name, &ms) {
+        } else if sym.section == "data" && lsp_match_prefix_sym(code, i + 1, "data.", sym.name, &ms) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
-        } else if bytes.equal(sym.section, "modules") && lsp_match_prefix_sym(code, i + 1, "modules.", sym.name, &ms) {
+        } else if sym.section == "modules" && lsp_match_prefix_sym(code, i + 1, "modules.", sym.name, &ms) {
           lsp_push_span_unique(&spans, line0, ms, ms + sym.name.len)
         }
       }
@@ -3379,7 +3358,7 @@ fn lsp_collect_symbol_spans(
     }
 
     // Scan `depends_on = ...` for resource references
-    if bytes.equal(sym.section, "resources") {
+    if sym.section == "resources" {
       eq_idx := code.len
       for k in 0..code.len {
         if code[k] == '=' {
@@ -3387,13 +3366,13 @@ fn lsp_collect_symbol_spans(
           break
         }
       }
-      if eq_idx < code.len && bytes.equal(lsp_trim_ws(code[..eq_idx]), "depends_on") {
+      if eq_idx < code.len && lsp_trim_ws(code[..eq_idx]) == "depends_on" {
         k := eq_idx + 1
         for k < code.len {
           if lsp_is_sym_char(code[k]) {
             ws := k
             for k < code.len && lsp_is_sym_char(code[k]) { k += 1 }
-            if bytes.equal(code[ws..k], sym.name) {
+            if code[ws..k] == sym.name {
               lsp_push_span_unique(&spans, line0, ws, k)
             }
           } else {
@@ -3414,13 +3393,10 @@ fn lsp_handle_references(arena: *mem.Arena, server: *LspServer, params: *const j
   td := json.object_get(params, "textDocument")
   pos := json.object_get(params, "position")
   ctx := json.object_get(params, "context")
-  uri := json.get<[]const u8>(td, "uri") catch { return json.push_array(arena) }
+  uri := json.get<str>(td, "uri") catch { return json.push_array(arena) }
   line0 := json.get<usize>(pos, "line") catch 0
   col0 := json.get<usize>(pos, "character") catch 0
-  include_decl := true
-  if json.is_object(ctx) {
-    include_decl = json.get<bool>(ctx, "includeDeclaration") catch true
-  }
+  include_decl := if json.is_object(ctx) { json.get<bool>(ctx, "includeDeclaration") catch true } else { true }
   doc := lsp_find_doc(server, uri)
   locs := json.push_array(arena)
   if doc == nil || lsp_is_schema_uri(uri) { return locs }
@@ -3440,8 +3416,8 @@ fn lsp_handle_references(arena: *mem.Arena, server: *LspServer, params: *const j
 fn lsp_handle_rename(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   td := json.object_get(params, "textDocument")
   pos := json.object_get(params, "position")
-  uri := json.get<[]const u8>(td, "uri") catch { return json.push_null(arena) }
-  new_name := json.get<[]const u8>(params, "newName") catch { return json.push_null(arena) }
+  uri := json.get<str>(td, "uri") catch { return json.push_null(arena) }
+  new_name := json.get<str>(params, "newName") catch { return json.push_null(arena) }
   if new_name.len == 0 { return json.push_null(arena) }
   line0 := json.get<usize>(pos, "line") catch 0
   col0 := json.get<usize>(pos, "character") catch 0
@@ -3470,7 +3446,7 @@ fn lsp_handle_rename(arena: *mem.Arena, server: *LspServer, params: *const json.
 fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   td := json.object_get(params, "textDocument")
   pos := json.object_get(params, "position")
-  uri := json.get<[]const u8>(td, "uri") catch { return json.push_null(arena) }
+  uri := json.get<str>(td, "uri") catch { return json.push_null(arena) }
   line0 := json.get<usize>(pos, "line") catch 0
   col0 := json.get<usize>(pos, "character") catch 0
   doc := lsp_find_doc(server, uri)
@@ -3482,7 +3458,7 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
     rel := parse_schema_directive_path(trimmed)
     if rel.len > 0 {
       file_path := normalize_path(arena, uri_to_path(arena, uri))
-      gfrag: []const u8 = ""
+      gfrag: str = ""
       rel_base := schema_split_fragment(rel, &gfrag)
       target_path := resolve_relative_path(arena, file_path, rel_base)
       loc := json.push_object(arena)
@@ -3495,7 +3471,7 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
     data_prob: dcf.Problem
     _ = data_prob
     data_root := lsp_parse_data_doc(arena, server, uri, doc.text, &data_prob) catch nil
-    use_target: []const u8 = ""
+    use_target: str = ""
     if data_root != nil {
       use_target = lsp_find_data_use_path_on_line(data_root, line0 + 1)
     }
@@ -3545,10 +3521,8 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
     if field == nil { return json.push_null(arena) }
     target_path := dcf.rule_source_path(field)
     if target_path.len == 0 { target_path = headers[0].resolved_path }
-    l0: usize = 0
-    if field.line > 0 { l0 = field.line - 1 }
-    c0: usize = 0
-    if field.column > 0 { c0 = field.column - 1 }
+    l0: usize = if field.line > 0 { field.line - 1 } else { 0 }
+    c0: usize = if field.column > 0 { field.column - 1 } else { 0 }
     loc := json.push_object(arena)
     json.add_member(loc, "uri", json.push_string(arena, lsp_path_to_uri(arena, target_path)))
     json.add_member(loc, "range", lsp_make_range(arena, l0, c0, l0, c0 + field.name.len))
@@ -3560,7 +3534,7 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
   // Clicking on a `use <path>` or `extend <path>` line jumps to the imported schema file
   // (works even when another line in the schema has a parse/import error).
   target_line := line0 + 1
-  use_target: []const u8 = ""
+  use_target: str = ""
   if rules != nil {
     use_target = lsp_find_use_path_on_line(&rules.root, target_line)
     if use_target.len == 0 {
@@ -3592,25 +3566,22 @@ fn lsp_handle_definition(arena: *mem.Arena, server: *LspServer, params: *const j
   if word.len == 0 { return json.push_null(arena) }
   alias := find_schema_alias(rules.aliases, word)
   if alias == nil { return json.push_null(arena) }
-  alias_uri := uri
-  if alias.source_path.len > 0 { alias_uri = lsp_path_to_uri(arena, alias.source_path) }
-  l0: usize = 0
-  if alias.line > 0 { l0 = alias.line - 1 }
-  c0: usize = 0
-  if alias.column > 0 { c0 = alias.column - 1 }
+  alias_uri := if alias.source_path.len > 0 { lsp_path_to_uri(arena, alias.source_path) } else { uri }
+  l0: usize = if alias.line > 0 { alias.line - 1 } else { 0 }
+  c0: usize = if alias.column > 0 { alias.column - 1 } else { 0 }
   loc := json.push_object(arena)
   json.add_member(loc, "uri", json.push_string(arena, alias_uri))
   json.add_member(loc, "range", lsp_make_range(arena, l0, c0, l0, c0 + alias.name.len + 5))
   return loc
 }
 
-fn lsp_value_symbol_kind(k: dcf.Kind) []const u8 {
-  case k {
-    dcf.Kind.Table => { return "19" } // Object
-    dcf.Kind.List => { return "18" } // Array
-    dcf.Kind.String => { return "15" } // String
-    dcf.Kind.Bool => { return "17" } // Boolean
-    _ => { return "16" } // Number
+fn lsp_value_symbol_kind(k: dcf.Kind) str {
+  return case k {
+    dcf.Kind.Table => "19" // Object
+    dcf.Kind.List => "18" // Array
+    dcf.Kind.String => "15" // String
+    dcf.Kind.Bool => "17" // Boolean
+    _ => "16" // Number
   }
 }
 
@@ -3618,10 +3589,8 @@ fn lsp_build_data_symbols(arena: *mem.Arena, table: *const dcf.Value, out: *json
   m := table.first
   for m != nil {
     if !dcf.value_from_use(m) {
-      l0: usize = 0
-      if m.key_line > 0 { l0 = m.key_line - 1 } else if m.line > 0 { l0 = m.line - 1 }
-      c0: usize = 0
-      if m.key_column > 0 { c0 = m.key_column - 1 } else if m.column > 0 { c0 = m.column - 1 }
+      l0: usize = if m.key_line > 0 { m.key_line - 1 } else if m.line > 0 { m.line - 1 } else { 0 }
+      c0: usize = if m.key_column > 0 { m.key_column - 1 } else if m.column > 0 { m.column - 1 } else { 0 }
       sym := json.push_object(arena)
       json.add_member(sym, "name", json.push_string(arena, m.key))
       json.add_member(sym, "kind", json.push_number(arena, lsp_value_symbol_kind(m.kind)))
@@ -3642,10 +3611,8 @@ fn lsp_build_schema_rule_symbols(arena: *mem.Arena, fields: *const dcf.Rule, out
   f := fields
   for f != nil {
     if !dcf.rule_from_use(f) {
-      l0: usize = 0
-      if f.line > 0 { l0 = f.line - 1 }
-      c0: usize = 0
-      if f.column > 0 { c0 = f.column - 1 }
+      l0: usize = if f.line > 0 { f.line - 1 } else { 0 }
+      c0: usize = if f.column > 0 { f.column - 1 } else { 0 }
       sym := json.push_object(arena)
       json.add_member(sym, "name", json.push_string(arena, f.name))
       json.add_member(sym, "kind", json.push_number(arena, "8")) // Field
@@ -3665,7 +3632,7 @@ fn lsp_build_schema_rule_symbols(arena: *mem.Arena, fields: *const dcf.Rule, out
 fn lsp_handle_document_symbol(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   symbols := json.push_array(arena)
   td := json.object_get(params, "textDocument")
-  uri := json.get<[]const u8>(td, "uri") catch { return symbols }
+  uri := json.get<str>(td, "uri") catch { return symbols }
   doc := lsp_find_doc(server, uri)
   if doc == nil { return symbols }
   prob: dcf.Problem
@@ -3674,10 +3641,8 @@ fn lsp_handle_document_symbol(arena: *mem.Arena, server: *LspServer, params: *co
     a := rules.aliases
     for a != nil {
       if !a.from_use {
-        l0: usize = 0
-        if a.line > 0 { l0 = a.line - 1 }
-        c0: usize = 0
-        if a.column > 0 { c0 = a.column - 1 }
+        l0: usize = if a.line > 0 { a.line - 1 } else { 0 }
+        c0: usize = if a.column > 0 { a.column - 1 } else { 0 }
         sym := json.push_object(arena)
         json.add_member(sym, "name", json.push_string(arena, a.name))
         json.add_member(sym, "kind", json.push_number(arena, "26")) // TypeParameter
@@ -3698,19 +3663,18 @@ fn lsp_handle_document_symbol(arena: *mem.Arena, server: *LspServer, params: *co
 fn lsp_handle_formatting(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   edits := json.push_array(arena)
   td := json.object_get(params, "textDocument")
-  uri := json.get<[]const u8>(td, "uri") catch { return edits }
+  uri := json.get<str>(td, "uri") catch { return edits }
   doc := lsp_find_doc(server, uri)
   if doc == nil { return edits }
   prob: dcf.Problem
-  formatted: []const u8 = ""
   file_path := normalize_path(arena, uri_to_path(arena, uri))
   loader := lsp_make_schema_loader(server)
-  if lsp_is_schema_uri(uri) {
-    formatted = format_schema_with_loader(arena, doc.text, file_path, &loader, &prob) catch { return edits }
+  formatted := if lsp_is_schema_uri(uri) {
+    format_schema_with_loader(arena, doc.text, file_path, &loader, &prob) catch { return edits }
   } else {
-    formatted = format_data_with_loader(arena, doc.text, file_path, &loader, &prob) catch { return edits }
+    format_data_with_loader(arena, doc.text, file_path, &loader, &prob) catch { return edits }
   }
-  if bytes.equal(formatted, doc.text) { return edits }
+  if formatted == doc.text { return edits }
   line_count: usize = 0
   for byte in doc.text {
     if byte == '\n' { line_count += 1 }
@@ -3722,7 +3686,7 @@ fn lsp_handle_formatting(arena: *mem.Arena, server: *LspServer, params: *const j
   return edits
 }
 
-fn lsp_line_indent(line: []const u8) usize {
+fn lsp_line_indent(line: str) usize {
   n: usize = 0
   for n < line.len && line[n] == ' ' {
     n += 1
@@ -3730,7 +3694,7 @@ fn lsp_line_indent(line: []const u8) usize {
   return n
 }
 
-fn lsp_count_lines_end(text: []const u8, out_line: *usize, out_col: *usize) {
+fn lsp_count_lines_end(text: str, out_line: *usize, out_col: *usize) {
   line: usize = 0
   col: usize = 0
   for ch in text {
@@ -3748,7 +3712,7 @@ fn lsp_count_lines_end(text: []const u8, out_line: *usize, out_col: *usize) {
 fn lsp_handle_code_action(arena: *mem.Arena, server: *LspServer, params: *const json.Value) *json.Value {
   actions := json.push_array(arena)
   td := json.object_get(params, "textDocument")
-  uri := json.get<[]const u8>(td, "uri") catch { return actions }
+  uri := json.get<str>(td, "uri") catch { return actions }
   doc := lsp_find_doc(server, uri)
   if doc == nil { return actions }
   ctx := json.object_get(params, "context")
@@ -3786,7 +3750,7 @@ fn lsp_handle_code_action(arena: *mem.Arena, server: *LspServer, params: *const 
   if !json.is_array(diags) { return actions }
   for i in 0..json.count(diags) {
     d := json.at(diags, i)
-    msg := json.get<[]const u8>(d, "message") catch ""
+    msg := json.get<str>(d, "message") catch ""
     rng := json.object_get(d, "range")
     start := json.object_get(rng, "start")
     line0 := json.get<usize>(start, "line") catch 0
@@ -3794,14 +3758,14 @@ fn lsp_handle_code_action(arena: *mem.Arena, server: *LspServer, params: *const 
 
     // Quick-fix 1: quote bare word or numeric-like token.
     marker := "quote \""
-    idx := bytes.find(msg, marker) catch msg.len
+    idx := strings.find(msg, marker) catch msg.len
     if idx < msg.len {
       rest := msg[idx + marker.len..]
-      end_q := bytes.find_byte(rest, '"') catch rest.len
+      end_q := strings.find_byte(rest, '"') catch rest.len
       if end_q < rest.len {
         token := rest[..end_q]
         line := lsp_line_at(doc.text, line0)
-        pos := bytes.find(line, token) catch line.len
+        pos := strings.find(line, token) catch line.len
         if pos < line.len {
           edit := json.push_object(arena)
           json.add_member(edit, "range", lsp_make_range(arena, line0, pos, line0, pos + token.len))
@@ -3824,10 +3788,10 @@ fn lsp_handle_code_action(arena: *mem.Arena, server: *LspServer, params: *const 
 
     // Quick-fix 2: insert missing required key from schema.
     req_marker := "missing required key \""
-    ridx := bytes.find(msg, req_marker) catch msg.len
+    ridx := strings.find(msg, req_marker) catch msg.len
     if ridx < msg.len && rules != nil {
       rest := msg[ridx + req_marker.len..]
-      end_q := bytes.find_byte(rest, '"') catch rest.len
+      end_q := strings.find_byte(rest, '"') catch rest.len
       if end_q == 0 || end_q >= rest.len { continue }
       missing_key := rest[..end_q]
       line := lsp_line_at(doc.text, line0)
@@ -3836,7 +3800,7 @@ fn lsp_handle_code_action(arena: *mem.Arena, server: *LspServer, params: *const 
       scope_val := lsp_enclosing_value(doc.text, line0, col0, data_root)
       scope = lsp_narrow_union_scope(scope, scope_val)
       // If diagnostic points at a table key's line (`db {`), enter that table's rule.
-      open_brace := bytes.find_byte(line, '{') catch line.len
+      open_brace := strings.find_byte(line, '{') catch line.len
       if open_brace < line.len {
         k := lsp_trim_ws(line[..open_brace])
         if k.len > 0 && k[k.len - 1] == '=' { k = lsp_trim_ws(k[..k.len - 1]) }
@@ -3864,15 +3828,16 @@ fn lsp_handle_code_action(arena: *mem.Arena, server: *LspServer, params: *const 
         end_col: usize = 0
         lsp_count_lines_end(doc.text, &end_line, &end_col)
         snippet := generate_field_snippet(arena, field, 0)
-        new_text := snippet
-        if doc.text.len > 0 && doc.text[doc.text.len - 1] != '\n' {
-          new_text = strings.format(arena, "\n{}", snippet)
+        new_text := if doc.text.len > 0 && doc.text[doc.text.len - 1] != '\n' {
+          strings.format(arena, "\n{}", snippet)
+        } else {
+          snippet
         }
         json.add_member(edit, "range", lsp_make_range(arena, end_line, end_col, end_line, end_col))
         json.add_member(edit, "newText", json.push_string(arena, new_text))
       } else {
         base_indent := lsp_line_indent(line)
-        close_brace := bytes.find_byte(line, '}') catch line.len
+        close_brace := strings.find_byte(line, '}') catch line.len
         snippet := generate_field_snippet(arena, field, base_indent + 2)
         if open_brace < line.len && close_brace < line.len && close_brace > open_brace {
           out := strings.Builder{ arena: arena }
@@ -3881,7 +3846,7 @@ fn lsp_handle_code_action(arena: *mem.Arena, server: *LspServer, params: *const 
           for _ in 0..base_indent { strings.push(&out, " ") }
           strings.push(&out, "}")
           json.add_member(edit, "range", lsp_make_range(arena, line0, open_brace, line0, close_brace + 1))
-          json.add_member(edit, "newText", json.push_string(arena, strings.bytes(&out)))
+          json.add_member(edit, "newText", json.push_string(arena, strings.text(&out)))
         } else {
           json.add_member(edit, "range", lsp_make_range(arena, line0 + 1, 0, line0 + 1, 0))
           json.add_member(edit, "newText", json.push_string(arena, snippet))
@@ -3931,124 +3896,127 @@ pub fn run_lsp() i32 {
     raw := lsp_read_message(req_arena, &br)
     if raw.len == 0 { break }
     msg := json.parse(req_arena, raw) catch { continue }
-    method := json.get<[]const u8>(msg, "method") catch ""
+    method := json.get<str>(msg, "method") catch ""
     id := json.object_get(msg, "id")
     params := json.object_get(msg, "params")
-    if bytes.equal(method, "initialize") {
-      init_opts := json.object_get(params, "initializationOptions")
-      if json.is_object(init_opts) {
-        lsp_apply_prefixes_object(json.object_get(init_opts, "prefixes"))
-        lsp_apply_prefixes_object(json.object_get(init_opts, "schemaPrefixes"))
-        server.prefix_gen += 1
-      }
-      caps := json.push_object(req_arena)
-      json.add_member(caps, "textDocumentSync", json.push_number(req_arena, "1"))
-      json.add_member(caps, "hoverProvider", json.push_bool(req_arena, true))
-      json.add_member(caps, "definitionProvider", json.push_bool(req_arena, true))
-      json.add_member(caps, "referencesProvider", json.push_bool(req_arena, true))
-      json.add_member(caps, "renameProvider", json.push_bool(req_arena, true))
-      json.add_member(caps, "documentSymbolProvider", json.push_bool(req_arena, true))
-      json.add_member(caps, "documentFormattingProvider", json.push_bool(req_arena, true))
-      json.add_member(caps, "codeActionProvider", json.push_bool(req_arena, true))
-      comp := json.push_object(req_arena)
-      triggers := json.push_array(req_arena)
-      json.add(triggers, json.push_string(req_arena, " "))
-      json.add(triggers, json.push_string(req_arena, "="))
-      json.add(triggers, json.push_string(req_arena, ":"))
-      json.add(triggers, json.push_string(req_arena, "."))
-      json.add(triggers, json.push_string(req_arena, "$"))
-      json.add(triggers, json.push_string(req_arena, "/"))
-      json.add(triggers, json.push_string(req_arena, "@"))
-      json.add(triggers, json.push_string(req_arena, "|"))
-      json.add(triggers, json.push_string(req_arena, "["))
-      json.add(triggers, json.push_string(req_arena, "\""))
-      json.add_member(comp, "triggerCharacters", triggers)
-      json.add_member(caps, "completionProvider", comp)
-      info := json.push_object(req_arena)
-      json.add_member(info, "name", json.push_string(req_arena, "dcf-lsp"))
-      json.add_member(info, "version", json.push_string(req_arena, Version))
-      res := json.push_object(req_arena)
-      json.add_member(res, "capabilities", caps)
-      json.add_member(res, "serverInfo", info)
-      lsp_send_result(req_arena, id, res)
-    } else if bytes.equal(method, "workspace/didChangeConfiguration") {
-      settings := json.object_get(params, "settings")
-      if json.is_object(settings) {
-        lsp_apply_prefixes_object(json.object_get(settings, "prefixes"))
-        lsp_apply_prefixes_object(json.object_get(settings, "schemaPrefixes"))
-        dcf_sec := json.object_get(settings, "dcf")
-        if json.is_object(dcf_sec) {
-          lsp_apply_prefixes_object(json.object_get(dcf_sec, "prefixes"))
-          lsp_apply_prefixes_object(json.object_get(dcf_sec, "schemaPrefixes"))
+    case method {
+      "initialize" => {
+        init_opts := json.object_get(params, "initializationOptions")
+        if json.is_object(init_opts) {
+          lsp_apply_prefixes_object(json.object_get(init_opts, "prefixes"))
+          lsp_apply_prefixes_object(json.object_get(init_opts, "schemaPrefixes"))
+          server.prefix_gen += 1
         }
-        server.prefix_gen += 1
-        lsp_republish_all_docs(req_arena, &server)
+        caps := json.push_object(req_arena)
+        json.add_member(caps, "textDocumentSync", json.push_number(req_arena, "1"))
+        json.add_member(caps, "hoverProvider", json.push_bool(req_arena, true))
+        json.add_member(caps, "definitionProvider", json.push_bool(req_arena, true))
+        json.add_member(caps, "referencesProvider", json.push_bool(req_arena, true))
+        json.add_member(caps, "renameProvider", json.push_bool(req_arena, true))
+        json.add_member(caps, "documentSymbolProvider", json.push_bool(req_arena, true))
+        json.add_member(caps, "documentFormattingProvider", json.push_bool(req_arena, true))
+        json.add_member(caps, "codeActionProvider", json.push_bool(req_arena, true))
+        comp := json.push_object(req_arena)
+        triggers := json.push_array(req_arena)
+        json.add(triggers, json.push_string(req_arena, " "))
+        json.add(triggers, json.push_string(req_arena, "="))
+        json.add(triggers, json.push_string(req_arena, ":"))
+        json.add(triggers, json.push_string(req_arena, "."))
+        json.add(triggers, json.push_string(req_arena, "$"))
+        json.add(triggers, json.push_string(req_arena, "/"))
+        json.add(triggers, json.push_string(req_arena, "@"))
+        json.add(triggers, json.push_string(req_arena, "|"))
+        json.add(triggers, json.push_string(req_arena, "["))
+        json.add(triggers, json.push_string(req_arena, "\""))
+        json.add_member(comp, "triggerCharacters", triggers)
+        json.add_member(caps, "completionProvider", comp)
+        info := json.push_object(req_arena)
+        json.add_member(info, "name", json.push_string(req_arena, "dcf-lsp"))
+        json.add_member(info, "version", json.push_string(req_arena, Version))
+        res := json.push_object(req_arena)
+        json.add_member(res, "capabilities", caps)
+        json.add_member(res, "serverInfo", info)
+        lsp_send_result(req_arena, id, res)
       }
-    } else if bytes.equal(method, "shutdown") {
-      server.shutdown = true
-      lsp_send_result(req_arena, id, json.push_null(req_arena))
-    } else if bytes.equal(method, "exit") {
-      if server.shutdown { return 0 }
-      return 1
-    } else if bytes.equal(method, "textDocument/didOpen") {
-      td := json.object_get(params, "textDocument")
-      uri := json.get<[]const u8>(td, "uri") catch ""
-      text := json.get<[]const u8>(td, "text") catch ""
-      if uri.len > 0 {
-        lsp_set_doc(&server, uri, text)
-        lsp_publish_diagnostics(req_arena, &server, uri, text)
+      "workspace/didChangeConfiguration" => {
+        settings := json.object_get(params, "settings")
+        if json.is_object(settings) {
+          lsp_apply_prefixes_object(json.object_get(settings, "prefixes"))
+          lsp_apply_prefixes_object(json.object_get(settings, "schemaPrefixes"))
+          dcf_sec := json.object_get(settings, "dcf")
+          if json.is_object(dcf_sec) {
+            lsp_apply_prefixes_object(json.object_get(dcf_sec, "prefixes"))
+            lsp_apply_prefixes_object(json.object_get(dcf_sec, "schemaPrefixes"))
+          }
+          server.prefix_gen += 1
+          lsp_republish_all_docs(req_arena, &server)
+        }
       }
-    } else if bytes.equal(method, "textDocument/didChange") {
-      td := json.object_get(params, "textDocument")
-      uri := json.get<[]const u8>(td, "uri") catch ""
-      changes := json.object_get(params, "contentChanges")
-      if uri.len > 0 && json.is_array(changes) && json.count(changes) > 0 {
-        last := json.at(changes, json.count(changes) - 1)
-        text := json.get<[]const u8>(last, "text") catch ""
-        lsp_set_doc(&server, uri, text)
-        lsp_publish_diagnostics(req_arena, &server, uri, text)
-        if lsp_is_schema_uri(uri) { lsp_republish_open_data_docs(req_arena, &server, uri) }
+      "shutdown" => {
+        server.shutdown = true
+        lsp_send_result(req_arena, id, json.push_null(req_arena))
       }
-    } else if bytes.equal(method, "textDocument/didSave") {
-      td := json.object_get(params, "textDocument")
-      uri := json.get<[]const u8>(td, "uri") catch ""
-      doc := lsp_find_doc(&server, uri)
-      if doc != nil {
-        lsp_publish_diagnostics(req_arena, &server, uri, doc.text)
-        if lsp_is_schema_uri(uri) { lsp_republish_open_data_docs(req_arena, &server, uri) }
+      "exit" => {
+        return if server.shutdown { 0 } else { 1 }
       }
-    } else if bytes.equal(method, "textDocument/didClose") {
-      td := json.object_get(params, "textDocument")
-      uri := json.get<[]const u8>(td, "uri") catch ""
-      if uri.len > 0 {
-        lsp_remove_doc(&server, uri)
-        notif := json.push_object(req_arena)
-        json.add_member(notif, "jsonrpc", json.push_string(req_arena, "2.0"))
-        json.add_member(notif, "method", json.push_string(req_arena, "textDocument/publishDiagnostics"))
-        np := json.push_object(req_arena)
-        json.add_member(np, "uri", json.push_string(req_arena, uri))
-        json.add_member(np, "diagnostics", json.push_array(req_arena))
-        json.add_member(notif, "params", np)
-        lsp_write_message(req_arena, notif)
+      "textDocument/didOpen" => {
+        td := json.object_get(params, "textDocument")
+        uri := json.get<str>(td, "uri") catch ""
+        text := json.get<str>(td, "text") catch ""
+        if uri.len > 0 {
+          lsp_set_doc(&server, uri, text)
+          lsp_publish_diagnostics(req_arena, &server, uri, text)
+        }
       }
-    } else if bytes.equal(method, "textDocument/hover") {
-      lsp_send_result(req_arena, id, lsp_handle_hover(req_arena, &server, params))
-    } else if bytes.equal(method, "textDocument/completion") {
-      lsp_send_result(req_arena, id, lsp_handle_completion(req_arena, &server, params))
-    } else if bytes.equal(method, "textDocument/definition") {
-      lsp_send_result(req_arena, id, lsp_handle_definition(req_arena, &server, params))
-    } else if bytes.equal(method, "textDocument/references") {
-      lsp_send_result(req_arena, id, lsp_handle_references(req_arena, &server, params))
-    } else if bytes.equal(method, "textDocument/rename") {
-      lsp_send_result(req_arena, id, lsp_handle_rename(req_arena, &server, params))
-    } else if bytes.equal(method, "textDocument/documentSymbol") {
-      lsp_send_result(req_arena, id, lsp_handle_document_symbol(req_arena, &server, params))
-    } else if bytes.equal(method, "textDocument/formatting") {
-      lsp_send_result(req_arena, id, lsp_handle_formatting(req_arena, &server, params))
-    } else if bytes.equal(method, "textDocument/codeAction") {
-      lsp_send_result(req_arena, id, lsp_handle_code_action(req_arena, &server, params))
-    } else if !json.is_missing(id) {
-      lsp_send_result(req_arena, id, json.push_null(req_arena))
+      "textDocument/didChange" => {
+        td := json.object_get(params, "textDocument")
+        uri := json.get<str>(td, "uri") catch ""
+        changes := json.object_get(params, "contentChanges")
+        if uri.len > 0 && json.is_array(changes) && json.count(changes) > 0 {
+          last := json.at(changes, json.count(changes) - 1)
+          text := json.get<str>(last, "text") catch ""
+          lsp_set_doc(&server, uri, text)
+          lsp_publish_diagnostics(req_arena, &server, uri, text)
+          if lsp_is_schema_uri(uri) { lsp_republish_open_data_docs(req_arena, &server, uri) }
+        }
+      }
+      "textDocument/didSave" => {
+        td := json.object_get(params, "textDocument")
+        uri := json.get<str>(td, "uri") catch ""
+        doc := lsp_find_doc(&server, uri)
+        if doc != nil {
+          lsp_publish_diagnostics(req_arena, &server, uri, doc.text)
+          if lsp_is_schema_uri(uri) { lsp_republish_open_data_docs(req_arena, &server, uri) }
+        }
+      }
+      "textDocument/didClose" => {
+        td := json.object_get(params, "textDocument")
+        uri := json.get<str>(td, "uri") catch ""
+        if uri.len > 0 {
+          lsp_remove_doc(&server, uri)
+          notif := json.push_object(req_arena)
+          json.add_member(notif, "jsonrpc", json.push_string(req_arena, "2.0"))
+          json.add_member(notif, "method", json.push_string(req_arena, "textDocument/publishDiagnostics"))
+          np := json.push_object(req_arena)
+          json.add_member(np, "uri", json.push_string(req_arena, uri))
+          json.add_member(np, "diagnostics", json.push_array(req_arena))
+          json.add_member(notif, "params", np)
+          lsp_write_message(req_arena, notif)
+        }
+      }
+      "textDocument/hover" => { lsp_send_result(req_arena, id, lsp_handle_hover(req_arena, &server, params)) }
+      "textDocument/completion" => { lsp_send_result(req_arena, id, lsp_handle_completion(req_arena, &server, params)) }
+      "textDocument/definition" => { lsp_send_result(req_arena, id, lsp_handle_definition(req_arena, &server, params)) }
+      "textDocument/references" => { lsp_send_result(req_arena, id, lsp_handle_references(req_arena, &server, params)) }
+      "textDocument/rename" => { lsp_send_result(req_arena, id, lsp_handle_rename(req_arena, &server, params)) }
+      "textDocument/documentSymbol" => { lsp_send_result(req_arena, id, lsp_handle_document_symbol(req_arena, &server, params)) }
+      "textDocument/formatting" => { lsp_send_result(req_arena, id, lsp_handle_formatting(req_arena, &server, params)) }
+      "textDocument/codeAction" => { lsp_send_result(req_arena, id, lsp_handle_code_action(req_arena, &server, params)) }
+      _ => {
+        if !json.is_missing(id) {
+          lsp_send_result(req_arena, id, json.push_null(req_arena))
+        }
+      }
     }
   }
   return 0

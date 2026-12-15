@@ -1439,7 +1439,6 @@ def test_codegen():
         assert r_dyn.returncode == 0, f"dcf gen dyn failed:\n{r_dyn.stderr}"
 
         (dyn_proj / "main.dyn").write_text(
-            'use "core/bytes"\n'
             'use "dcf"\n'
             'use "heap/mem"\n'
             'use "std/console"\n'
@@ -1452,18 +1451,18 @@ def test_codegen():
             '    console.eprintln("parse failed: {}", dcf.format_error(arena, err))\n'
             "    return 1\n"
             "  }\n"
-            '  if !bytes.equal(cfg.name, "demo") || cfg.port != 8080 || !cfg.enabled { return 2 }\n'
+            '  if cfg.name != "demo" || cfg.port != 8080 || !cfg.enabled { return 2 }\n'
             "  if cfg.timeout.ns != 5000000000 || cfg.max_body.bytes != 4194304 { return 3 }\n"
             "  if cfg.routes.len != 2 || cfg.routes[0].method != Method.GET || cfg.routes[1].method != Method.POST { return 4 }\n"
             "  ok_storage := false\n"
             "  case cfg.storage {\n"
             "    AppConfigStorage.S3(s3) => {\n"
-            '      ok_storage = bytes.equal(s3.bucket, "uploads") && s3.region != nil && bytes.equal(s3.region.*, "us-east-1")\n'
+            '      ok_storage = s3.bucket == "uploads" && s3.region != nil && s3.region.* == "us-east-1"\n'
             "    }\n"
             "    _ => {}\n"
             "  }\n"
             "  if !ok_storage { return 5 }\n"
-            '  if cfg.env == nil || cfg.env.*.len != 1 || !bytes.equal(cfg.env.*[0].key, "MODE") { return 6 }\n'
+            '  if cfg.env == nil || cfg.env.*.len != 1 || cfg.env.*[0].key != "MODE" { return 6 }\n'
             '  if cfg.extra == nil || dcf.int64(dcf.get(cfg.extra, "k")) != 42 { return 7 }\n'
             "\n"
             "  // Unit variant of tagged union\n"

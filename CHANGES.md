@@ -1,5 +1,12 @@
 # Changes
 
+## 0.16.0
+
+- **Dyn preview 75 & `str` API:** migrated the pure-Dyn SDK (`dyn/dcf`), `dcf`
+  CLI/LSP, and docs site generator to Dyn `0.1.0-preview.75`, using `str` across
+  text APIs, `json.parse_borrowed`, anonymous struct literals (`.{...}`), and
+  expression `if`/`case`. Requires Dyn `0.1.0-preview.75+` and `kit v0.9.0`.
+
 ## 0.15.0
 
 - **Dyn preview 71:** the Dyn SDK (`dyn/dcf`), the `dcf` tool and the docs

@@ -67,7 +67,7 @@ class PageInspector(HTMLParser):
 
 def current_version():
     text = (ROOT / "dyn/main.dyn").read_text(encoding="utf-8")
-    m = re.search(r'const Version:\s*\[\]const u8\s*=\s*"([^"]+)"', text)
+    m = re.search(r'const Version:\s*(?:str|\[\]const u8)\s*=\s*"([^"]+)"', text)
     assert m, "could not find Version constant in dyn/main.dyn"
     return m.group(1)
 

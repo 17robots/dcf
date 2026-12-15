@@ -1827,7 +1827,7 @@ fn lsp_schema_preview(arena: *mem.Arena, label: str, rules: *const dcf.Schema) s
     a = a.next
   }
   if total > shown {
-    strings.push(&out, strings.format(arena, "// ... {} more\n", total - shown))
+    strings.push_format(&out, "// ... {} more\n", total - shown)
   }
   strings.push(&out, "```")
   return strings.text(&out)
@@ -1874,7 +1874,7 @@ fn lsp_data_preview(arena: *mem.Arena, server: *LspServer, label: str, target_pa
       m = m.next
     }
     if total > shown {
-      strings.push(&out, strings.format(arena, "// ... {} more keys\n", total - shown))
+      strings.push_format(&out, "// ... {} more keys\n", total - shown)
     }
     strings.push(&out, "```")
   }
@@ -2932,12 +2932,11 @@ fn lsp_complete_dollar_ref(arena: *mem.Arena, items: *json.Value, rhs: str, data
     target = lsp_walk_dotted_value(data_root, parent_path)
     if (target == nil || target.kind != dcf.Kind.Table) && is_interp {
       // Friendly template aliases (`${input.*}` -> `inputs`, `${ref.*}` -> `resources`, `${module.*}` -> `modules`)
-      if parent_path == "input" {
-        target = dcf.get(data_root, "inputs")
-      } else if parent_path == "ref" {
-        target = dcf.get(data_root, "resources")
-      } else if parent_path == "module" {
-        target = dcf.get(data_root, "modules")
+      case parent_path {
+        "input" => { target = dcf.get(data_root, "inputs") }
+        "ref" => { target = dcf.get(data_root, "resources") }
+        "module" => { target = dcf.get(data_root, "modules") }
+        _ => {}
       }
     }
   }

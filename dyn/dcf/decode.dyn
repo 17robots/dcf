@@ -214,7 +214,7 @@ fn decode_into(decoder: *Checker, value: *const Value, rule: *const Rule, type_i
     TypeKind.Slice => {
       element := info_of(info.element_id, address)
       if element.kind == TypeKind.Integer && element.size == 1 && value.kind == Kind.String {
-        #cast(*[]const u8, address).* = #cast([]const u8, value.text)
+        #cast(*[]const u8, address).* = value.text
         return
       }
       if value.kind == Kind.Table && is_map_entry_struct(element) {
@@ -254,7 +254,7 @@ fn decode_map_entries(decoder: *Checker, value: *const Value, rule: *const Rule,
     if key_is_str {
       #cast(*str, slot + key_off).* = member.key
     } else {
-      #cast(*[]const u8, slot + key_off).* = #cast([]const u8, member.key)
+      #cast(*[]const u8, slot + key_off).* = member.key
     }
     push_segment(decoder, member.key, 0, false)
     try decode_into(decoder, member, val_rule, val_tid, slot + val_off)
@@ -333,7 +333,7 @@ fn decode_enum(decoder: *Checker, value: *const Value, info: TypeInfo, address: 
 fn find_struct_field(info: TypeInfo, slots_small: []const u16, slots_large: []const usize, name: str) isize {
   if slots_small.len > 0 {
     mask := slots_small.len - 1
-    pos := #cast(usize, hash.fnv1a64(#cast([]const u8, name))) & mask
+    pos := #cast(usize, hash.fnv1a64(name)) & mask
     for {
       idx := slots_small[pos]
       if idx == 0 { return -1 }
@@ -344,7 +344,7 @@ fn find_struct_field(info: TypeInfo, slots_small: []const u16, slots_large: []co
   }
   if slots_large.len > 0 {
     mask := slots_large.len - 1
-    pos := #cast(usize, hash.fnv1a64(#cast([]const u8, name))) & mask
+    pos := #cast(usize, hash.fnv1a64(name)) & mask
     for {
       idx := slots_large[pos]
       if idx == 0 { return -1 }

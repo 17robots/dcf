@@ -269,7 +269,7 @@ fn load_data_import(state: *Parser, import_path: str, use_line: usize, use_col: 
 // Checks that the text is UTF-8 and steps over a byte order mark.
 fn begin(state: *Parser) !Err {
   source := state.source
-  valid := utf8.valid_prefix(#cast([]const u8, source))
+  valid := utf8.valid_prefix(source)
   if valid < source.len {
     for i in 0..valid {
       if source[i] == '\n' {
@@ -293,7 +293,7 @@ fn column_of(state: *Parser, offset: usize) usize {
     state.col = 1
   }
   if offset > state.col_at {
-    state.col += utf8.codepoint_count(#cast([]const u8, state.source[state.col_at..offset]))
+    state.col += utf8.codepoint_count(state.source[state.col_at..offset])
     state.col_at = offset
   }
   return state.col
@@ -1078,7 +1078,7 @@ fn number(state: *Parser) *Value!Err {
     } else {
       out := mem.push_bytes(state.arena, length + suffix.len)
       _ = slice.copy(out, clean_text)
-      _ = slice.copy(out[length..], #cast([]const u8, suffix))
+      _ = slice.copy(out[length..], suffix)
       value.text = #cast(str, out)
     }
     return value
@@ -1087,69 +1087,35 @@ fn number(state: *Parser) *Value!Err {
 }
 
 fn unit_factor(suffix: str, kind_out: *Kind) u64 {
-  if suffix == "ns" {
+  dur: u64 = case suffix {
+    "ns" => 1
+    "us" => 1000
+    "ms" => 1000000
+    "s" => 1000000000
+    "m" => 60000000000
+    "h" => 3600000000000
+    "d" => 86400000000000
+    _ => 0
+  }
+  if dur != 0 {
     kind_out.* = Kind.Duration
-    return 1
+    return dur
   }
-  if suffix == "us" {
-    kind_out.* = Kind.Duration
-    return 1000
+  sz: u64 = case suffix {
+    "B" => 1
+    "KB" => 1000
+    "MB" => 1000000
+    "GB" => 1000000000
+    "TB" => 1000000000000
+    "KiB" => 1024
+    "MiB" => 1048576
+    "GiB" => 1073741824
+    "TiB" => 1099511627776
+    _ => 0
   }
-  if suffix == "ms" {
-    kind_out.* = Kind.Duration
-    return 1000000
-  }
-  if suffix == "s" {
-    kind_out.* = Kind.Duration
-    return 1000000000
-  }
-  if suffix == "m" {
-    kind_out.* = Kind.Duration
-    return 60000000000
-  }
-  if suffix == "h" {
-    kind_out.* = Kind.Duration
-    return 3600000000000
-  }
-  if suffix == "d" {
-    kind_out.* = Kind.Duration
-    return 86400000000000
-  }
-  if suffix == "B" {
+  if sz != 0 {
     kind_out.* = Kind.Size
-    return 1
-  }
-  if suffix == "KB" {
-    kind_out.* = Kind.Size
-    return 1000
-  }
-  if suffix == "MB" {
-    kind_out.* = Kind.Size
-    return 1000000
-  }
-  if suffix == "GB" {
-    kind_out.* = Kind.Size
-    return 1000000000
-  }
-  if suffix == "TB" {
-    kind_out.* = Kind.Size
-    return 1000000000000
-  }
-  if suffix == "KiB" {
-    kind_out.* = Kind.Size
-    return 1024
-  }
-  if suffix == "MiB" {
-    kind_out.* = Kind.Size
-    return 1048576
-  }
-  if suffix == "GiB" {
-    kind_out.* = Kind.Size
-    return 1073741824
-  }
-  if suffix == "TiB" {
-    kind_out.* = Kind.Size
-    return 1099511627776
+    return sz
   }
   return 0
 }

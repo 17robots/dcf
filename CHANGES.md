@@ -1,5 +1,11 @@
 # Changes
 
+## 0.17.0
+
+- **Dyn preview 76:** adopted one-way `str` → `[]const u8` coercion, zero-allocation
+  `strings.push_format` across `dcf gen`/`lsp`/`main`, string `case` dispatch, and `kit v0.10.0`.
+  Requires Dyn `0.1.0-preview.76+`.
+
 ## 0.16.0
 
 - **Dyn preview 75 & `str` API:** migrated the pure-Dyn SDK (`dyn/dcf`), `dcf`

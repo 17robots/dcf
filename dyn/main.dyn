@@ -18,7 +18,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: str = "0.16.0"
+const Version: str = "0.17.0"
 const MaxFile: usize = 64 * mem.MiB
 
 struct SchemaPrefixEntry {
@@ -1036,33 +1036,33 @@ fn cmd_resolve(arena: *mem.Arena, arguments: []str) i32 {
   i: usize = 0
   for i < arguments.len {
     arg := arguments[i]
-    if arg == "--schema" {
-      if i + 1 >= arguments.len || schema_count >= 32 { return usage() }
-      schema_paths[schema_count] = arguments[i + 1]
-      schema_count += 1
-      i += 2
-      continue
+    case arg {
+      "--schema" => {
+        if i + 1 >= arguments.len || schema_count >= 32 { return usage() }
+        schema_paths[schema_count] = arguments[i + 1]
+        schema_count += 1
+        i += 2
+      }
+      "--no-schema" => {
+        no_schema = true
+        i += 1
+      }
+      "--defaults" => {
+        with_defaults = true
+        i += 1
+      }
+      "--schema-file" => {
+        as_schema = true
+        i += 1
+      }
+      _ => {
+        if arg.len > 1 && arg[0] == '-' { return usage() }
+        if file_count >= 64 { return usage() }
+        files[file_count] = arg
+        file_count += 1
+        i += 1
+      }
     }
-    if arg == "--no-schema" {
-      no_schema = true
-      i += 1
-      continue
-    }
-    if arg == "--defaults" {
-      with_defaults = true
-      i += 1
-      continue
-    }
-    if arg == "--schema-file" {
-      as_schema = true
-      i += 1
-      continue
-    }
-    if arg.len > 1 && arg[0] == '-' { return usage() }
-    if file_count >= 64 { return usage() }
-    files[file_count] = arg
-    file_count += 1
-    i += 1
   }
   if file_count == 0 { return usage() }
   problem: dcf.Problem
@@ -1160,55 +1160,51 @@ fn cmd_init(arena: *mem.Arena, arguments: []str) i32 {
   i: usize = 0
   for i < arguments.len {
     arg := arguments[i]
-    if arg == "-o" || arg == "--output" {
-      if i + 1 >= arguments.len || output_path.len > 0 { return usage() }
-      output_path = arguments[i + 1]
-      i += 2
-      continue
+    case arg {
+      "-o", "--output" => {
+        if i + 1 >= arguments.len || output_path.len > 0 { return usage() }
+        output_path = arguments[i + 1]
+        i += 2
+      }
+      "--schema-path" => {
+        if i + 1 >= arguments.len || custom_header.len > 0 { return usage() }
+        custom_header = arguments[i + 1]
+        i += 2
+      }
+      "--force", "-f" => {
+        force = true
+        i += 1
+      }
+      "--no-optional", "--exclude-optional" => {
+        opts.optional_mode = OptionalMode.Exclude
+        i += 1
+      }
+      "--include-optional" => {
+        opts.optional_mode = OptionalMode.Include
+        i += 1
+      }
+      "--minimal" => {
+        opts.minimal = true
+        i += 1
+      }
+      "--no-comments" => {
+        opts.comments = false
+        i += 1
+      }
+      "--no-schema-header" => {
+        no_header = true
+        i += 1
+      }
+      _ => {
+        if arg.len > 1 && arg[0] == '-' { return usage() }
+        if schema_path.len == 0 {
+          schema_path = arg
+          i += 1
+        } else {
+          return usage()
+        }
+      }
     }
-    if arg == "--schema-path" {
-      if i + 1 >= arguments.len || custom_header.len > 0 { return usage() }
-      custom_header = arguments[i + 1]
-      i += 2
-      continue
-    }
-    if arg == "--force" || arg == "-f" {
-      force = true
-      i += 1
-      continue
-    }
-    if arg == "--no-optional" || arg == "--exclude-optional" {
-      opts.optional_mode = OptionalMode.Exclude
-      i += 1
-      continue
-    }
-    if arg == "--include-optional" {
-      opts.optional_mode = OptionalMode.Include
-      i += 1
-      continue
-    }
-    if arg == "--minimal" {
-      opts.minimal = true
-      i += 1
-      continue
-    }
-    if arg == "--no-comments" {
-      opts.comments = false
-      i += 1
-      continue
-    }
-    if arg == "--no-schema-header" {
-      no_header = true
-      i += 1
-      continue
-    }
-    if arg.len > 1 && arg[0] == '-' { return usage() }
-    if schema_path.len == 0 {
-      schema_path = arg
-      i += 1
-      continue
-    }
-    return usage()
   }
   if schema_path.len == 0 { return usage() }
   problem: dcf.Problem
@@ -1246,18 +1242,19 @@ fn cmd_fmt(arena: *mem.Arena, arguments: []str) i32 {
   force_schema := false
   path: str = ""
   for arg in arguments {
-    if arg == "--check" {
-      check_only = true
-    } else if arg == "--write" || arg == "-w" {
-      write_back = true
-    } else if arg == "--schema" {
-      force_schema = true
-    } else if arg.len > 1 && arg[0] == '-' {
-      return usage()
-    } else if path.len == 0 {
-      path = arg
-    } else {
-      return usage()
+    case arg {
+      "--check" => { check_only = true }
+      "--write", "-w" => { write_back = true }
+      "--schema" => { force_schema = true }
+      _ => {
+        if arg.len > 1 && arg[0] == '-' {
+          return usage()
+        } else if path.len == 0 {
+          path = arg
+        } else {
+          return usage()
+        }
+      }
     }
   }
   if path.len == 0 { path = "-" }
@@ -1309,29 +1306,37 @@ fn cmd_gen(arena: *mem.Arena, arguments: []str) i32 {
   i: usize = 1
   for i < arguments.len {
     arg := arguments[i]
-    if arg == "-o" || arg == "--output" {
-      if i + 1 >= arguments.len { return usage() }
-      out_path = arguments[i + 1]
-      i += 2
-    } else if arg == "--root" {
-      if i + 1 >= arguments.len { return usage() }
-      root_name = arguments[i + 1]
-      i += 2
-    } else if arg == "--prefix" {
-      if i + 1 >= arguments.len { return usage() }
-      prefix = arguments[i + 1]
-      i += 2
-    } else if arg == "--dcf-import" {
-      if i + 1 >= arguments.len { return usage() }
-      dcf_import = arguments[i + 1]
-      i += 2
-    } else if arg.len > 1 && arg[0] == '-' {
-      return usage()
-    } else if schema_path.len == 0 {
-      schema_path = arg
-      i += 1
-    } else {
-      return usage()
+    case arg {
+      "-o", "--output" => {
+        if i + 1 >= arguments.len { return usage() }
+        out_path = arguments[i + 1]
+        i += 2
+      }
+      "--root" => {
+        if i + 1 >= arguments.len { return usage() }
+        root_name = arguments[i + 1]
+        i += 2
+      }
+      "--prefix" => {
+        if i + 1 >= arguments.len { return usage() }
+        prefix = arguments[i + 1]
+        i += 2
+      }
+      "--dcf-import" => {
+        if i + 1 >= arguments.len { return usage() }
+        dcf_import = arguments[i + 1]
+        i += 2
+      }
+      _ => {
+        if arg.len > 1 && arg[0] == '-' {
+          return usage()
+        } else if schema_path.len == 0 {
+          schema_path = arg
+          i += 1
+        } else {
+          return usage()
+        }
+      }
     }
   }
   if schema_path.len == 0 { return usage() }
@@ -1421,10 +1426,10 @@ fn cmd_prefixes(arena: *mem.Arena, arguments: []str) i32 {
           for m != nil {
             if m.kind == dcf.Kind.String && m.key.len > 0 {
               if m.key == name {
-                strings.push(&out, strings.format(arena, "{} = \"{}\"\n", name, dir))
+                strings.push_format(&out, "{} = \"{}\"\n", name, dir)
                 wrote = true
               } else {
-                strings.push(&out, strings.format(arena, "{} = \"{}\"\n", m.key, m.text))
+                strings.push_format(&out, "{} = \"{}\"\n", m.key, m.text)
               }
             }
             m = m.next
@@ -1433,7 +1438,7 @@ fn cmd_prefixes(arena: *mem.Arena, arguments: []str) i32 {
       }
     }
     if !wrote {
-      strings.push(&out, strings.format(arena, "{} = \"{}\"\n", name, dir))
+      strings.push_format(&out, "{} = \"{}\"\n", name, dir)
     }
     fs.write_text(reg, strings.text(&out)) catch err {
       console.eprintln("dcf: cannot write {}: {}", reg, err)
@@ -1460,7 +1465,7 @@ fn cmd_prefixes(arena: *mem.Arena, arguments: []str) i32 {
         m := tree.first
         for m != nil {
           if m.kind == dcf.Kind.String && m.key.len > 0 && m.key != name {
-            strings.push(&out, strings.format(arena, "{} = \"{}\"\n", m.key, m.text))
+            strings.push_format(&out, "{} = \"{}\"\n", m.key, m.text)
           }
           m = m.next
         }

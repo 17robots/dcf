@@ -4,9 +4,9 @@ version = 1
 packages {
   kit {
     git = "https://github.com/17robots/kit"
-    rev = "v0.9.0"
+    rev = "v0.10.0"
     dir = "dyn/kit"
-    commit = "a3be18ffe9b4dc868ed7f22162d4731cc4a4c350"
-    hash = "sha256:0853acdbe5ad594f15005108f3d30868b337d6a60d3bb0961867ad54f623b859"
+    commit = "f346fe5d354b6ebb267afbc3a4c69b0b4b1fe749"
+    hash = "sha256:796faf381fc88533501f5cf8d5a833b5da3e1d69ac670d9fcea1ffb009b5a80c"
   }
 }

@@ -39,12 +39,12 @@ const PathOverrides: [2]kitsite.PathRule = [
 
 fn read_dcf_version(arena: *mem.Arena, root: str) str {
   raw := fs.read_text(arena, path.join(arena, root, "dyn/main.dyn")) catch {
-    return "0.16.0"
+    return "0.17.0"
   }
   needle := "const Version: str = \""
-  at := strings.find(raw, needle) catch { return "0.16.0" }
+  at := strings.find(raw, needle) catch { return "0.17.0" }
   rest := raw[at + needle.len..]
-  close := strings.find_byte(rest, '"') catch { return "0.16.0" }
+  close := strings.find_byte(rest, '"') catch { return "0.17.0" }
   return strings.clone(arena, rest[..close])
 }
 
@@ -93,7 +93,7 @@ fn render_home(o: *kitsite.Out, site: *const kitsite.Site) {
   kitsite.raw(o, "</div>\n</div>\n</section>\n")
 
   kitsite.raw(o, "<section class=\"band band-ecosystem\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">SDKs &amp; Ecosystem</h2>\n<p class=\"band-sub\">Two differentially-fuzzed implementations (Dyn and single-header C99) guaranteed to agree on every input.</p>\n<div class=\"eco-grid\">\n")
-  kitsite.eco_card(o, "docs/dyn-sdk.html", "Pure Dyn", "Dyn SDK (dyn/dcf)", "Parse straight into Dyn structs with dcf.parse<T>, encode back with dcf.encode<T>, derive schemas with dcf.schema_of<T>, or generate code with dcf gen dyn.", "Zero C deps · Dyn 0.1.0-preview.75+")
+  kitsite.eco_card(o, "docs/dyn-sdk.html", "Pure Dyn", "Dyn SDK (dyn/dcf)", "Parse straight into Dyn structs with dcf.parse<T>, encode back with dcf.encode<T>, derive schemas with dcf.schema_of<T>, or generate code with dcf gen dyn.", "Zero C deps · Dyn 0.1.0-preview.76+")
   kitsite.eco_card(o, "docs/c-sdk.html", "Single Header", "C99 SDK (c/dcf.h)", "Drop one MIT-licensed C99 header into any C/C++/FFI project for parsing, schema validation, dcf_write serialization, and typed structs via dcf gen c.", "C99 · ASan/UBSan verified")
   kitsite.eco_card(o, "docs/editors.html", "Editors", "LSP & Grammars", "Built into DNA Editor and dyn-editors (VS Code, Zed, Helix, Neovim), plus Highlight.js, PrismJS, Chroma, Pygments, Shiki, and bat.", "dcf lsp · tree-sitter-dcf")
   kitsite.raw(o, "</div>\n</div>\n</section>\n")

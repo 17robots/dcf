@@ -137,7 +137,7 @@ fn rule_set_source_path(arena: *mem.Arena, r: *Rule, path: str) {
 
 fn rule_index_insert_raw(slots: []*Rule, r: *Rule) {
   mask := slots.len - 1
-  pos := #cast(usize, hash.fnv1a64(#cast([]const u8, r.name))) & mask
+  pos := #cast(usize, hash.fnv1a64(r.name)) & mask
   for {
     cur := slots[pos]
     if cur == nil {
@@ -154,7 +154,7 @@ fn rule_index_insert_raw(slots: []*Rule, r: *Rule) {
 
 fn rule_index_lookup(idx: *const RuleIndex, key: str) *Rule {
   mask := idx.slots.len - 1
-  pos := #cast(usize, hash.fnv1a64(#cast([]const u8, key))) & mask
+  pos := #cast(usize, hash.fnv1a64(key)) & mask
   for {
     cur := idx.slots[pos]
     if cur == nil { return nil }
@@ -562,23 +562,27 @@ pub fn type_name(accepts: Type) str {
 
 fn type_named(name: str, found: *bool) Type {
   found.* = true
-  if name == "string" { return Type.String }
-  if name == "bool" { return Type.Bool }
-  if name == "int" || name == "i64" || name == "isize" { return Type.I64 }
-  if name == "i8" { return Type.I8 }
-  if name == "i16" { return Type.I16 }
-  if name == "i32" { return Type.I32 }
-  if name == "u8" { return Type.U8 }
-  if name == "u16" { return Type.U16 }
-  if name == "u32" { return Type.U32 }
-  if name == "u64" || name == "usize" { return Type.U64 }
-  if name == "float" || name == "f64" { return Type.F64 }
-  if name == "f32" { return Type.F32 }
-  if name == "duration" { return Type.Duration }
-  if name == "size" { return Type.Size }
-  if name == "any" { return Type.Any }
-  found.* = false
-  return Type.String
+  return case name {
+    "string" => Type.String
+    "bool" => Type.Bool
+    "int", "i64", "isize" => Type.I64
+    "i8" => Type.I8
+    "i16" => Type.I16
+    "i32" => Type.I32
+    "u8" => Type.U8
+    "u16" => Type.U16
+    "u32" => Type.U32
+    "u64", "usize" => Type.U64
+    "float", "f64" => Type.F64
+    "f32" => Type.F32
+    "duration" => Type.Duration
+    "size" => Type.Size
+    "any" => Type.Any
+    _ => {
+      found.* = false
+      break Type.String
+    }
+  }
 }
 
 fn find_alias(aliases: *const Alias, name: str) *const Alias {
@@ -998,14 +1002,13 @@ fn parse_type_alias(state: *Parser, checker: *Checker, aliases_head: **Alias, al
       state.at += 1
     }
     mod_name := state.source[wstart..state.at]
-    if mod_name == "min" || mod_name == "max" {
-      try parse_limit(state, checker, rule, mod_name, word_line, word_column)
-    } else if mod_name == "format" {
-      try parse_format(state, checker, rule, word_line, word_column)
-    } else if mod_name == "required" {
-      try complain(checker, word_line, word_column, "a type alias cannot be required")
-    } else {
-      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", mod_name))
+    case mod_name {
+      "min", "max" => { try parse_limit(state, checker, rule, mod_name, word_line, word_column) }
+      "format" => { try parse_format(state, checker, rule, word_line, word_column) }
+      "required" => { try complain(checker, word_line, word_column, "a type alias cannot be required") }
+      _ => {
+        try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", mod_name))
+      }
     }
   }
   try validate(checker, rule)
@@ -1167,15 +1170,16 @@ fn type_member(state: *Parser, checker: *Checker, siblings: *const RuleFieldList
       state.at += 1
     }
     name := state.source[start..state.at]
-    if name == "min" || name == "max" {
-      try parse_limit(state, checker, rule, name, word_line, word_column)
-    } else if name == "format" {
-      try parse_format(state, checker, rule, word_line, word_column)
-    } else if name == "required" {
-      try failure_at(state, word_line, word_column,
-        "keys are required by default in DCF 0.3; use key?: TYPE for optional (dcf migrate-schema converts 0.1/0.2 schemas)")
-    } else {
-      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", name))
+    case name {
+      "min", "max" => { try parse_limit(state, checker, rule, name, word_line, word_column) }
+      "format" => { try parse_format(state, checker, rule, word_line, word_column) }
+      "required" => {
+        try failure_at(state, word_line, word_column,
+          "keys are required by default in DCF 0.3; use key?: TYPE for optional (dcf migrate-schema converts 0.1/0.2 schemas)")
+      }
+      _ => {
+        try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", name))
+      }
     }
   }
   if optional && rule.default != nil {
@@ -1213,14 +1217,13 @@ fn parse_map_key(state: *Parser, checker: *Checker, aliases: *Alias, imp: *Impor
       state.at += 1
     }
     name := state.source[start..state.at]
-    if name == "required" {
-      try complain(checker, word_line, word_column, "a map key cannot be required")
-    } else if name == "min" || name == "max" {
-      try parse_limit(state, checker, key_rule, name, word_line, word_column)
-    } else if name == "format" {
-      try parse_format(state, checker, key_rule, word_line, word_column)
-    } else {
-      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", name))
+    case name {
+      "required" => { try complain(checker, word_line, word_column, "a map key cannot be required") }
+      "min", "max" => { try parse_limit(state, checker, key_rule, name, word_line, word_column) }
+      "format" => { try parse_format(state, checker, key_rule, word_line, word_column) }
+      _ => {
+        try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", name))
+      }
     }
   }
   if peek(state) != ')' {
@@ -1263,14 +1266,13 @@ fn parse_container(state: *Parser, checker: *Checker, aliases: *Alias, is_map: b
       state.at += 1
     }
     name := state.source[start..state.at]
-    if name == "required" {
-      try complain(checker, word_line, word_column, strings.format(checker.arena, "{} cannot be required", what))
-    } else if name == "min" || name == "max" {
-      try parse_limit(state, checker, inner, name, word_line, word_column)
-    } else if name == "format" {
-      try parse_format(state, checker, inner, word_line, word_column)
-    } else {
-      try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", name))
+    case name {
+      "required" => { try complain(checker, word_line, word_column, strings.format(checker.arena, "{} cannot be required", what)) }
+      "min", "max" => { try parse_limit(state, checker, inner, name, word_line, word_column) }
+      "format" => { try parse_format(state, checker, inner, word_line, word_column) }
+      _ => {
+        try failure_at(state, word_line, word_column, strings.format(state.arena, "unknown modifier \"{}\": expected min, max, or format", name))
+      }
     }
   }
   if peek(state) != close {
@@ -2092,7 +2094,7 @@ fn check_value(checker: *Checker, value: *const Value, rule: *const Rule) !Err {
         return
       }
       if rule.min != nil || rule.max != nil {
-        amount := count_value(utf8.codepoint_count(#cast([]const u8, value.text)))
+        amount := count_value(utf8.codepoint_count(value.text))
         try check_limits(checker, value, rule, &amount, "the length")
       }
       if rule.format != Format.None && !check_format(rule.format, value.text) {

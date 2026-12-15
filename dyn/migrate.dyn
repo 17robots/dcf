@@ -620,40 +620,45 @@ fn emit_type(migration: *Migration, rule: *const dcf.Value, indent: usize, path:
   }
   if !dcf.is_missing(one_of) {
     try emit_choice(migration, one_of, name, path)
-  } else if name == "table" {
-    if !dcf.is_missing(fields) && fields.kind != dcf.Kind.Table {
-      try complain(migration, fields.line, fields.column, path, "fields is a table of rules")
-    }
-    if dcf.length(fields) == 0 {
-      put(migration, "{}")
-    } else {
-      put(migration, "{\n")
-      member := fields.first
-      first := true
-      for member != nil {
-        try emit_rule(migration, member, indent + 2, path, first, false)
-        first = false
-        member = member.next
-      }
-      put_indent(migration, indent)
-      put(migration, "}")
-    }
-  } else if name == "list" {
-    if dcf.is_missing(item) {
-      try complain(migration, accepts.line, accepts.column, path, "DCF 0.3 lists need an item type: add item { type = \"...\" }")
-    }
-    put(migration, "[")
-    try emit_type(migration, item, indent, path, true)
-    put(migration, "]")
-  } else if name == "map" {
-    if dcf.is_missing(value) {
-      try complain(migration, accepts.line, accepts.column, path, "DCF 0.3 maps need a value type: add value { type = \"...\" }")
-    }
-    put(migration, "map { ")
-    try emit_type(migration, value, indent, path, true)
-    put(migration, " }")
   } else {
-    put(migration, name)
+    case name {
+      "table" => {
+        if !dcf.is_missing(fields) && fields.kind != dcf.Kind.Table {
+          try complain(migration, fields.line, fields.column, path, "fields is a table of rules")
+        }
+        if dcf.length(fields) == 0 {
+          put(migration, "{}")
+        } else {
+          put(migration, "{\n")
+          member := fields.first
+          first := true
+          for member != nil {
+            try emit_rule(migration, member, indent + 2, path, first, false)
+            first = false
+            member = member.next
+          }
+          put_indent(migration, indent)
+          put(migration, "}")
+        }
+      }
+      "list" => {
+        if dcf.is_missing(item) {
+          try complain(migration, accepts.line, accepts.column, path, "DCF 0.3 lists need an item type: add item { type = \"...\" }")
+        }
+        put(migration, "[")
+        try emit_type(migration, item, indent, path, true)
+        put(migration, "]")
+      }
+      "map" => {
+        if dcf.is_missing(value) {
+          try complain(migration, accepts.line, accepts.column, path, "DCF 0.3 maps need a value type: add value { type = \"...\" }")
+        }
+        put(migration, "map { ")
+        try emit_type(migration, value, indent, path, true)
+        put(migration, " }")
+      }
+      _ => { put(migration, name) }
+    }
   }
   if !inner {
     default := dcf.get(rule, "default")

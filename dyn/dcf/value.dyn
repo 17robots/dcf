@@ -110,7 +110,7 @@ fn value_ensure_ext(arena: *mem.Arena, v: *Value) *ValueExt {
 
 fn table_index_insert_raw(slots: []*Value, child: *Value) {
   mask := slots.len - 1
-  pos := #cast(usize, hash.fnv1a64(#cast([]const u8, child.key))) & mask
+  pos := #cast(usize, hash.fnv1a64(child.key)) & mask
   for {
     cur := slots[pos]
     if cur == nil {
@@ -127,7 +127,7 @@ fn table_index_insert_raw(slots: []*Value, child: *Value) {
 
 fn table_index_lookup(idx: *const TableIndex, key: str) *Value {
   mask := idx.slots.len - 1
-  pos := #cast(usize, hash.fnv1a64(#cast([]const u8, key))) & mask
+  pos := #cast(usize, hash.fnv1a64(key)) & mask
   for {
     cur := idx.slots[pos]
     if cur == nil { return nil }

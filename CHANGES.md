@@ -1,5 +1,9 @@
 # Changes
 
+## 0.18.1
+
+- **Dyn preview 79 & kit v0.11.1:** updated the Dyn toolchain pin to `0.1.0-preview.79` and `kit` dependency to `v0.11.1`. Requires Dyn `0.1.0-preview.79+`.
+
 ## 0.18.0
 
 - **Dyn preview 78:** migrated the pure-Dyn SDK (`dyn/dcf`), `dcf` CLI/LSP, and docs site generator to Dyn `0.1.0-preview.78` native regions (`region { ... }`, `in region`, `[..]T`, `map[K]V`) and `kit v0.11.0`. Requires Dyn `0.1.0-preview.78+`.

@@ -1,5 +1,9 @@
 # Changes
 
+## 0.18.0
+
+- **Dyn preview 78:** migrated the pure-Dyn SDK (`dyn/dcf`), `dcf` CLI/LSP, and docs site generator to Dyn `0.1.0-preview.78` native regions (`region { ... }`, `in region`, `[..]T`, `map[K]V`) and `kit v0.11.0`. Requires Dyn `0.1.0-preview.78+`.
+
 ## 0.17.0
 
 - **Dyn preview 76:** adopted one-way `str` → `[]const u8` coercion, zero-allocation

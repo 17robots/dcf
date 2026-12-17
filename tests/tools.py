@@ -1440,62 +1440,63 @@ def test_codegen():
 
         (dyn_proj / "main.dyn").write_text(
             'use "dcf"\n'
-            'use "heap/mem"\n'
             'use "std/console"\n'
             "\n"
             "fn main() i32 {\n"
-            "  arena := mem.arena_alloc(0)\n"
-            "  defer mem.arena_release(arena)\n"
-            '  src := "name = demo\\nroutes = [{ path = /health }, { method = POST, path = /login }]\\nstorage { kind = s3, bucket = uploads, region = us-east-1 }\\nenv { MODE = prod }\\nextra { k = 42 }\\n"\n'
-            "  cfg := parse_app_config(arena, src) catch err {\n"
-            '    console.eprintln("parse failed: {}", dcf.format_error(arena, err))\n'
-            "    return 1\n"
-            "  }\n"
-            '  if cfg.name != "demo" || cfg.port != 8080 || !cfg.enabled { return 2 }\n'
-            "  if cfg.timeout.ns != 5000000000 || cfg.max_body.bytes != 4194304 { return 3 }\n"
-            "  if cfg.routes.len != 2 || cfg.routes[0].method != Method.GET || cfg.routes[1].method != Method.POST { return 4 }\n"
-            "  ok_storage := false\n"
-            "  case cfg.storage {\n"
-            "    AppConfigStorage.S3(s3) => {\n"
-            '      ok_storage = s3.bucket == "uploads" && s3.region != nil && s3.region.* == "us-east-1"\n'
+            "  region {\n"
+            '    src := "name = demo\\nroutes = [{ path = /health }, { method = POST, path = /login }]\\nstorage { kind = s3, bucket = uploads, region = us-east-1 }\\nenv { MODE = prod }\\nextra { k = 42 }\\n"\n'
+            "    cfg := parse_app_config(src) catch err {\n"
+            '      console.eprintln("parse failed: {}", dcf.format_error(err))\n'
+            "      return 1\n"
             "    }\n"
-            "    _ => {}\n"
-            "  }\n"
-            "  if !ok_storage { return 5 }\n"
-            '  if cfg.env == nil || cfg.env.*.len != 1 || cfg.env.*[0].key != "MODE" { return 6 }\n'
-            '  if cfg.extra == nil || dcf.int64(dcf.get(cfg.extra, "k")) != 42 { return 7 }\n'
+            '    if cfg.name != "demo" || cfg.port != 8080 || !cfg.enabled { return 2 }\n'
+            "    if cfg.timeout.ns != 5000000000 || cfg.max_body.bytes != 4194304 { return 3 }\n"
+            "    if cfg.routes.len != 2 || cfg.routes[0].method != Method.GET || cfg.routes[1].method != Method.POST { return 4 }\n"
+            "    ok_storage := false\n"
+            "    case cfg.storage {\n"
+            "      AppConfigStorage.S3(s3) => {\n"
+            '        ok_storage = s3.bucket == "uploads" && s3.region != nil && s3.region.* == "us-east-1"\n'
+            "      }\n"
+            "      _ => {}\n"
+            "    }\n"
+            "    if !ok_storage { return 5 }\n"
+            '    if cfg.env == nil || cfg.env.*.len != 1 || cfg.env.*[0].key != "MODE" { return 6 }\n'
+            '    if cfg.extra == nil || dcf.int64(dcf.get(cfg.extra, "k")) != 42 { return 7 }\n'
             "\n"
-            "  // Unit variant of tagged union\n"
-            '  src2 := "name = mem\\nroutes = []\\nstorage { kind = memory }\\n"\n'
-            "  cfg2 := parse_app_config(arena, src2) catch err {\n"
-            '    console.eprintln("parse2 failed: {}", dcf.format_error(arena, err))\n'
-            "    return 8\n"
-            "  }\n"
-            "  ok_mem := false\n"
-            "  case cfg2.storage {\n"
-            "    AppConfigStorage.Memory => { ok_mem = true }\n"
-            "    _ => {}\n"
-            "  }\n"
-            "  if !ok_mem { return 9 }\n"
+            "    // Unit variant of tagged union\n"
+            '    src2 := "name = mem\\nroutes = []\\nstorage { kind = memory }\\n"\n'
+            "    cfg2 := parse_app_config(src2) catch err {\n"
+            '      console.eprintln("parse2 failed: {}", dcf.format_error(err))\n'
+            "      return 8\n"
+            "    }\n"
+            "    ok_mem := false\n"
+            "    case cfg2.storage {\n"
+            "      AppConfigStorage.Memory => { ok_mem = true }\n"
+            "      _ => {}\n"
+            "    }\n"
+            "    if !ok_mem { return 9 }\n"
             "\n"
-            "  // Invalid config must fail with dcf.Error.Data\n"
-            "  rejected := false\n"
-            "  for {\n"
-            '    _ = parse_app_config(arena, "name = bad\\nport = 0\\nroutes = []\\nstorage { kind = memory }\\n") catch err {\n'
-            "      case err {\n"
-            "        dcf.Error.Data(_) => { rejected = true }\n"
-            "        _ => {}\n"
+            "    // Invalid config must fail with dcf.Error.Data\n"
+            "    rejected := false\n"
+            "    for {\n"
+            '      _ = parse_app_config("name = bad\\nport = 0\\nroutes = []\\nstorage { kind = memory }\\n") catch err {\n'
+            "        case err {\n"
+            "          dcf.Error.Data(_) => { rejected = true }\n"
+            "          _ => {}\n"
+            "        }\n"
+            "        break\n"
             "      }\n"
             "      break\n"
             "    }\n"
-            "    break\n"
+            "    if !rejected { return 10 }\n"
+            '    console.println("DYN_GEN_OK")\n'
+            "    return 0\n"
             "  }\n"
-            "  if !rejected { return 10 }\n"
-            '  console.println("DYN_GEN_OK")\n'
-            "  return 0\n"
             "}\n",
             encoding="utf-8",
         )
+        r_vet = subprocess.run([dyn_bin, "vet", str(dyn_proj)], capture_output=True, text=True)
+        assert r_vet.returncode == 0, f"generated Dyn vet failed:\nstdout={r_vet.stdout}\nstderr={r_vet.stderr}"
         r_run = subprocess.run([dyn_bin, "run", str(dyn_proj)], capture_output=True, text=True)
         assert r_run.returncode == 0 and "DYN_GEN_OK" in r_run.stdout, f"generated Dyn failed:\nstdout={r_run.stdout}\nstderr={r_run.stderr}"
 

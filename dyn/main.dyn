@@ -12,19 +12,23 @@
 use "dcf"
 use "core/io"
 use "std/console"
-use "heap/mem"
 use "heap/strings"
 use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: str = "0.17.0"
-const MaxFile: usize = 64 * mem.MiB
+const Version: str = "0.18.0"
+const MaxFile: usize = 64 * 1024 * 1024
 
-struct SchemaPrefixEntry {
-  name: str,
-  dir: str,
-  next: *SchemaPrefixEntry,
+const MaxSchemaPrefixes: usize = 64
+const MaxPrefixName: usize = 128
+const MaxPrefixDir: usize = 1024
+
+struct SchemaPrefixSlot {
+  name_buf: [MaxPrefixName]u8,
+  name_len: usize,
+  dir_buf: [MaxPrefixDir]u8,
+  dir_len: usize,
 }
 
 struct SchemaPrefixPair {
@@ -32,61 +36,56 @@ struct SchemaPrefixPair {
   dir: str,
 }
 
-g_prefix_arena: *mem.Arena = nil
-g_prefixes: *SchemaPrefixEntry = nil
+g_prefixes: [MaxSchemaPrefixes]SchemaPrefixSlot
+g_prefix_count: usize = 0
 
 fn set_schema_prefix(name: str, dir: str) {
-  if name.len == 0 || dir.len == 0 { return }
-  if g_prefix_arena == nil { g_prefix_arena = mem.arena_alloc(0) }
-  cur := g_prefixes
-  for cur != nil {
-    if cur.name == name {
-      cur.dir = strings.clone(g_prefix_arena, dir)
+  if name.len == 0 || dir.len == 0 || name.len > MaxPrefixName || dir.len > MaxPrefixDir { return }
+  for i in 0..g_prefix_count {
+    slot_name := #cast(str, g_prefixes[i].name_buf[..g_prefixes[i].name_len])
+    if slot_name == name {
+      for k in 0..dir.len { g_prefixes[i].dir_buf[k] = dir[k] }
+      g_prefixes[i].dir_len = dir.len
       return
     }
-    cur = cur.next
   }
-  e := mem.push<SchemaPrefixEntry>(g_prefix_arena)
-  e.name = strings.clone(g_prefix_arena, name)
-  e.dir = strings.clone(g_prefix_arena, dir)
-  e.next = g_prefixes
-  g_prefixes = e
+  if g_prefix_count >= MaxSchemaPrefixes { return }
+  idx := g_prefix_count
+  for k in 0..name.len { g_prefixes[idx].name_buf[k] = name[k] }
+  g_prefixes[idx].name_len = name.len
+  for k in 0..dir.len { g_prefixes[idx].dir_buf[k] = dir[k] }
+  g_prefixes[idx].dir_len = dir.len
+  g_prefix_count += 1
 }
 
-fn user_home_dir(arena: *mem.Arena) str {
-  home := process.environment(arena, "HOME") catch ""
+fn user_home_dir() str in region {
+  home := process.environment("HOME") catch ""
   if home.len == 0 {
-    home = process.environment(arena, "USERPROFILE") catch ""
+    home = process.environment("USERPROFILE") catch ""
   }
   return home
 }
 
-fn expand_tilde_path(arena: *mem.Arena, target: str) str {
+fn expand_tilde_path(target: str) str in region {
   if target.len >= 2 && target[0] == '~' && (target[1] == '/' || target[1] == '\\') {
-    home := user_home_dir(arena)
-    if home.len > 0 {
-      return normalize_path(arena, strings.format(arena, "{}{}", home, target[1..]))
-    }
+    home := user_home_dir()
+    if home.len > 0 { return normalize_path(strings.format("{}{}", home, target[1..])) }
   }
   return target
 }
 
-fn prefixes_registry_path(arena: *mem.Arena) str {
-  xdg := process.environment(arena, "XDG_CONFIG_HOME") catch ""
-  if xdg.len > 0 { return normalize_path(arena, strings.format(arena, "{}/dcf/prefixes.dcf", xdg)) }
-  home := user_home_dir(arena)
-  if home.len > 0 {
-    return normalize_path(arena, strings.format(arena, "{}/.config/dcf/prefixes.dcf", home))
-  }
-  appdata := process.environment(arena, "APPDATA") catch ""
-  if appdata.len > 0 {
-    return normalize_path(arena, strings.format(arena, "{}/dcf/prefixes.dcf", appdata))
-  }
+fn prefixes_registry_path() str in region {
+  xdg := process.environment("XDG_CONFIG_HOME") catch ""
+  if xdg.len > 0 { return normalize_path(strings.format("{}/dcf/prefixes.dcf", xdg)) }
+  home := user_home_dir()
+  if home.len > 0 { return normalize_path(strings.format("{}/.config/dcf/prefixes.dcf", home)) }
+  appdata := process.environment("APPDATA") catch ""
+  if appdata.len > 0 { return normalize_path(strings.format("{}/dcf/prefixes.dcf", appdata)) }
   return ""
 }
 
-fn find_prefix_in_env(arena: *mem.Arena, name: str) str {
-  raw := process.environment(arena, "DCF_SCHEMA_PREFIXES") catch ""
+fn find_prefix_in_env(name: str) str in region {
+  raw := process.environment("DCF_SCHEMA_PREFIXES") catch ""
   if raw.len == 0 { return "" }
   pos: usize = 0
   for pos < raw.len {
@@ -101,42 +100,42 @@ fn find_prefix_in_env(arena: *mem.Arena, name: str) str {
         break
       }
     }
-    if eq > 0 && eq + 1 < seg.len && seg[..eq] == name {
-      return expand_tilde_path(arena, seg[eq + 1..])
-    }
+    if eq > 0 && eq + 1 < seg.len && seg[..eq] == name { return expand_tilde_path(seg[eq + 1..]) }
   }
   return ""
 }
 
-fn find_prefix_in_registry(arena: *mem.Arena, name: str) str {
-  reg := prefixes_registry_path(arena)
+fn find_prefix_in_registry(name: str) str in region {
+  reg := prefixes_registry_path()
   if reg.len == 0 || !fs.exists(reg) { return "" }
-  src := fs.read_text(arena, reg) catch { return "" }
+  src := fs.read_text(reg) catch { return "" }
   problem: dcf.Problem
   _ = problem
-  tree := dcf.parse_tree(arena, src, &problem) catch { return "" }
+  tree := dcf.parse_tree(src, &problem) catch { return "" }
   val := dcf.get(tree, name)
   if val != nil && val.kind == dcf.Kind.String && val.text.len > 0 {
-    return expand_tilde_path(arena, val.text)
+    return expand_tilde_path(val.text)
   }
   return ""
 }
 
-fn lookup_schema_prefix(arena: *mem.Arena, name: str) str {
+fn lookup_schema_prefix(name: str) str in region {
   if name.len == 0 { return "" }
-  cur := g_prefixes
-  for cur != nil {
-    if cur.name == name { return expand_tilde_path(arena, cur.dir) }
-    cur = cur.next
+  for i in 0..g_prefix_count {
+    slot_name := #cast(str, g_prefixes[i].name_buf[..g_prefixes[i].name_len])
+    if slot_name == name {
+      slot_dir := #clone(#cast(str, g_prefixes[i].dir_buf[..g_prefixes[i].dir_len]))
+      return expand_tilde_path(slot_dir)
+    }
   }
-  from_env := find_prefix_in_env(arena, name)
+  from_env := find_prefix_in_env(name)
   if from_env.len > 0 { return from_env }
-  from_reg := find_prefix_in_registry(arena, name)
+  from_reg := find_prefix_in_registry(name)
   if from_reg.len > 0 { return from_reg }
   // Convention fallback: ~/.<name>/schemas if it exists on disk.
-  home := user_home_dir(arena)
+  home := user_home_dir()
   if home.len > 0 {
-    conv := normalize_path(arena, strings.format(arena, "{}/.{}/schemas", home, name))
+    conv := normalize_path(strings.format("{}/.{}/schemas", home, name))
     if fs.exists(conv) { return conv }
   }
   return ""
@@ -149,17 +148,18 @@ fn has_prefix_name(items: []SchemaPrefixPair, count: usize, name: str) bool {
   return false
 }
 
-fn collect_all_schema_prefixes(arena: *mem.Arena, out: []SchemaPrefixPair) usize {
+fn collect_all_schema_prefixes(out: []SchemaPrefixPair) usize in region {
   count: usize = 0
-  cur := g_prefixes
-  for cur != nil && count < out.len {
-    if !has_prefix_name(out, count, cur.name) {
-      out[count] = .{ name: cur.name, dir: expand_tilde_path(arena, cur.dir) }
+  for i in 0..g_prefix_count {
+    if count >= out.len { break }
+    slot_name := #clone(#cast(str, g_prefixes[i].name_buf[..g_prefixes[i].name_len]))
+    if !has_prefix_name(out, count, slot_name) {
+      slot_dir := #clone(#cast(str, g_prefixes[i].dir_buf[..g_prefixes[i].dir_len]))
+      out[count] = .{ name: slot_name, dir: expand_tilde_path(slot_dir) }
       count += 1
     }
-    cur = cur.next
   }
-  raw := process.environment(arena, "DCF_SCHEMA_PREFIXES") catch ""
+  raw := process.environment("DCF_SCHEMA_PREFIXES") catch ""
   pos: usize = 0
   for pos < raw.len && count < out.len {
     end := pos
@@ -169,25 +169,25 @@ fn collect_all_schema_prefixes(arena: *mem.Arena, out: []SchemaPrefixPair) usize
     c := strings.cut(seg, "=")
     if c.found && c.before.len > 0 && c.after.len > 0 {
       k := c.before
-      v := expand_tilde_path(arena, c.after)
+      v := expand_tilde_path(c.after)
       if !has_prefix_name(out, count, k) {
         out[count] = .{ name: k, dir: v }
         count += 1
       }
     }
   }
-  reg := prefixes_registry_path(arena)
+  reg := prefixes_registry_path()
   if reg.len > 0 && fs.exists(reg) {
-    src := fs.read_text(arena, reg) catch ""
+    src := fs.read_text(reg) catch ""
     if src.len > 0 {
       problem: dcf.Problem
       _ = problem
-      tree := dcf.parse_tree(arena, src, &problem) catch nil
+      tree := dcf.parse_tree(src, &problem) catch nil
       if tree != nil && tree.kind == dcf.Kind.Table {
         m := tree.first
         for m != nil && count < out.len {
           if m.kind == dcf.Kind.String && m.key.len > 0 && m.text.len > 0 && !has_prefix_name(out, count, m.key) {
-            out[count] = .{ name: m.key, dir: expand_tilde_path(arena, m.text) }
+            out[count] = .{ name: m.key, dir: expand_tilde_path(m.text) }
             count += 1
           }
           m = m.next
@@ -241,13 +241,13 @@ fn is_abs_path(path: str) bool {
   return path.len >= 3 && path[1] == ':' && (path[2] == '/' || path[2] == '\\')
 }
 
-fn normalize_path(arena: *mem.Arena, path: str) str {
+fn normalize_path(path: str) str in region {
   if path.len == 0 { return "" }
   prefix: str = ""
   rest := path
   is_abs := false
   if path.len >= 3 && path[1] == ':' && (path[2] == '/' || path[2] == '\\') {
-    prefix = strings.format(arena, "{}/", path[..2])
+    prefix = strings.format("{}/", path[..2])
     rest = path[3..]
     is_abs = true
   } else if path[0] == '/' || path[0] == '\\' {
@@ -277,7 +277,7 @@ fn normalize_path(arena: *mem.Arena, path: str) str {
       count += 1
     }
   }
-  b := strings.Builder{ arena: arena }
+  b: strings.Builder
   strings.push(&b, prefix)
   for k in 0..count {
     if k > 0 { strings.push(&b, "/") }
@@ -288,7 +288,7 @@ fn normalize_path(arena: *mem.Arena, path: str) str {
   return res
 }
 
-fn resolve_relative_path(arena: *mem.Arena, from_file: str, target: str) str {
+fn resolve_relative_path(from_file: str, target: str) str in region {
   if target.len == 0 { return "" }
   if target.len >= 3 && target[0] == '$' {
     slash: usize = target.len
@@ -301,11 +301,11 @@ fn resolve_relative_path(arena: *mem.Arena, from_file: str, target: str) str {
     if slash > 1 && slash + 1 < target.len {
       prefix_name := target[1..slash]
       rest := target[slash + 1..]
-      base := lookup_schema_prefix(arena, prefix_name)
+      base := lookup_schema_prefix(prefix_name)
       if base.len > 0 {
-        cand := normalize_path(arena, strings.format(arena, "{}/{}", base, rest))
+        cand := normalize_path(strings.format("{}/{}", base, rest))
         if !strings.ends_with(rest, ".dcf") && !fs.exists(cand) {
-          with_schema := normalize_path(arena, strings.format(arena, "{}/{}.schema.dcf", base, rest))
+          with_schema := normalize_path(strings.format("{}/{}.schema.dcf", base, rest))
           if fs.exists(with_schema) { return with_schema }
         }
         return cand
@@ -313,22 +313,22 @@ fn resolve_relative_path(arena: *mem.Arena, from_file: str, target: str) str {
     }
   }
   if target.len >= 2 && target[0] == '~' && (target[1] == '/' || target[1] == '\\') {
-    return expand_tilde_path(arena, target)
+    return expand_tilde_path(target)
   }
-  if is_abs_path(target) { return normalize_path(arena, target) }
+  if is_abs_path(target) { return normalize_path(target) }
   dir := cli_path_dirname(from_file)
-  if dir.len == 0 || dir == "." { return normalize_path(arena, target) }
-  if dir == "/" { return normalize_path(arena, strings.format(arena, "/{}", target)) }
-  return normalize_path(arena, strings.format(arena, "{}/{}", dir, target))
+  if dir.len == 0 || dir == "." { return normalize_path(target) }
+  if dir == "/" { return normalize_path(strings.format("/{}", target)) }
+  return normalize_path(strings.format("{}/{}", dir, target))
 }
 
-fn fs_schema_loader_fn(arena: *mem.Arena, user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult {
+fn fs_schema_loader_fn(user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult in region {
   _ = user
-  resolved := resolve_relative_path(arena, from_path, import_path)
-  source := fs.read_text(arena, resolved) catch err {
+  resolved := resolve_relative_path(from_path, import_path)
+  source := fs.read_text(resolved) catch err {
     return .{
       resolved_path: resolved,
-      error_message: strings.format(arena, "cannot read imported schema \"{}\": {}", import_path, err),
+      error_message: strings.format("cannot read imported schema \"{}\": {}", import_path, err),
       ok: false,
     }
   }
@@ -360,7 +360,7 @@ fn schema_split_fragment(raw: str, out_frag: *str) str {
   return raw
 }
 
-fn schema_select_fragment(arena: *mem.Arena, schema: *const dcf.Schema, fragment: str) *const dcf.Schema {
+fn schema_select_fragment(schema: *const dcf.Schema, fragment: str) *const dcf.Schema in region {
   if schema == nil || fragment.len == 0 { return schema }
   cur: *const dcf.Rule = &schema.root
   at: usize = 0
@@ -459,7 +459,7 @@ fn schema_select_fragment(arena: *mem.Arena, schema: *const dcf.Schema, fragment
       }
     }
   }
-  sub := mem.push<dcf.Schema>(arena)
+  sub := #alloc(dcf.Schema)
   sub.* = .{ root: cur.*, aliases: schema.aliases }
   return sub
 }
@@ -484,7 +484,7 @@ fn parse_schema_directive_path(trimmed: str) str {
   return rel
 }
 
-fn extract_schema_headers(arena: *mem.Arena, file_path: str, source: str, out: []SchemaHeader, disabled: *bool) usize {
+fn extract_schema_headers(file_path: str, source: str, out: []SchemaHeader, disabled: *bool) usize in region {
   if disabled != nil { disabled.* = false }
   at: usize = 0
   if strings.starts_with(source, "\xef\xbb\xbf") { at = 3 }
@@ -513,7 +513,7 @@ fn extract_schema_headers(arena: *mem.Arena, file_path: str, source: str, out: [
         rel_no_frag := schema_split_fragment(rel, &frag)
         out[count] = .{
           raw_path: rel,
-          resolved_path: resolve_relative_path(arena, file_path, rel_no_frag),
+          resolved_path: resolve_relative_path(file_path, rel_no_frag),
           fragment: frag,
           line: line_num,
         }
@@ -551,11 +551,11 @@ fn parse_extend_line_path(trimmed: str) str {
   return rest[r..e]
 }
 
-fn collect_schema_headers_recursive(arena: *mem.Arena, loader: *const dcf.SchemaLoader, file_path: str, source: str, out: []SchemaHeader, out_count: *usize, disabled: *bool, depth: usize) {
+fn collect_schema_headers_recursive(loader: *const dcf.SchemaLoader, file_path: str, source: str, out: []SchemaHeader, out_count: *usize, disabled: *bool, depth: usize) in region {
   if depth > 16 || out_count.* >= out.len { return }
   local: [32]SchemaHeader
   local_disabled := false
-  lcount := extract_schema_headers(arena, file_path, source, local[..], &local_disabled)
+  lcount := extract_schema_headers(file_path, source, local[..], &local_disabled)
   if local_disabled {
     if disabled != nil { disabled.* = true }
     return
@@ -595,10 +595,10 @@ fn collect_schema_headers_recursive(arena: *mem.Arena, loader: *const dcf.Schema
     if brace_depth == 0 {
       rel := parse_extend_line_path(trimmed)
       if rel.len > 0 {
-        res := loader.load(arena, loader.user, file_path, rel)
+        res := loader.load(loader.user, file_path, rel)
         if res.ok {
-          next_path := if res.resolved_path.len > 0 { res.resolved_path } else { resolve_relative_path(arena, file_path, rel) }
-          collect_schema_headers_recursive(arena, loader, next_path, res.source, out, out_count, disabled, depth + 1)
+          next_path := if res.resolved_path.len > 0 { res.resolved_path } else { resolve_relative_path(file_path, rel) }
+          collect_schema_headers_recursive(loader, next_path, res.source, out, out_count, disabled, depth + 1)
         }
       }
     }
@@ -628,10 +628,10 @@ fn collect_schema_headers_recursive(arena: *mem.Arena, loader: *const dcf.Schema
   }
 }
 
-fn extract_schema_headers_with_extend(arena: *mem.Arena, loader: *const dcf.SchemaLoader, file_path: str, source: str, out: []SchemaHeader, disabled: *bool) usize {
+fn extract_schema_headers_with_extend(loader: *const dcf.SchemaLoader, file_path: str, source: str, out: []SchemaHeader, disabled: *bool) usize in region {
   if disabled != nil { disabled.* = false }
   count: usize = 0
-  collect_schema_headers_recursive(arena, loader, file_path, source, out, &count, disabled, 0)
+  collect_schema_headers_recursive(loader, file_path, source, out, &count, disabled, 0)
   return count
 }
 
@@ -657,7 +657,7 @@ fn split_path_parts(path: str, out: []str) usize {
   return count
 }
 
-fn relative_schema_path(arena: *mem.Arena, output_path: str, schema_path: str) str {
+fn relative_schema_path(output_path: str, schema_path: str) str in region {
   out_dir := cli_path_dirname(output_path)
   if out_dir.len == 0 { return schema_path }
   // If only one path is absolute, keep schema_path as given.
@@ -672,7 +672,7 @@ fn relative_schema_path(arena: *mem.Arena, output_path: str, schema_path: str) s
   for common < fn_count && common < tn_count && from_parts[common] == to_parts[common] {
     common += 1
   }
-  b := strings.Builder{ arena: arena }
+  b: strings.Builder
   for _ in common..fn_count {
     if strings.len(&b) > 0 { strings.push(&b, "/") }
     strings.push(&b, "..")
@@ -686,10 +686,10 @@ fn relative_schema_path(arena: *mem.Arena, output_path: str, schema_path: str) s
   return res
 }
 
-fn read(arena: *mem.Arena, path: str) str!io.IoErr {
+fn read(path: str) str!io.IoErr in region {
   if path == "-" {
     reader := console.stdin()
-    out := strings.Builder{ arena: arena }
+    out: strings.Builder
     chunk: [4096]u8
     for {
       n := try io.read(reader, chunk[..])
@@ -699,32 +699,32 @@ fn read(arena: *mem.Arena, path: str) str!io.IoErr {
     }
     return strings.text(&out)
   }
-  return try fs.read_text(arena, path)
+  return try fs.read_text(path)
 }
 
-fn report(arena: *mem.Arena, path: str, problem: *const dcf.Problem) i32 {
-  console.eprintln("{}:{}", path, dcf.describe(arena, problem))
+fn report(path: str, problem: *const dcf.Problem) i32 in region {
+  console.eprintln("{}:{}", path, dcf.describe(problem))
   return 1
 }
 
-fn load_schema_file(arena: *mem.Arena, raw_path: str, problem: *dcf.Problem) *const dcf.Schema {
+fn load_schema_file(raw_path: str, problem: *dcf.Problem) *const dcf.Schema in region {
   frag: str = ""
   path := schema_split_fragment(raw_path, &frag)
   if strings.starts_with(path, "$") {
-    path = resolve_relative_path(arena, "", path)
+    path = resolve_relative_path("", path)
   }
-  schema_source := read(arena, path) catch err {
+  schema_source := read(path) catch err {
     console.eprintln("dcf: {}: {}", path, err)
     return nil
   }
   loader := make_fs_schema_loader()
-  base := if path != "-" { normalize_path(arena, path) } else { "" }
-  rules := dcf.schema_with_loader(arena, schema_source, base, &loader, problem) catch {
-    _ = report(arena, path, problem)
+  base := if path != "-" { normalize_path(path) } else { "" }
+  rules := dcf.schema_with_loader(schema_source, base, &loader, problem) catch {
+    _ = report(path, problem)
     return nil
   }
   if frag.len > 0 {
-    sub := schema_select_fragment(arena, rules, frag)
+    sub := schema_select_fragment(rules, frag)
     if sub == nil {
       console.eprintln("dcf: {}: schema fragment '#{}' not found", path, frag)
       return nil
@@ -734,7 +734,7 @@ fn load_schema_file(arena: *mem.Arena, raw_path: str, problem: *dcf.Problem) *co
   return rules
 }
 
-fn check_or_json(arena: *mem.Arena, arguments: []str, is_json: bool) i32 {
+fn check_or_json(arguments: []str, is_json: bool) i32 in region {
   typed := false
   do_resolve := false
   safe_numbers := false
@@ -792,24 +792,24 @@ fn check_or_json(arena: *mem.Arena, arguments: []str, is_json: bool) i32 {
   data_loader := make_fs_schema_loader()
   for idx in 0..file_count {
     path := files[idx]
-    source := read(arena, path) catch err {
+    source := read(path) catch err {
       console.eprintln("dcf: {}: {}", path, err)
       return 1
     }
     if idx == 0 { first_source = source }
-    base := if path != "-" { normalize_path(arena, path) } else { "" }
-    layer := dcf.parse_tree_with_loader(arena, source, base, &data_loader, &problem) catch { return report(arena, path, &problem) }
-    root = if root == nil { layer } else { dcf.merge(arena, root, layer) }
+    base := if path != "-" { normalize_path(path) } else { "" }
+    layer := dcf.parse_tree_with_loader(source, base, &data_loader, &problem) catch { return report(path, &problem) }
+    root = if root == nil { layer } else { dcf.merge(root, layer) }
   }
   if schema_count == 0 && !no_schema && !is_json {
     headers: [32]SchemaHeader
     schema_disabled := false
-    base0 := if files[0] != "-" { normalize_path(arena, files[0]) } else { "" }
-    hcount := extract_schema_headers_with_extend(arena, &data_loader, base0, first_source, headers[..], &schema_disabled)
+    base0 := if files[0] != "-" { normalize_path(files[0]) } else { "" }
+    hcount := extract_schema_headers_with_extend(&data_loader, base0, first_source, headers[..], &schema_disabled)
     if !schema_disabled {
       for hi in 0..hcount {
         schema_paths[schema_count] = if headers[hi].fragment.len > 0 {
-          strings.format(arena, "{}#{}", headers[hi].resolved_path, headers[hi].fragment)
+          strings.format("{}#{}", headers[hi].resolved_path, headers[hi].fragment)
         } else {
           headers[hi].resolved_path
         }
@@ -822,22 +822,22 @@ fn check_or_json(arena: *mem.Arena, arguments: []str, is_json: bool) i32 {
     rules: *const dcf.Schema = nil
     for si in 0..schema_count {
       sp := schema_paths[si]
-      parsed := load_schema_file(arena, sp, &problem)
+      parsed := load_schema_file(sp, &problem)
       if parsed == nil { return 1 }
       if rules == nil {
         rules = parsed
       } else {
-        rules = dcf.merge_schemas(arena, rules, parsed, &problem) catch { return report(arena, sp, &problem) }
+        rules = dcf.merge_schemas(rules, parsed, &problem) catch { return report(sp, &problem) }
       }
     }
     last_path := files[file_count - 1]
     if do_resolve {
-      root = dcf.resolve(arena, root, rules, &problem) catch { return report(arena, last_path, &problem) }
+      root = dcf.resolve(root, rules, &problem) catch { return report(last_path, &problem) }
     } else {
-      problems := dcf.check_all(arena, root, rules)
+      problems := dcf.check_all(root, rules)
       if problems.len > 0 {
         for p_idx in 0..problems.len {
-          _ = report(arena, last_path, &problems[p_idx])
+          _ = report(last_path, &problems[p_idx])
         }
         return 1
       }
@@ -845,24 +845,24 @@ fn check_or_json(arena: *mem.Arena, arguments: []str, is_json: bool) i32 {
   }
   if is_json {
     console.println("{}", if pretty {
-      dcf.to_json_pretty(arena, root, typed, safe_numbers)
+      dcf.to_json_pretty(root, typed, safe_numbers)
     } else {
-      dcf.to_json_options(arena, root, typed, safe_numbers)
+      dcf.to_json_options(root, typed, safe_numbers)
     })
   }
   return 0
 }
 
-fn resolve_append_indent(arena: *mem.Arena, out: *strings.Builder, spaces: usize) {
+fn resolve_append_indent(out: *strings.Builder, spaces: usize) in region {
   for _ in 0..spaces { strings.push(out, " ") }
 }
 
-fn resolve_append_doc(arena: *mem.Arena, out: *strings.Builder, doc: str, spaces: usize) {
+fn resolve_append_doc(out: *strings.Builder, doc: str, spaces: usize) in region {
   if doc.len == 0 { return }
   lines := strings.splitter(doc, "\n")
   for strings.next(&lines) {
     ln := lines.item
-    resolve_append_indent(arena, out, spaces)
+    resolve_append_indent(out, spaces)
     if ln.len > 0 {
       strings.push(out, "/// ")
       strings.push(out, ln)
@@ -873,7 +873,7 @@ fn resolve_append_doc(arena: *mem.Arena, out: *strings.Builder, doc: str, spaces
   }
 }
 
-fn resolve_append_modifiers(arena: *mem.Arena, out: *strings.Builder, rule: *const dcf.Rule) {
+fn resolve_append_modifiers(out: *strings.Builder, rule: *const dcf.Rule) in region {
   if rule.min != nil {
     strings.push(out, " min ")
     strings.push(out, rule.min.text)
@@ -888,7 +888,7 @@ fn resolve_append_modifiers(arena: *mem.Arena, out: *strings.Builder, rule: *con
   }
 }
 
-fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dcf.Rule, indent: usize, use_alias: bool) {
+fn resolve_append_type(out: *strings.Builder, rule: *const dcf.Rule, indent: usize, use_alias: bool) in region {
   aname := dcf.rule_alias_name(rule)
   if use_alias && aname.len > 0 {
     strings.push(out, aname)
@@ -899,7 +899,7 @@ fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dc
     for c != nil {
       if c != rule.one_of.first { strings.push(out, " | ") }
       if c.kind == dcf.Kind.String {
-        strings.push(out, if bareable(c.text) { c.text } else { quote(arena, c.text) })
+        strings.push(out, if bareable(c.text) { c.text } else { quote(c.text) })
       } else {
         strings.push(out, c.text)
       }
@@ -916,25 +916,25 @@ fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dc
       strings.push(out, "{\n")
       f := rule.fields
       for f != nil {
-        resolve_append_field(arena, out, f, indent + 2)
+        resolve_append_field(out, f, indent + 2)
         f = f.next
       }
       if rule.rest != nil {
-        resolve_append_doc(arena, out, rule.rest.doc, indent + 2)
-        resolve_append_indent(arena, out, indent + 2)
+        resolve_append_doc(out, rule.rest.doc, indent + 2)
+        resolve_append_indent(out, indent + 2)
         strings.push(out, "...: ")
-        resolve_append_type(arena, out, rule.rest, indent + 2, true)
-        resolve_append_modifiers(arena, out, rule.rest)
+        resolve_append_type(out, rule.rest, indent + 2, true)
+        resolve_append_modifiers(out, rule.rest)
         strings.push(out, "\n")
       }
-      resolve_append_indent(arena, out, indent)
+      resolve_append_indent(out, indent)
       strings.push(out, "}")
     }
     dcf.Type.List => {
       strings.push(out, "[")
       if rule.item != nil {
-        resolve_append_type(arena, out, rule.item, indent, true)
-        resolve_append_modifiers(arena, out, rule.item)
+        resolve_append_type(out, rule.item, indent, true)
+        resolve_append_modifiers(out, rule.item)
       }
       strings.push(out, "]")
     }
@@ -942,14 +942,14 @@ fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dc
       strings.push(out, "map ")
       if rule.key_rule != nil {
         strings.push(out, "(")
-        resolve_append_type(arena, out, rule.key_rule, indent, true)
-        resolve_append_modifiers(arena, out, rule.key_rule)
+        resolve_append_type(out, rule.key_rule, indent, true)
+        resolve_append_modifiers(out, rule.key_rule)
         strings.push(out, ") ")
       }
       strings.push(out, "{ ")
       if rule.value != nil {
-        resolve_append_type(arena, out, rule.value, indent, true)
-        resolve_append_modifiers(arena, out, rule.value)
+        resolve_append_type(out, rule.value, indent, true)
+        resolve_append_modifiers(out, rule.value)
       }
       strings.push(out, " }")
     }
@@ -957,8 +957,8 @@ fn resolve_append_type(arena: *mem.Arena, out: *strings.Builder, rule: *const dc
       v := rule.variants
       for v != nil {
         if v != rule.variants { strings.push(out, " | ") }
-        resolve_append_type(arena, out, v, indent, true)
-        if dcf.rule_alias_name(v).len == 0 { resolve_append_modifiers(arena, out, v) }
+        resolve_append_type(out, v, indent, true)
+        if dcf.rule_alias_name(v).len == 0 { resolve_append_modifiers(out, v) }
         v = v.next
       }
     }
@@ -975,34 +975,34 @@ fn resolve_is_bare_key(name: str) bool {
   return true
 }
 
-fn resolve_append_field(arena: *mem.Arena, out: *strings.Builder, f: *const dcf.Rule, indent: usize) {
-  resolve_append_doc(arena, out, f.doc, indent)
-  resolve_append_indent(arena, out, indent)
-  strings.push(out, if resolve_is_bare_key(f.name) { f.name } else { quote(arena, f.name) })
+fn resolve_append_field(out: *strings.Builder, f: *const dcf.Rule, indent: usize) in region {
+  resolve_append_doc(out, f.doc, indent)
+  resolve_append_indent(out, indent)
+  strings.push(out, if resolve_is_bare_key(f.name) { f.name } else { quote(f.name) })
   if f.optional { strings.push(out, "?") }
   strings.push(out, ": ")
-  resolve_append_type(arena, out, f, indent, true)
+  resolve_append_type(out, f, indent, true)
   if f.default != nil {
     strings.push(out, " = ")
-    strings.push(out, value_text(arena, f.default))
+    strings.push(out, value_text(f.default))
   }
-  resolve_append_modifiers(arena, out, f)
+  resolve_append_modifiers(out, f)
   strings.push(out, "\n")
 }
 
-fn format_resolved_schema(arena: *mem.Arena, rules: *const dcf.Schema) str {
-  out := strings.Builder{ arena: arena }
+fn format_resolved_schema(rules: *const dcf.Schema) str in region {
+  out: strings.Builder
   a := rules.aliases
   has_aliases := a != nil
   for a != nil {
-    resolve_append_doc(arena, &out, a.doc, 0)
+    resolve_append_doc(&out, a.doc, 0)
     strings.push(&out, "type ")
     strings.push(&out, a.name)
     strings.push(&out, " = ")
     if a.rule != nil {
       // Print the underlying definition rather than the alias name itself.
-      resolve_append_type(arena, &out, a.rule, 0, false)
-      resolve_append_modifiers(arena, &out, a.rule)
+      resolve_append_type(&out, a.rule, 0, false)
+      resolve_append_modifiers(&out, a.rule)
     }
     strings.push(&out, "\n")
     a = a.next
@@ -1012,20 +1012,20 @@ fn format_resolved_schema(arena: *mem.Arena, rules: *const dcf.Schema) str {
   }
   f := rules.root.fields
   for f != nil {
-    resolve_append_field(arena, &out, f, 0)
+    resolve_append_field(&out, f, 0)
     f = f.next
   }
   if rules.root.rest != nil {
-    resolve_append_doc(arena, &out, rules.root.rest.doc, 0)
+    resolve_append_doc(&out, rules.root.rest.doc, 0)
     strings.push(&out, "...: ")
-    resolve_append_type(arena, &out, rules.root.rest, 0, true)
-    resolve_append_modifiers(arena, &out, rules.root.rest)
+    resolve_append_type(&out, rules.root.rest, 0, true)
+    resolve_append_modifiers(&out, rules.root.rest)
     strings.push(&out, "\n")
   }
   return strings.text(&out)
 }
 
-fn cmd_resolve(arena: *mem.Arena, arguments: []str) i32 {
+fn cmd_resolve(arguments: []str) i32 in region {
   no_schema := false
   with_defaults := false
   as_schema := false
@@ -1069,15 +1069,15 @@ fn cmd_resolve(arena: *mem.Arena, arguments: []str) i32 {
   if as_schema || strings.ends_with(files[0], ".schema.dcf") {
     merged: *const dcf.Schema = nil
     for idx in 0..file_count {
-      parsed := load_schema_file(arena, files[idx], &problem)
+      parsed := load_schema_file(files[idx], &problem)
       if parsed == nil { return 1 }
       if merged == nil {
         merged = parsed
       } else {
-        merged = dcf.merge_schemas(arena, merged, parsed, &problem) catch { return report(arena, files[idx], &problem) }
+        merged = dcf.merge_schemas(merged, parsed, &problem) catch { return report(files[idx], &problem) }
       }
     }
-    console.print("{}", format_resolved_schema(arena, merged))
+    console.print("{}", format_resolved_schema(merged))
     return 0
   }
   root: *const dcf.Value = nil
@@ -1085,24 +1085,24 @@ fn cmd_resolve(arena: *mem.Arena, arguments: []str) i32 {
   data_loader := make_fs_schema_loader()
   for idx in 0..file_count {
     path := files[idx]
-    source := read(arena, path) catch err {
+    source := read(path) catch err {
       console.eprintln("dcf: {}: {}", path, err)
       return 1
     }
     if idx == 0 { first_source = source }
-    base := if path != "-" { normalize_path(arena, path) } else { "" }
-    layer := dcf.parse_tree_with_loader(arena, source, base, &data_loader, &problem) catch { return report(arena, path, &problem) }
-    root = if root == nil { layer } else { dcf.merge(arena, root, layer) }
+    base := if path != "-" { normalize_path(path) } else { "" }
+    layer := dcf.parse_tree_with_loader(source, base, &data_loader, &problem) catch { return report(path, &problem) }
+    root = if root == nil { layer } else { dcf.merge(root, layer) }
   }
   if schema_count == 0 && !no_schema && with_defaults {
     headers: [32]SchemaHeader
     schema_disabled := false
-    base0 := if files[0] != "-" { normalize_path(arena, files[0]) } else { "" }
-    hcount := extract_schema_headers_with_extend(arena, &data_loader, base0, first_source, headers[..], &schema_disabled)
+    base0 := if files[0] != "-" { normalize_path(files[0]) } else { "" }
+    hcount := extract_schema_headers_with_extend(&data_loader, base0, first_source, headers[..], &schema_disabled)
     if hcount > 0 {
       for hi in 0..hcount {
         schema_paths[schema_count] = if headers[hi].fragment.len > 0 {
-          strings.format(arena, "{}#{}", headers[hi].resolved_path, headers[hi].fragment)
+          strings.format("{}#{}", headers[hi].resolved_path, headers[hi].fragment)
         } else {
           headers[hi].resolved_path
         }
@@ -1113,40 +1113,40 @@ fn cmd_resolve(arena: *mem.Arena, arguments: []str) i32 {
   if schema_count > 0 {
     rules: *const dcf.Schema = nil
     for si in 0..schema_count {
-      parsed := load_schema_file(arena, schema_paths[si], &problem)
+      parsed := load_schema_file(schema_paths[si], &problem)
       if parsed == nil { return 1 }
       if rules == nil {
         rules = parsed
       } else {
-        rules = dcf.merge_schemas(arena, rules, parsed, &problem) catch { return report(arena, schema_paths[si], &problem) }
+        rules = dcf.merge_schemas(rules, parsed, &problem) catch { return report(schema_paths[si], &problem) }
       }
     }
     last_path := files[file_count - 1]
     if with_defaults {
-      root = dcf.resolve(arena, root, rules, &problem) catch { return report(arena, last_path, &problem) }
+      root = dcf.resolve(root, rules, &problem) catch { return report(last_path, &problem) }
     } else {
-      problems := dcf.check_all(arena, root, rules)
+      problems := dcf.check_all(root, rules)
       if problems.len > 0 {
         for p_idx in 0..problems.len {
-          _ = report(arena, last_path, &problems[p_idx])
+          _ = report(last_path, &problems[p_idx])
         }
         return 1
       }
     }
   }
-  console.print("{}", dcf.format_value(arena, root))
+  console.print("{}", dcf.format_value(root))
   return 0
 }
 
-fn check_schema(arena: *mem.Arena, arguments: []str) i32 {
+fn check_schema(arguments: []str) i32 in region {
   if arguments.len != 1 { return usage() }
   problem: dcf.Problem
   _ = problem
-  if load_schema_file(arena, arguments[0], &problem) == nil { return 1 }
+  if load_schema_file(arguments[0], &problem) == nil { return 1 }
   return 0
 }
 
-fn cmd_init(arena: *mem.Arena, arguments: []str) i32 {
+fn cmd_init(arguments: []str) i32 in region {
   schema_path: str = ""
   output_path: str = ""
   custom_header: str = ""
@@ -1209,18 +1209,18 @@ fn cmd_init(arena: *mem.Arena, arguments: []str) i32 {
   if schema_path.len == 0 { return usage() }
   problem: dcf.Problem
   _ = problem
-  rules := load_schema_file(arena, schema_path, &problem)
+  rules := load_schema_file(schema_path, &problem)
   if rules == nil { return 1 }
   if !no_header {
     opts.schema_header = if custom_header.len > 0 {
       custom_header
     } else if output_path.len > 0 {
-      relative_schema_path(arena, output_path, schema_path)
+      relative_schema_path(output_path, schema_path)
     } else {
       schema_path
     }
   }
-  generated := generate_from_schema(arena, rules, opts)
+  generated := generate_from_schema(rules, opts)
   if output_path.len > 0 {
     if !force && fs.is_file(fs.metadata(output_path) catch fs.Metadata{}) {
       console.eprintln("dcf: {} already exists (use --force to overwrite)", output_path)
@@ -1236,7 +1236,7 @@ fn cmd_init(arena: *mem.Arena, arguments: []str) i32 {
   return 0
 }
 
-fn cmd_fmt(arena: *mem.Arena, arguments: []str) i32 {
+fn cmd_fmt(arguments: []str) i32 in region {
   check_only := false
   write_back := false
   force_schema := false
@@ -1262,7 +1262,7 @@ fn cmd_fmt(arena: *mem.Arena, arguments: []str) i32 {
     console.eprintln("dcf: --write cannot be used with stdin")
     return 2
   }
-  source := read(arena, path) catch err {
+  source := read(path) catch err {
     console.eprintln("dcf: {}: {}", path, err)
     return 1
   }
@@ -1270,11 +1270,11 @@ fn cmd_fmt(arena: *mem.Arena, arguments: []str) i32 {
   is_schema := force_schema || strings.ends_with(path, ".schema.dcf")
   problem: dcf.Problem
   loader := make_fs_schema_loader()
-  base := if path != "-" { normalize_path(arena, path) } else { "" }
+  base := if path != "-" { normalize_path(path) } else { "" }
   formatted := if is_schema {
-    format_schema_with_loader(arena, source, base, &loader, &problem) catch { return report(arena, label, &problem) }
+    format_schema_with_loader(source, base, &loader, &problem) catch { return report(label, &problem) }
   } else {
-    format_data_with_loader(arena, source, base, &loader, &problem) catch { return report(arena, label, &problem) }
+    format_data_with_loader(source, base, &loader, &problem) catch { return report(label, &problem) }
   }
   if check_only {
     if formatted != source { return 1 }
@@ -1291,7 +1291,7 @@ fn cmd_fmt(arena: *mem.Arena, arguments: []str) i32 {
   return 0
 }
 
-fn cmd_gen(arena: *mem.Arena, arguments: []str) i32 {
+fn cmd_gen(arguments: []str) i32 in region {
   if arguments.len < 2 { return usage() }
   lang := arguments[0]
   if lang != "dyn" && lang != "c" {
@@ -1342,12 +1342,12 @@ fn cmd_gen(arena: *mem.Arena, arguments: []str) i32 {
   if schema_path.len == 0 { return usage() }
   problem: dcf.Problem
   _ = problem
-  rules := load_schema_file(arena, schema_path, &problem)
+  rules := load_schema_file(schema_path, &problem)
   if rules == nil { return 1 }
   generated := if lang == "dyn" {
-    generate_dyn(arena, rules, root_name, dcf_import)
+    generate_dyn(rules, root_name, dcf_import)
   } else {
-    generate_c(arena, rules, prefix, root_name)
+    generate_c(rules, prefix, root_name)
   }
   if out_path.len > 0 {
     fs.write_text(out_path, generated) catch err {
@@ -1360,34 +1360,34 @@ fn cmd_gen(arena: *mem.Arena, arguments: []str) i32 {
   return 0
 }
 
-fn cmd_json_schema(arena: *mem.Arena, arguments: []str) i32 {
+fn cmd_json_schema(arguments: []str) i32 in region {
   if arguments.len != 1 { return usage() }
   problem: dcf.Problem
   _ = problem
-  rules := load_schema_file(arena, arguments[0], &problem)
+  rules := load_schema_file(arguments[0], &problem)
   if rules == nil { return 1 }
-  console.println("{}", schema_to_json_schema(arena, rules))
+  console.println("{}", schema_to_json_schema(rules))
   return 0
 }
 
-fn migrate(arena: *mem.Arena, arguments: []str) i32 {
+fn migrate(arguments: []str) i32 in region {
   if arguments.len != 1 { return usage() }
-  source := read(arena, arguments[0]) catch err {
+  source := read(arguments[0]) catch err {
     console.eprintln("dcf: {}: {}", arguments[0], err)
     return 1
   }
   problem: dcf.Problem
-  text := migrate_schema(arena, source, &problem) catch { return report(arena, arguments[0], &problem) }
+  text := migrate_schema(source, &problem) catch { return report(arguments[0], &problem) }
   console.print("{}", text)
   return 0
 }
 
-fn cmd_prefixes(arena: *mem.Arena, arguments: []str) i32 {
+fn cmd_prefixes(arguments: []str) i32 in region {
   if arguments.len == 0 || arguments[0] == "list" {
     entries: [64]SchemaPrefixPair
-    count := collect_all_schema_prefixes(arena, entries[..])
+    count := collect_all_schema_prefixes(entries[..])
     if count == 0 {
-      console.println("(no schema prefixes registered in {})", prefixes_registry_path(arena))
+      console.println("(no schema prefixes registered in {})", prefixes_registry_path())
       return 0
     }
     for i in 0..count {
@@ -1396,7 +1396,7 @@ fn cmd_prefixes(arena: *mem.Arena, arguments: []str) i32 {
     return 0
   }
   sub := arguments[0]
-  reg := prefixes_registry_path(arena)
+  reg := prefixes_registry_path()
   if reg.len == 0 {
     console.eprintln("dcf: cannot determine config directory (HOME / XDG_CONFIG_HOME unset)")
     return 1
@@ -1407,20 +1407,20 @@ fn cmd_prefixes(arena: *mem.Arena, arguments: []str) i32 {
       return 2
     }
     name := arguments[1]
-    dir := expand_tilde_path(arena, arguments[2])
+    dir := expand_tilde_path(arguments[2])
     reg_dir := cli_path_dirname(reg)
     if reg_dir.len > 0 {
       _ = fs.make_directory_all(reg_dir) catch {}
     }
-    out := strings.Builder{ arena: arena }
+    out: strings.Builder
     strings.push(&out, "// Schema prefixes for dcf check & dcf lsp (usage: //@schema $<name>/<schema>)\n")
     wrote := false
     if fs.exists(reg) {
-      src := fs.read_text(arena, reg) catch ""
+      src := fs.read_text(reg) catch ""
       if src.len > 0 {
         problem: dcf.Problem
         _ = problem
-        tree := dcf.parse_tree(arena, src, &problem) catch nil
+        tree := dcf.parse_tree(src, &problem) catch nil
         if tree != nil && tree.kind == dcf.Kind.Table {
           m := tree.first
           for m != nil {
@@ -1454,13 +1454,13 @@ fn cmd_prefixes(arena: *mem.Arena, arguments: []str) i32 {
     }
     name := arguments[1]
     if !fs.exists(reg) { return 0 }
-    out := strings.Builder{ arena: arena }
+    out: strings.Builder
     strings.push(&out, "// Schema prefixes for dcf check & dcf lsp (usage: //@schema $<name>/<schema>)\n")
-    src := fs.read_text(arena, reg) catch ""
+    src := fs.read_text(reg) catch ""
     if src.len > 0 {
       problem: dcf.Problem
       _ = problem
-      tree := dcf.parse_tree(arena, src, &problem) catch nil
+      tree := dcf.parse_tree(src, &problem) catch nil
       if tree != nil && tree.kind == dcf.Kind.Table {
         m := tree.first
         for m != nil {
@@ -1490,54 +1490,54 @@ fn parse_schema_prefix_arg(spec: str) bool {
 }
 
 fn main() i32 {
-  program := process.start()
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  if program.args.len < 2 { return usage() }
-  command := program.args[1]
-  raw_rest := program.args[2..]
-  filtered := mem.push_array<str>(arena, raw_rest.len)
-  fcount: usize = 0
-  ai: usize = 0
-  for ai < raw_rest.len {
-    if raw_rest[ai] == "--schema-prefix" {
-      if ai + 1 >= raw_rest.len || !parse_schema_prefix_arg(raw_rest[ai + 1]) {
-        console.eprintln("dcf: --schema-prefix expects NAME=DIR")
-        return 2
+  region (block: 4 * 1024 * 1024) {
+    args := process.arguments() catch { return usage() }
+    if args.len < 2 { return usage() }
+    command := args[1]
+    raw_rest := args[2..]
+    filtered := #alloc([]str, raw_rest.len)
+    fcount: usize = 0
+    ai: usize = 0
+    for ai < raw_rest.len {
+      if raw_rest[ai] == "--schema-prefix" {
+        if ai + 1 >= raw_rest.len || !parse_schema_prefix_arg(raw_rest[ai + 1]) {
+          console.eprintln("dcf: --schema-prefix expects NAME=DIR")
+          return 2
+        }
+        ai += 2
+        continue
       }
-      ai += 2
-      continue
-    }
-    if strings.starts_with(raw_rest[ai], "--schema-prefix=") {
-      if !parse_schema_prefix_arg(raw_rest[ai][16..]) {
-        console.eprintln("dcf: --schema-prefix expects NAME=DIR")
-        return 2
+      if strings.starts_with(raw_rest[ai], "--schema-prefix=") {
+        if !parse_schema_prefix_arg(raw_rest[ai][16..]) {
+          console.eprintln("dcf: --schema-prefix expects NAME=DIR")
+          return 2
+        }
+        ai += 1
+        continue
       }
+      filtered[fcount] = raw_rest[ai]
+      fcount += 1
       ai += 1
-      continue
     }
-    filtered[fcount] = raw_rest[ai]
-    fcount += 1
-    ai += 1
-  }
-  rest := filtered[..fcount]
-  return case command {
-    "check" => check_or_json(arena, rest, false)
-    "resolve" => cmd_resolve(arena, rest)
-    "schema" => check_schema(arena, rest)
-    "init" => cmd_init(arena, rest)
-    "gen" => cmd_gen(arena, rest)
-    "json" => check_or_json(arena, rest, true)
-    "fmt" => cmd_fmt(arena, rest)
-    "json-schema" => cmd_json_schema(arena, rest)
-    "lsp" => run_lsp()
-    "prefixes" => cmd_prefixes(arena, rest)
-    "migrate-schema" => migrate(arena, rest)
-    "version", "--version", "-V" => {
-      console.println("dcf {}", Version)
-      break 0
+    rest := filtered[..fcount]
+    return case command {
+      "check" => check_or_json(rest, false)
+      "resolve" => cmd_resolve(rest)
+      "schema" => check_schema(rest)
+      "init" => cmd_init(rest)
+      "gen" => cmd_gen(rest)
+      "json" => check_or_json(rest, true)
+      "fmt" => cmd_fmt(rest)
+      "json-schema" => cmd_json_schema(rest)
+      "lsp" => run_lsp()
+      "prefixes" => cmd_prefixes(rest)
+      "migrate-schema" => migrate(rest)
+      "version", "--version", "-V" => {
+        console.println("dcf {}", Version)
+        break 0
+      }
+      "help", "--help", "-h" => print_help()
+      _ => usage()
     }
-    "help", "--help", "-h" => print_help()
-    _ => usage()
   }
 }

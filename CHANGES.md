@@ -1,5 +1,9 @@
 # Changes
 
+## 0.18.2
+
+- **Dyn preview 80 & kit v0.11.4:** updated the Dyn toolchain pin to `0.1.0-preview.80`, updated `kit` dependency to `v0.11.4`, and scoped `lsp_infer_parent_fragment_schema` directory listing in a scratch region (`dyn vet` clean). Requires Dyn `0.1.0-preview.80+`.
+
 ## 0.18.1
 
 - **Dyn preview 79 & kit v0.11.1:** updated the Dyn toolchain pin to `0.1.0-preview.79` and `kit` dependency to `v0.11.1`. Requires Dyn `0.1.0-preview.79+`.

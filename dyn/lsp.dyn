@@ -854,7 +854,7 @@ fn lsp_infer_scan_file(
   return nil
 }
 
-fn lsp_infer_parent_fragment_schema(server: *LspServer, uri: str) *const dcf.Schema in region {
+fn lsp_infer_parent_fragment_schema(server: *LspServer, uri: str) *const dcf.Schema in region out {
   target_path := normalize_path(uri_to_path(uri))
   if !strings.ends_with(target_path, ".dcf") || strings.ends_with(target_path, ".schema.dcf") { return nil }
 
@@ -925,11 +925,15 @@ fn lsp_infer_parent_fragment_schema(server: *LspServer, uri: str) *const dcf.Sch
   }
   for dir in dirs {
     if dir.len == 0 { continue }
-    entries := fs.list(dir) catch { continue }
-    for e in entries {
-      if e.kind != .File || !strings.ends_with(e.name, ".dcf") || strings.ends_with(e.name, ".schema.dcf") { continue }
-      inferred := lsp_infer_scan_file(server, dir, e.name, target_path, &entry, pheaders[..])
-      if inferred != nil { return inferred }
+    region scratch {
+      entries := fs.list(dir) catch { continue }
+      for e in entries {
+        if e.kind != .File || !strings.ends_with(e.name, ".dcf") || strings.ends_with(e.name, ".schema.dcf") { continue }
+        in out {
+          inferred := lsp_infer_scan_file(server, dir, e.name, target_path, &entry, pheaders[..])
+          if inferred != nil { return inferred }
+        }
+      }
     }
   }
   lsp_infer_store_entry(server, &entry)

@@ -812,3 +812,93 @@ fn test_perf_and_layout_invariants() {
     testing.expect(dcf.get(uv, "f").text == "2.5e2", "upper E normalized")
   }
 }
+
+struct ReusedArenaCfg {
+  name: []const u8,
+  opt_port: *const u16,
+  opt_list: []u32,
+  signed_bytes: []i8,
+}
+
+struct ReusedArenaWrapper {
+  items: []ReusedArenaCfg,
+}
+
+struct CyclicNode {
+  val: i32,
+  next: *const CyclicNode,
+}
+
+struct EmptyKeyMap {
+  m: []dcf.MapEntry<i32>,
+}
+
+fn test_security_and_bug_regressions() {
+  region {
+    // 1. Billion-laughs $ref expansion bomb must fail cleanly (node limit).
+    bomb := "a0 = [1, 2, 3, 4]\na1 = [$a0, $a0, $a0, $a0]\na2 = [$a1, $a1, $a1, $a1]\na3 = [$a2, $a2, $a2, $a2]\na4 = [$a3, $a3, $a3, $a3]\na5 = [$a4, $a4, $a4, $a4]\na6 = [$a5, $a5, $a5, $a5]\na7 = [$a6, $a6, $a6, $a6]\na8 = [$a7, $a7, $a7, $a7]\n"
+    prob: dcf.Problem
+    testing.expect((dcf.parse_tree(bomb, &prob) catch nil) == nil, "billion-laughs $ref node bomb must fail")
+
+    // 2. Interpolated string byte-expansion bomb must fail cleanly.
+    ibomb := "s0 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\ns1 = $\"${s0}${s0}${s0}${s0}\"\ns2 = $\"${s1}${s1}${s1}${s1}\"\ns3 = $\"${s2}${s2}${s2}${s2}\"\ns4 = $\"${s3}${s3}${s3}${s3}\"\ns5 = $\"${s4}${s4}${s4}${s4}\"\ns6 = $\"${s5}${s5}${s5}${s5}\"\ns7 = $\"${s6}${s6}${s6}${s6}\"\ns8 = $\"${s7}${s7}${s7}${s7}\"\ns9 = $\"${s8}${s8}${s8}${s8}\"\ns10 = $\"${s9}${s9}${s9}${s9}\"\n"
+    testing.expect((dcf.parse_tree(ibomb, &prob) catch nil) == nil, "billion-laughs interp bomb must fail")
+
+    // 3. $ref MaxDepth bypass must fail cleanly.
+    db: strings.Builder
+    strings.push(&db, "d0 = { a = { b = { c = { d = { e = { f = { g = { h = 1 } } } } } } } }\n")
+    for i in 1..20 {
+      strings.push_format(&db, "d{} = {{ a = {{ b = {{ c = {{ d = {{ e = {{ f = {{ g = {{ h = $d{} }} }} }} }} }} }} }} }}\n", i, i - 1)
+    }
+    testing.expect((dcf.parse_tree(strings.text(&db), &prob) catch nil) == nil, "$ref depth bypass must fail")
+
+    // 4. Reused region zeroing in decode<T> + []i8 decoded as integer list (not string).
+    items_src := "items = [{ name = ok, signed_bytes = [-1, 0, 127] }]\n"
+    w := dcf.parse<ReusedArenaWrapper>(items_src) catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    testing.expect(w.items.len == 1, "reused arena items len")
+    testing.expect(w.items[0].opt_port == nil, "omitted optional pointer must be nil")
+    testing.expect(w.items[0].opt_list.len == 0, "omitted slice must be empty")
+    testing.expect(w.items[0].signed_bytes.len == 3 && w.items[0].signed_bytes[0] == -1 && w.items[0].signed_bytes[2] == 127, "[]i8 decoded as integer list")
+
+    // 5. Schema alias DAG exponential expansion and depth bypass rejected.
+    dag: strings.Builder
+    strings.push(&dag, "type A0 = { x: i32, y: i32 }\n")
+    for i in 1..22 {
+      strings.push_format(&dag, "type A{} = {{ a: A{}, b: A{} }}\n", i, i - 1, i - 1)
+    }
+    strings.push(&dag, "root: A21\n")
+    testing.expect((dcf.schema(strings.text(&dag), &prob) catch nil) == nil, "schema alias DAG bomb must fail")
+
+    // 6. same(Table/List, 0) must NOT match numeric tag 0 in tagged union.
+    tu_schema := dcf.parse_schema("item: { tag: 0, a: string } | { tag: 1, b: string }\n") catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    tu_bad := dcf.parse_value("item { tag = {}, a = hi }\n") catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    tu_rejected := false
+    dcf.check(tu_bad, tu_schema, &prob) catch { tu_rejected = true }
+    testing.expect(tu_rejected, "Table tag must not match choice 0")
+
+    // 7. Schema defaults and choices must reject $ref / $"...".
+    testing.expect((dcf.schema("a: string = $other\n", &prob) catch nil) == nil, "schema default $ref must fail")
+    testing.expect((dcf.schema("a: $\"${x}\" | b\n", &prob) catch nil) == nil, "schema choice interp must fail")
+
+    // 8. Integer min/max out of range for target type must fail.
+    testing.expect((dcf.schema("x: u8 max 999\n", &prob) catch nil) == nil, "u8 max 999 must fail")
+    testing.expect((dcf.schema("x: u16 min -1\n", &prob) catch nil) == nil, "u16 min -1 must fail")
+
+    // 9. Cyclic type in schema_of<T>, cyclic pointer in encode<T>, empty map key in encode<T>.
+    testing.expect((dcf.schema_of<CyclicNode>() catch "").len == 0, "schema_of cyclic type must fail")
+    cnode := CyclicNode{ val: 1 }
+    cnode.next = &cnode
+    testing.expect((dcf.encode<CyclicNode>(cnode) catch "").len == 0, "encode cyclic pointer must fail")
+    ek: [1]dcf.MapEntry<i32> = [dcf.MapEntry<i32>{ key: "", value: 1 }]
+    testing.expect((dcf.encode<EmptyKeyMap>(EmptyKeyMap{ m: ek[..] }) catch "").len == 0, "encode empty map key must fail")
+  }
+}

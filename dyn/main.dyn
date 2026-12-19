@@ -17,7 +17,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: str = "0.18.3"
+const Version: str = "0.18.4"
 const MaxFile: usize = 64 * 1024 * 1024
 
 const MaxSchemaPrefixes: usize = 64
@@ -39,8 +39,24 @@ struct SchemaPrefixPair {
 g_prefixes: [MaxSchemaPrefixes]SchemaPrefixSlot
 g_prefix_count: usize = 0
 
+fn valid_prefix_name(name: str) bool {
+  if name.len == 0 { return false }
+  for b in name {
+    if !(bytes.ascii_is_alnum(b) || b == '_' || b == '-') { return false }
+  }
+  return true
+}
+
+fn path_within_root(path: str, root: str) bool {
+  if root.len == 0 || path.len == 0 { return false }
+  if path == root { return true }
+  if !strings.starts_with(path, root) { return false }
+  if root[root.len - 1] == '/' { return true }
+  return path.len > root.len && path[root.len] == '/'
+}
+
 fn set_schema_prefix(name: str, dir: str) {
-  if name.len == 0 || dir.len == 0 || name.len > MaxPrefixName || dir.len > MaxPrefixDir { return }
+  if !valid_prefix_name(name) || dir.len == 0 || name.len > MaxPrefixName || dir.len > MaxPrefixDir { return }
   for i in 0..g_prefix_count {
     slot_name := #cast(str, g_prefixes[i].name_buf[..g_prefixes[i].name_len])
     if slot_name == name {
@@ -120,7 +136,7 @@ fn find_prefix_in_registry(name: str) str in region {
 }
 
 fn lookup_schema_prefix(name: str) str in region {
-  if name.len == 0 { return "" }
+  if !valid_prefix_name(name) { return "" }
   for i in 0..g_prefix_count {
     slot_name := #cast(str, g_prefixes[i].name_buf[..g_prefixes[i].name_len])
     if slot_name == name {
@@ -301,12 +317,15 @@ fn resolve_relative_path(from_file: str, target: str) str in region {
     if slash > 1 && slash + 1 < target.len {
       prefix_name := target[1..slash]
       rest := target[slash + 1..]
+      if !valid_prefix_name(prefix_name) || is_abs_path(rest) { return "" }
       base := lookup_schema_prefix(prefix_name)
       if base.len > 0 {
-        cand := normalize_path(strings.format("{}/{}", base, rest))
+        base_norm := normalize_path(base)
+        cand := normalize_path(strings.format("{}/{}", base_norm, rest))
+        if !path_within_root(cand, base_norm) { return "" }
         if !strings.ends_with(rest, ".dcf") && !fs.exists(cand) {
-          with_schema := normalize_path(strings.format("{}/{}.schema.dcf", base, rest))
-          if fs.exists(with_schema) { return with_schema }
+          with_schema := normalize_path(strings.format("{}/{}.schema.dcf", base_norm, rest))
+          if path_within_root(with_schema, base_norm) && fs.exists(with_schema) { return with_schema }
         }
         return cand
       }
@@ -551,8 +570,17 @@ fn parse_extend_line_path(trimmed: str) str {
   return rest[r..e]
 }
 
-fn collect_schema_headers_recursive(loader: *const dcf.SchemaLoader, file_path: str, source: str, out: []SchemaHeader, out_count: *usize, disabled: *bool, depth: usize) in region {
+fn collect_schema_headers_recursive(loader: *const dcf.SchemaLoader, file_path: str, source: str, out: []SchemaHeader, out_count: *usize, disabled: *bool, depth: usize, visited: []str, visited_count: *usize) in region {
   if depth > 16 || out_count.* >= out.len { return }
+  if file_path.len > 0 {
+    for vi in 0..visited_count.* {
+      if visited[vi] == file_path { return }
+    }
+    if visited_count.* < visited.len {
+      visited[visited_count.*] = file_path
+      visited_count.* += 1
+    }
+  }
   local: [32]SchemaHeader
   local_disabled := false
   lcount := extract_schema_headers(file_path, source, local[..], &local_disabled)
@@ -564,7 +592,7 @@ fn collect_schema_headers_recursive(loader: *const dcf.SchemaLoader, file_path: 
     for i in 0..lcount {
       dup := false
       for k in 0..out_count.* {
-        if out[k].resolved_path == local[i].resolved_path {
+        if out[k].resolved_path == local[i].resolved_path && out[k].fragment == local[i].fragment {
           dup = true
           break
         }
@@ -581,6 +609,7 @@ fn collect_schema_headers_recursive(loader: *const dcf.SchemaLoader, file_path: 
   if loader == nil || loader.load == nil { return }
   // No direct //@schema on this file: inherit //@schema headers from top-level `extend <path>` bases.
   brace_depth: usize = 0
+  in_block := false
   at: usize = 0
   if strings.starts_with(source, "\xef\xbb\xbf") { at = 3 }
   for at < source.len {
@@ -592,13 +621,17 @@ fn collect_schema_headers_recursive(loader: *const dcf.SchemaLoader, file_path: 
     s: usize = 0
     for s < line.len && (line[s] == ' ' || line[s] == '\t') { s += 1 }
     trimmed := line[s..]
+    if in_block {
+      if trimmed == "\"\"\"" { in_block = false }
+      continue
+    }
     if brace_depth == 0 {
       rel := parse_extend_line_path(trimmed)
       if rel.len > 0 {
         res := loader.load(loader.user, file_path, rel)
         if res.ok {
           next_path := if res.resolved_path.len > 0 { res.resolved_path } else { resolve_relative_path(file_path, rel) }
-          collect_schema_headers_recursive(loader, next_path, res.source, out, out_count, disabled, depth + 1)
+          collect_schema_headers_recursive(loader, next_path, res.source, out, out_count, disabled, depth + 1, visited, visited_count)
         }
       }
     }
@@ -622,6 +655,10 @@ fn collect_schema_headers_recursive(loader: *const dcf.SchemaLoader, file_path: 
         continue
       }
       if c == '/' && i + 1 < trimmed.len && trimmed[i + 1] == '/' { break }
+      if c == '"' && i + 2 < trimmed.len && trimmed[i + 1] == '"' && trimmed[i + 2] == '"' {
+        in_block = true
+        break
+      }
       if c == '"' { in_q = true } else if c == '`' { in_raw = true } else if c == '{' { brace_depth += 1 } else if c == '}' && brace_depth > 0 { brace_depth -= 1 }
       i += 1
     }
@@ -631,7 +668,9 @@ fn collect_schema_headers_recursive(loader: *const dcf.SchemaLoader, file_path: 
 fn extract_schema_headers_with_extend(loader: *const dcf.SchemaLoader, file_path: str, source: str, out: []SchemaHeader, disabled: *bool) usize in region {
   if disabled != nil { disabled.* = false }
   count: usize = 0
-  collect_schema_headers_recursive(loader, file_path, source, out, &count, disabled, 0)
+  visited: [64]str
+  visited_count: usize = 0
+  collect_schema_headers_recursive(loader, file_path, source, out, &count, disabled, 0, visited[..], &visited_count)
   return count
 }
 
@@ -880,22 +919,34 @@ fn resolve_append_doc(out: *strings.Builder, doc: str, spaces: usize) in region 
   }
 }
 
-fn resolve_append_modifiers(out: *strings.Builder, rule: *const dcf.Rule) in region {
-  if rule.min != nil {
+fn resolve_append_modifiers(out: *strings.Builder, rule: *const dcf.Rule, aliases: *const dcf.Alias, skip_alias_limits: bool) in region {
+  alias_min: *const dcf.Value = nil
+  alias_max: *const dcf.Value = nil
+  alias_fmt := dcf.Format.None
+  aname := dcf.rule_alias_name(rule)
+  if skip_alias_limits && aname.len > 0 {
+    alias := find_schema_alias(aliases, aname)
+    if alias != nil && alias.rule != nil {
+      alias_min = alias.rule.min
+      alias_max = alias.rule.max
+      alias_fmt = alias.rule.format
+    }
+  }
+  if rule.min != nil && rule.min != alias_min {
     strings.push(out, " min ")
     strings.push(out, rule.min.text)
   }
-  if rule.max != nil {
+  if rule.max != nil && rule.max != alias_max {
     strings.push(out, " max ")
     strings.push(out, rule.max.text)
   }
-  if rule.format != dcf.Format.None {
+  if rule.format != dcf.Format.None && rule.format != alias_fmt {
     strings.push(out, " format ")
     strings.push(out, dcf.format_name(rule.format))
   }
 }
 
-fn resolve_append_type(out: *strings.Builder, rule: *const dcf.Rule, indent: usize, use_alias: bool) in region {
+fn resolve_append_type(out: *strings.Builder, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, use_alias: bool) in region {
   aname := dcf.rule_alias_name(rule)
   if use_alias && aname.len > 0 {
     strings.push(out, aname)
@@ -906,11 +957,13 @@ fn resolve_append_type(out: *strings.Builder, rule: *const dcf.Rule, indent: usi
     for c != nil {
       if c != rule.one_of.first { strings.push(out, " | ") }
       if c.kind == dcf.Kind.String {
-        if bareable(c.text) {
+        if rule.one_of.count > 1 && choice_bareable(c.text, aliases) {
           strings.push(out, c.text)
         } else {
           push_quoted(out, c.text)
         }
+      } else if c.kind == dcf.Kind.Bool {
+        strings.push(out, if c.boolean { "true" } else { "false" })
       } else {
         strings.push(out, c.text)
       }
@@ -927,15 +980,15 @@ fn resolve_append_type(out: *strings.Builder, rule: *const dcf.Rule, indent: usi
       strings.push(out, "{\n")
       f := rule.fields
       for f != nil {
-        resolve_append_field(out, f, indent + 2)
+        resolve_append_field(out, f, aliases, indent + 2)
         f = f.next
       }
       if rule.rest != nil {
         resolve_append_doc(out, rule.rest.doc, indent + 2)
         resolve_append_indent(out, indent + 2)
         strings.push(out, "...: ")
-        resolve_append_type(out, rule.rest, indent + 2, true)
-        resolve_append_modifiers(out, rule.rest)
+        resolve_append_type(out, rule.rest, aliases, indent + 2, true)
+        resolve_append_modifiers(out, rule.rest, aliases, true)
         strings.push(out, "\n")
       }
       resolve_append_indent(out, indent)
@@ -944,8 +997,8 @@ fn resolve_append_type(out: *strings.Builder, rule: *const dcf.Rule, indent: usi
     dcf.Type.List => {
       strings.push(out, "[")
       if rule.item != nil {
-        resolve_append_type(out, rule.item, indent, true)
-        resolve_append_modifiers(out, rule.item)
+        resolve_append_type(out, rule.item, aliases, indent, true)
+        resolve_append_modifiers(out, rule.item, aliases, true)
       }
       strings.push(out, "]")
     }
@@ -953,14 +1006,14 @@ fn resolve_append_type(out: *strings.Builder, rule: *const dcf.Rule, indent: usi
       strings.push(out, "map ")
       if rule.key_rule != nil {
         strings.push(out, "(")
-        resolve_append_type(out, rule.key_rule, indent, true)
-        resolve_append_modifiers(out, rule.key_rule)
+        resolve_append_type(out, rule.key_rule, aliases, indent, true)
+        resolve_append_modifiers(out, rule.key_rule, aliases, true)
         strings.push(out, ") ")
       }
       strings.push(out, "{ ")
       if rule.value != nil {
-        resolve_append_type(out, rule.value, indent, true)
-        resolve_append_modifiers(out, rule.value)
+        resolve_append_type(out, rule.value, aliases, indent, true)
+        resolve_append_modifiers(out, rule.value, aliases, true)
       }
       strings.push(out, " }")
     }
@@ -968,8 +1021,8 @@ fn resolve_append_type(out: *strings.Builder, rule: *const dcf.Rule, indent: usi
       v := rule.variants
       for v != nil {
         if v != rule.variants { strings.push(out, " | ") }
-        resolve_append_type(out, v, indent, true)
-        if dcf.rule_alias_name(v).len == 0 { resolve_append_modifiers(out, v) }
+        resolve_append_type(out, v, aliases, indent, true)
+        resolve_append_modifiers(out, v, aliases, true)
         v = v.next
       }
     }
@@ -986,7 +1039,7 @@ fn resolve_is_bare_key(name: str) bool {
   return true
 }
 
-fn resolve_append_field(out: *strings.Builder, f: *const dcf.Rule, indent: usize) in region {
+fn resolve_append_field(out: *strings.Builder, f: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize) in region {
   resolve_append_doc(out, f.doc, indent)
   resolve_append_indent(out, indent)
   if resolve_is_bare_key(f.name) {
@@ -996,12 +1049,12 @@ fn resolve_append_field(out: *strings.Builder, f: *const dcf.Rule, indent: usize
   }
   if f.optional { strings.push_byte(out, '?') }
   strings.push(out, ": ")
-  resolve_append_type(out, f, indent, true)
+  resolve_append_type(out, f, aliases, indent, true)
   if f.default != nil {
     strings.push(out, " = ")
     push_value_text(out, f.default)
   }
-  resolve_append_modifiers(out, f)
+  resolve_append_modifiers(out, f, aliases, true)
   strings.push_byte(out, '\n')
 }
 
@@ -1016,8 +1069,8 @@ fn format_resolved_schema(rules: *const dcf.Schema) str in region {
     strings.push(&out, " = ")
     if a.rule != nil {
       // Print the underlying definition rather than the alias name itself.
-      resolve_append_type(&out, a.rule, 0, false)
-      resolve_append_modifiers(&out, a.rule)
+      resolve_append_type(&out, a.rule, rules.aliases, 0, false)
+      resolve_append_modifiers(&out, a.rule, rules.aliases, false)
     }
     strings.push(&out, "\n")
     a = a.next
@@ -1027,14 +1080,14 @@ fn format_resolved_schema(rules: *const dcf.Schema) str in region {
   }
   f := rules.root.fields
   for f != nil {
-    resolve_append_field(&out, f, 0)
+    resolve_append_field(&out, f, rules.aliases, 0)
     f = f.next
   }
   if rules.root.rest != nil {
     resolve_append_doc(&out, rules.root.rest.doc, 0)
     strings.push(&out, "...: ")
-    resolve_append_type(&out, rules.root.rest, 0, true)
-    resolve_append_modifiers(&out, rules.root.rest)
+    resolve_append_type(&out, rules.root.rest, rules.aliases, 0, true)
+    resolve_append_modifiers(&out, rules.root.rest, rules.aliases, true)
     strings.push(&out, "\n")
   }
   return strings.text(&out)
@@ -1422,6 +1475,10 @@ fn cmd_prefixes(arguments: []str) i32 in region {
       return 2
     }
     name := arguments[1]
+    if !valid_prefix_name(name) {
+      console.eprintln("dcf: invalid prefix name \"{}\": must match [A-Za-z0-9_-]+", name)
+      return 2
+    }
     dir := expand_tilde_path(arguments[2])
     reg_dir := cli_path_dirname(reg)
     if reg_dir.len > 0 {
@@ -1431,20 +1488,31 @@ fn cmd_prefixes(arguments: []str) i32 in region {
     strings.push(&out, "// Schema prefixes for dcf check & dcf lsp (usage: //@schema $<name>/<schema>)\n")
     wrote := false
     if fs.exists(reg) {
-      src := fs.read_text(reg) catch ""
+      src := fs.read_text(reg) catch err {
+        console.eprintln("dcf: cannot read {}: {}", reg, err)
+        return 1
+      }
       if src.len > 0 {
         problem: dcf.Problem
-        _ = problem
-        tree := dcf.parse_tree(src, &problem) catch nil
+        tree := dcf.parse_tree(src, &problem) catch {
+          console.eprintln("dcf: cannot parse {}: {}", reg, dcf.describe(&problem))
+          return 1
+        }
         if tree != nil && tree.kind == dcf.Kind.Table {
           m := tree.first
           for m != nil {
             if m.kind == dcf.Kind.String && m.key.len > 0 {
               if m.key == name {
-                strings.push_format(&out, "{} = \"{}\"\n", name, dir)
+                push_key_text(&out, name)
+                strings.push(&out, " = ")
+                push_quoted(&out, dir)
+                strings.push_byte(&out, '\n')
                 wrote = true
               } else {
-                strings.push_format(&out, "{} = \"{}\"\n", m.key, m.text)
+                push_key_text(&out, m.key)
+                strings.push(&out, " = ")
+                push_quoted(&out, m.text)
+                strings.push_byte(&out, '\n')
               }
             }
             m = m.next
@@ -1453,7 +1521,10 @@ fn cmd_prefixes(arguments: []str) i32 in region {
       }
     }
     if !wrote {
-      strings.push_format(&out, "{} = \"{}\"\n", name, dir)
+      push_key_text(&out, name)
+      strings.push(&out, " = ")
+      push_quoted(&out, dir)
+      strings.push_byte(&out, '\n')
     }
     fs.write_text(reg, strings.text(&out)) catch err {
       console.eprintln("dcf: cannot write {}: {}", reg, err)
@@ -1468,19 +1539,31 @@ fn cmd_prefixes(arguments: []str) i32 in region {
       return 2
     }
     name := arguments[1]
+    if !valid_prefix_name(name) {
+      console.eprintln("dcf: invalid prefix name \"{}\": must match [A-Za-z0-9_-]+", name)
+      return 2
+    }
     if !fs.exists(reg) { return 0 }
     out: strings.Builder
     strings.push(&out, "// Schema prefixes for dcf check & dcf lsp (usage: //@schema $<name>/<schema>)\n")
-    src := fs.read_text(reg) catch ""
+    src := fs.read_text(reg) catch err {
+      console.eprintln("dcf: cannot read {}: {}", reg, err)
+      return 1
+    }
     if src.len > 0 {
       problem: dcf.Problem
-      _ = problem
-      tree := dcf.parse_tree(src, &problem) catch nil
+      tree := dcf.parse_tree(src, &problem) catch {
+        console.eprintln("dcf: cannot parse {}: {}", reg, dcf.describe(&problem))
+        return 1
+      }
       if tree != nil && tree.kind == dcf.Kind.Table {
         m := tree.first
         for m != nil {
           if m.kind == dcf.Kind.String && m.key.len > 0 && m.key != name {
-            strings.push_format(&out, "{} = \"{}\"\n", m.key, m.text)
+            push_key_text(&out, m.key)
+            strings.push(&out, " = ")
+            push_quoted(&out, m.text)
+            strings.push_byte(&out, '\n')
           }
           m = m.next
         }
@@ -1499,7 +1582,7 @@ fn cmd_prefixes(arguments: []str) i32 in region {
 
 fn parse_schema_prefix_arg(spec: str) bool {
   c := strings.cut(spec, "=")
-  if !c.found || c.before.len == 0 || c.after.len == 0 { return false }
+  if !c.found || !valid_prefix_name(c.before) || c.after.len == 0 { return false }
   set_schema_prefix(c.before, c.after)
   return true
 }

@@ -366,7 +366,7 @@ fn fmt_block_string(f: *Formatter, text: str, indent: usize) in region {
   for strings.next(&pieces) {
     piece := pieces.item
     if piece.len > 0 {
-      fmt_indent(f, indent + 2)
+      fmt_indent(f, indent)
       start: usize = 0
       for i in 0..piece.len {
         byte := piece[i]
@@ -406,6 +406,16 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize) in region {
   if v_up.len > 0 {
     fmt_put(f, "use ")
     fmt_use_path(f, v_up)
+    return
+  }
+  if dcf.value_is_ref(v) {
+    fmt_put(f, "$")
+    fmt_put(f, v.text)
+    return
+  }
+  if dcf.value_is_interp(v) {
+    fmt_put(f, "$")
+    push_quoted(&f.output, v.text)
     return
   }
   case v.kind {
@@ -572,7 +582,7 @@ pub fn format_data(source: str, problem: *dcf.Problem) str!dcf.Err in region {
 }
 
 pub fn format_data_with_loader(source: str, base_path: str, loader: *const dcf.SchemaLoader, problem: *dcf.Problem) str!dcf.Err in region {
-  root := try dcf.parse_tree_with_loader(source, base_path, loader, problem)
+  root := try dcf.parse_tree_unresolved_with_loader(source, base_path, loader, problem)
   f := Formatter{
     source: source,
     starts: line_starts(source),
@@ -638,6 +648,24 @@ fn fmt_use_decl(f: *Formatter, u: *const dcf.UseDecl, indent: usize, first: bool
   fmt_put(f, "\n")
 }
 
+fn is_schema_reserved_word(text: str) bool {
+  return text == "string" || text == "bool" || text == "int" ||
+    text == "i8" || text == "i16" || text == "i32" || text == "i64" ||
+    text == "u8" || text == "u16" || text == "u32" || text == "u64" ||
+    text == "isize" || text == "usize" || text == "float" ||
+    text == "f32" || text == "f64" || text == "duration" ||
+    text == "size" || text == "any" || text == "map" ||
+    text == "use" || text == "extend" || text == "type" ||
+    text == "min" || text == "max" || text == "format" || text == "required"
+}
+
+fn choice_bareable(text: str, aliases: *const dcf.Alias) bool {
+  if !bareable(text) { return false }
+  if is_schema_reserved_word(text) { return false }
+  if find_schema_alias(aliases, text) != nil { return false }
+  return true
+}
+
 fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, use_alias: bool) in region {
   aname := dcf.rule_alias_name(rule)
   if use_alias && aname.len > 0 {
@@ -655,7 +683,7 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
     for choice != nil {
       if choice != rule.one_of.first { fmt_put(f, " | ") }
       if choice.kind == dcf.Kind.String {
-        if rule.one_of.count > 1 && bareable(choice.text) {
+        if rule.one_of.count > 1 && choice_bareable(choice.text, aliases) {
           fmt_put(f, choice.text)
         } else {
           push_quoted(&f.output, choice.text)

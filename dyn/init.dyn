@@ -15,13 +15,67 @@ pub struct InitOptions {
   schema_header: str,
 }
 
+const MaxInitStringLen: usize = 256
+const MaxInitItems: usize = 16
+const MaxInitOutputBytes: usize = 1024 * 1024
+const MaxInitDepth: usize = 64
+
 nocopy struct Scaffold {
   opts: InitOptions,
   output: strings.Builder,
+  depth: usize,
+  truncated: bool,
 }
 
 fn sc_put(s: *Scaffold, text: str) in region {
+  if s.truncated { return }
+  cur := strings.len(&s.output)
+  if cur >= MaxInitOutputBytes || text.len > MaxInitOutputBytes - cur {
+    s.truncated = true
+    return
+  }
   strings.push(&s.output, text)
+}
+
+fn sc_put_quoted(s: *Scaffold, text: str) in region {
+  if s.truncated { return }
+  sc_put(s, quote(text))
+}
+
+fn sc_put_key(s: *Scaffold, key: str) in region {
+  if s.truncated { return }
+  if bare_key(key) {
+    sc_put(s, key)
+  } else {
+    sc_put_quoted(s, key)
+  }
+}
+
+fn sc_capped_u64(v: u64, cap: usize) usize {
+  if v > cap { return cap }
+  return #cast(usize, v)
+}
+
+fn sc_utf8_codepoint_len(text: str) usize {
+  count: usize = 0
+  for b in text {
+    if (b & 0xc0) != 0x80 { count += 1 }
+  }
+  return count
+}
+
+fn sc_utf8_prefix(text: str, max_cp: usize) str {
+  if max_cp == 0 { return "" }
+  count: usize = 0
+  i: usize = 0
+  for i < text.len {
+    if (text[i] & 0xc0) != 0x80 {
+      if count == max_cp { return text[..i] }
+      count += 1
+    }
+    i += 1
+  }
+  return text
 }
 
 const InitSpaces: str = "                                                                "
@@ -141,6 +195,7 @@ fn sc_fit_format_bounds(fmt: dcf.Format, base: str, min_len: usize, has_max: boo
   }
   if out_val.len < min_len {
     need := min_len - out_val.len
+    if need > MaxInitStringLen { need = MaxInitStringLen }
     if fmt == dcf.Format.Url {
       b: strings.Builder
       strings.push(&b, out_val)
@@ -174,9 +229,9 @@ fn sc_fit_format_bounds(fmt: dcf.Format, base: str, min_len: usize, has_max: boo
 }
 
 fn sc_string_placeholder(rule: *const dcf.Rule, hint_name: str, idx: usize) str in region {
-  min_len: usize = if rule.min != nil && !rule.min.negative { #cast(usize, rule.min.magnitude) } else { 0 }
+  min_len: usize = if rule.min != nil && !rule.min.negative { sc_capped_u64(rule.min.magnitude, MaxInitStringLen) } else { 0 }
   has_max := rule.max != nil && !rule.max.negative
-  max_len: usize = if has_max { #cast(usize, rule.max.magnitude) } else { 0 }
+  max_len: usize = if has_max { sc_capped_u64(rule.max.magnitude, MaxInitStringLen) } else { 0 }
   if rule.format != dcf.Format.None {
     ex := sc_format_example(rule.format, idx)
     return sc_fit_format_bounds(rule.format, ex, min_len, has_max, max_len, idx)
@@ -189,11 +244,15 @@ fn sc_string_placeholder(rule: *const dcf.Rule, hint_name: str, idx: usize) str 
     "example"
   }
   if has_max && max_len == 0 { return "" }
-  if has_max && base.len > max_len { base = base[..max_len] }
-  if base.len < min_len {
+  cp_len := sc_utf8_codepoint_len(base)
+  if has_max && cp_len > max_len {
+    base = sc_utf8_prefix(base, max_len)
+    cp_len = max_len
+  }
+  if cp_len < min_len {
     out: strings.Builder
     strings.push(&out, base)
-    for strings.len(&out) < min_len {
+    for _ in cp_len..min_len {
       strings.push(&out, "x")
     }
     base = strings.text(&out)
@@ -212,9 +271,9 @@ fn sc_map_key_placeholder(key_rule: *const dcf.Rule, idx: usize) str in region {
       }
       if choice != nil { return choice.text }
     }
-    min_len: usize = if key_rule.min != nil && !key_rule.min.negative { #cast(usize, key_rule.min.magnitude) } else { 0 }
+    min_len: usize = if key_rule.min != nil && !key_rule.min.negative { sc_capped_u64(key_rule.min.magnitude, MaxInitStringLen) } else { 0 }
     has_max := key_rule.max != nil && !key_rule.max.negative
-    max_len: usize = if has_max { #cast(usize, key_rule.max.magnitude) } else { 0 }
+    max_len: usize = if has_max { sc_capped_u64(key_rule.max.magnitude, MaxInitStringLen) } else { 0 }
     if key_rule.format != dcf.Format.None {
       ex := if key_rule.format == dcf.Format.Host {
         strings.format("host{}.example.com", idx + 1)
@@ -300,7 +359,7 @@ fn sc_push_scalar(s: *Scaffold, v: *const dcf.Value) in region {
       if bareable(v.text) {
         sc_put(s, v.text)
       } else {
-        push_quoted(&s.output, v.text)
+        sc_put_quoted(s, v.text)
       }
     }
     dcf.Kind.Bool => { sc_put(s, if v.boolean { "true" } else { "false" }) }
@@ -400,6 +459,10 @@ fn sc_emit_hint_comment(s: *Scaffold, rule: *const dcf.Rule, indent: usize, comm
 }
 
 fn sc_emit_value(s: *Scaffold, rule: *const dcf.Rule, hint_name: str, idx: usize, indent: usize, commented: bool) in region {
+  if s.truncated || s.depth >= MaxInitDepth {
+    sc_put(s, "{}")
+    return
+  }
   if rule.default != nil {
     sc_emit_dcf_value(s, rule.default, indent, commented)
     return
@@ -408,13 +471,15 @@ fn sc_emit_value(s: *Scaffold, rule: *const dcf.Rule, hint_name: str, idx: usize
     sc_push_scalar(s, rule.one_of.first)
     return
   }
+  s.depth += 1
+  defer s.depth -= 1
   case rule.accepts {
     dcf.Type.String => {
       txt := sc_string_placeholder(rule, hint_name, idx)
       if bareable(txt) {
         sc_put(s, txt)
       } else {
-        push_quoted(&s.output, txt)
+        sc_put_quoted(s, txt)
       }
     }
     dcf.Type.Bool => { sc_put(s, "false") }
@@ -423,13 +488,14 @@ fn sc_emit_value(s: *Scaffold, rule: *const dcf.Rule, hint_name: str, idx: usize
     dcf.Type.Size => { sc_put(s, sc_size_placeholder(rule)) }
     dcf.Type.Any => { sc_put(s, "{}") }
     dcf.Type.List => {
-      need: usize = if rule.min != nil && !rule.min.negative { #cast(usize, rule.min.magnitude) } else { 0 }
+      need: usize = if rule.min != nil && !rule.min.negative { sc_capped_u64(rule.min.magnitude, MaxInitItems) } else { 0 }
       if need == 0 || rule.item == nil {
         sc_put(s, "[]")
         return
       }
       sc_put(s, "[\n")
       for k in 0..need {
+        if s.truncated { break }
         sc_prefix(s, indent + 2, commented)
         sc_emit_value(s, rule.item, "", k, indent + 2, commented)
         sc_put(s, "\n")
@@ -438,16 +504,17 @@ fn sc_emit_value(s: *Scaffold, rule: *const dcf.Rule, hint_name: str, idx: usize
       sc_put(s, "]")
     }
     dcf.Type.Map => {
-      need: usize = if rule.min != nil && !rule.min.negative { #cast(usize, rule.min.magnitude) } else { 0 }
+      need: usize = if rule.min != nil && !rule.min.negative { sc_capped_u64(rule.min.magnitude, MaxInitItems) } else { 0 }
       if need == 0 || rule.value == nil {
         sc_put(s, "{}")
         return
       }
       sc_put(s, "{\n")
       for k in 0..need {
+        if s.truncated { break }
         ktext := sc_map_key_placeholder(rule.key_rule, k)
         sc_prefix(s, indent + 2, commented)
-        push_key_text(&s.output, ktext)
+        sc_put_key(s, ktext)
         sc_put(s, " = ")
         sc_emit_value(s, rule.value, ktext, k, indent + 2, commented)
         sc_put(s, "\n")

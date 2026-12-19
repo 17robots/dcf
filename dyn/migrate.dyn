@@ -723,13 +723,19 @@ fn word_byte(byte: u8) bool {
 }
 
 pub fn bareable(text: str) bool {
-  if text.len == 0 || text == "true" || text == "false" || strings.contains(text, "//") { return false }
+  n := text.len
+  if n == 0 { return false }
+  if n <= 5 && (text == "true" || text == "false") { return false }
   first := text[0]
   if first == '.' {
-    if text.len > 1 && bytes.ascii_is_digit(text[1]) { return false }
+    if n > 1 && bytes.ascii_is_digit(text[1]) { return false }
   } else if !bytes.ascii_is_alpha(first) && first != '_' && first != '/' { return false }
-  for byte in text {
+  prev: u8 = 0
+  for i in 0..n {
+    byte := text[i]
     if !word_byte(byte) { return false }
+    if byte == '/' && prev == '/' { return false }
+    prev = byte
   }
   return true
 }
@@ -742,37 +748,92 @@ pub fn bare_key(text: str) bool {
   return true
 }
 
+pub fn push_quoted(output: *strings.Builder, text: str) in region {
+  digits := "0123456789abcdef"
+  strings.push_byte(output, '"')
+  start: usize = 0
+  n := text.len
+  for i in 0..n {
+    byte := text[i]
+    if byte != '"' && byte != '\\' && byte >= 0x20 && byte != 0x7f { continue }
+    if i > start { strings.push(output, text[start..i]) }
+    start = i + 1
+    if byte == '"' {
+      strings.push(output, "\\\"")
+    } else if byte == '\\' {
+      strings.push(output, "\\\\")
+    } else if byte == '\n' {
+      strings.push(output, "\\n")
+    } else if byte == '\r' {
+      strings.push(output, "\\r")
+    } else if byte == '\t' {
+      strings.push(output, "\\t")
+    } else {
+      strings.push_bytes(output, ['\\', 'u', '{', digits[byte >> 4], digits[byte & 15], '}'])
+    }
+  }
+  if n > start { strings.push(output, text[start..]) }
+  strings.push_byte(output, '"')
+}
+
+pub fn push_key_text(output: *strings.Builder, key: str) in region {
+  if bare_key(key) {
+    strings.push(output, key)
+  } else {
+    push_quoted(output, key)
+  }
+}
+
+pub fn push_value_text(output: *strings.Builder, value: *const dcf.Value) in region {
+  case value.kind {
+    dcf.Kind.String => {
+      if bareable(value.text) {
+        strings.push(output, value.text)
+      } else {
+        push_quoted(output, value.text)
+      }
+    }
+    dcf.Kind.Bool => {
+      strings.push(output, if value.boolean { "true" } else { "false" })
+    }
+    dcf.Kind.List => {
+      strings.push_byte(output, '[')
+      item := value.first
+      for item != nil {
+        push_value_text(output, item)
+        if item.next != nil { strings.push(output, ", ") }
+        item = item.next
+      }
+      strings.push_byte(output, ']')
+    }
+    dcf.Kind.Table => {
+      if value.count == 0 {
+        strings.push(output, "{}")
+        return
+      }
+      strings.push(output, "{ ")
+      member := value.first
+      for member != nil {
+        push_key_text(output, member.key)
+        strings.push(output, if member.kind == dcf.Kind.Table { " " } else { " = " })
+        push_value_text(output, member)
+        if member.next != nil { strings.push(output, ", ") }
+        member = member.next
+      }
+      strings.push(output, " }")
+    }
+    _ => { strings.push(output, value.text) }
+  }
+}
+
 pub fn key_text(key: str) str in region {
   if bare_key(key) { return key }
   return quote(key)
 }
 
 pub fn quote(text: str) str in region {
-  digits := "0123456789abcdef"
-  output: strings.Builder
-  strings.push_byte(&output, '"')
-  start: usize = 0
-  for i in 0..text.len {
-    byte := text[i]
-    if byte != '"' && byte != '\\' && byte >= 0x20 && byte != 0x7f { continue }
-    if i > start { strings.push(&output, text[start..i]) }
-    start = i + 1
-    if byte == '"' {
-      strings.push(&output, "\\\"")
-    } else if byte == '\\' {
-      strings.push(&output, "\\\\")
-    } else if byte == '\n' {
-      strings.push(&output, "\\n")
-    } else if byte == '\r' {
-      strings.push(&output, "\\r")
-    } else if byte == '\t' {
-      strings.push(&output, "\\t")
-    } else {
-      strings.push_bytes(&output, ['\\', 'u', '{', digits[byte >> 4], digits[byte & 15], '}'])
-    }
-  }
-  if text.len > start { strings.push(&output, text[start..]) }
-  strings.push_byte(&output, '"')
+  output := strings.make_builder(text.len + 4)
+  push_quoted(&output, text)
   return strings.text(&output)
 }
 
@@ -786,30 +847,14 @@ pub fn value_text(value: *const dcf.Value) str in region {
       return if value.boolean { "true" } else { "false" }
     }
     dcf.Kind.List => {
-      output: strings.Builder
-      strings.push(&output, "[")
-      item := value.first
-      for item != nil {
-        strings.push(&output, value_text(item))
-        if item.next != nil { strings.push(&output, ", ") }
-        item = item.next
-      }
-      strings.push(&output, "]")
+      output := strings.make_builder(value.count * 16 + 4)
+      push_value_text(&output, value)
       return strings.text(&output)
     }
     dcf.Kind.Table => {
       if value.count == 0 { return "{}" }
-      output: strings.Builder
-      strings.push(&output, "{ ")
-      member := value.first
-      for member != nil {
-        strings.push(&output, key_text(member.key))
-        strings.push(&output, if member.kind == dcf.Kind.Table { " " } else { " = " })
-        strings.push(&output, value_text(member))
-        if member.next != nil { strings.push(&output, ", ") }
-        member = member.next
-      }
-      strings.push(&output, " }")
+      output := strings.make_builder(value.count * 24 + 8)
+      push_value_text(&output, value)
       return strings.text(&output)
     }
     _ => { return value.text }

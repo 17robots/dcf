@@ -24,17 +24,26 @@ fn sc_put(s: *Scaffold, text: str) in region {
   strings.push(&s.output, text)
 }
 
+const InitSpaces: str = "                                                                "
+
+fn sc_spaces(s: *Scaffold, spaces: usize) in region {
+  rem := spaces
+  for rem >= InitSpaces.len {
+    sc_put(s, InitSpaces)
+    rem -= InitSpaces.len
+  }
+  if rem > 0 { sc_put(s, InitSpaces[..rem]) }
+}
+
 fn sc_prefix(s: *Scaffold, indent: usize, commented: bool) in region {
   if commented { sc_put(s, "// ") }
-  for _ in 0..indent {
-    sc_put(s, " ")
-  }
+  sc_spaces(s, indent)
 }
 
 fn sc_comment_line(s: *Scaffold, indent: usize, commented: bool, text: str) in region {
   if commented {
     sc_put(s, "// ")
-    for _ in 0..indent { sc_put(s, " ") }
+    sc_spaces(s, indent)
     sc_put(s, text)
     sc_put(s, "\n")
     return
@@ -285,42 +294,63 @@ fn sc_size_placeholder(rule: *const dcf.Rule) str {
   return "1KiB"
 }
 
-fn sc_hint_line(rule: *const dcf.Rule) str in region {
-  out: strings.Builder
-  if rule.required {
-    strings.push(&out, "required: ")
-  } else if rule.optional {
-    strings.push(&out, "optional: ")
+fn sc_push_scalar(s: *Scaffold, v: *const dcf.Value) in region {
+  case v.kind {
+    dcf.Kind.String => {
+      if bareable(v.text) {
+        sc_put(s, v.text)
+      } else {
+        push_quoted(&s.output, v.text)
+      }
+    }
+    dcf.Kind.Bool => { sc_put(s, if v.boolean { "true" } else { "false" }) }
+    _ => { sc_put(s, v.text) }
+  }
+}
+
+fn sc_emit_hint_comment(s: *Scaffold, rule: *const dcf.Rule, indent: usize, commented: bool) in region {
+  if !rule.required && !rule.optional { return }
+  if commented {
+    sc_put(s, "// ")
+    sc_spaces(s, indent)
   } else {
-    return ""
+    sc_spaces(s, indent)
+    sc_put(s, "// ")
+  }
+  if rule.required {
+    sc_put(s, "required: ")
+  } else {
+    sc_put(s, "optional: ")
   }
   if rule.one_of != nil {
     choice := rule.one_of.first
     for choice != nil {
-      if choice != rule.one_of.first { strings.push(&out, " | ") }
-      strings.push(&out, sc_scalar_text(choice))
+      if choice != rule.one_of.first { sc_put(s, " | ") }
+      sc_push_scalar(s, choice)
       choice = choice.next
     }
-    return strings.text(&out)
+    sc_put(s, "\n")
+    return
   }
   if rule.accepts == dcf.Type.Union {
     tkey := dcf.rule_tag_key(rule)
     if tkey.len == 0 {
       v := rule.variants
       for v != nil {
-        if v != rule.variants { strings.push(&out, " | ") }
+        if v != rule.variants { sc_put(s, " | ") }
         if dcf.rule_alias_name(v).len > 0 {
-          strings.push(&out, dcf.rule_alias_name(v))
+          sc_put(s, dcf.rule_alias_name(v))
         } else {
-          strings.push(&out, dcf.type_name(v.accepts))
+          sc_put(s, dcf.type_name(v.accepts))
         }
         v = v.next
       }
-      return strings.text(&out)
+      sc_put(s, "\n")
+      return
     }
-    strings.push(&out, "variant table (")
-    strings.push(&out, tkey)
-    strings.push(&out, ": ")
+    sc_put(s, "variant table (")
+    sc_put(s, tkey)
+    sc_put(s, ": ")
     v := rule.variants
     first_c := true
     for v != nil {
@@ -330,9 +360,9 @@ fn sc_hint_line(rule: *const dcf.Rule) str in region {
           if f.name == tkey && f.one_of != nil {
             c := f.one_of.first
             for c != nil {
-              if !first_c { strings.push(&out, " | ") }
+              if !first_c { sc_put(s, " | ") }
               first_c = false
-              strings.push(&out, sc_scalar_text(c))
+              sc_push_scalar(s, c)
               c = c.next
             }
             break
@@ -340,33 +370,33 @@ fn sc_hint_line(rule: *const dcf.Rule) str in region {
           f = f.next
         }
       } else {
-        if !first_c { strings.push(&out, " | ") }
+        if !first_c { sc_put(s, " | ") }
         first_c = false
-        strings.push(&out, dcf.type_name(v.accepts))
+        sc_put(s, dcf.type_name(v.accepts))
       }
       v = v.next
     }
-    strings.push(&out, ")")
-    return strings.text(&out)
+    sc_put(s, ")\n")
+    return
   }
   if dcf.rule_alias_name(rule).len > 0 {
-    strings.push(&out, dcf.rule_alias_name(rule))
+    sc_put(s, dcf.rule_alias_name(rule))
   } else {
-    strings.push(&out, dcf.type_name(rule.accepts))
+    sc_put(s, dcf.type_name(rule.accepts))
   }
   if rule.format != dcf.Format.None {
-    strings.push(&out, " format ")
-    strings.push(&out, dcf.format_name(rule.format))
+    sc_put(s, " format ")
+    sc_put(s, dcf.format_name(rule.format))
   }
   if rule.min != nil {
-    strings.push(&out, " min ")
-    strings.push(&out, rule.min.text)
+    sc_put(s, " min ")
+    sc_put(s, rule.min.text)
   }
   if rule.max != nil {
-    strings.push(&out, " max ")
-    strings.push(&out, rule.max.text)
+    sc_put(s, " max ")
+    sc_put(s, rule.max.text)
   }
-  return strings.text(&out)
+  sc_put(s, "\n")
 }
 
 fn sc_emit_value(s: *Scaffold, rule: *const dcf.Rule, hint_name: str, idx: usize, indent: usize, commented: bool) in region {
@@ -375,13 +405,17 @@ fn sc_emit_value(s: *Scaffold, rule: *const dcf.Rule, hint_name: str, idx: usize
     return
   }
   if rule.one_of != nil && rule.one_of.first != nil {
-    sc_put(s, sc_scalar_text(rule.one_of.first))
+    sc_push_scalar(s, rule.one_of.first)
     return
   }
   case rule.accepts {
     dcf.Type.String => {
       txt := sc_string_placeholder(rule, hint_name, idx)
-      sc_put(s, if bareable(txt) { txt } else { quote(txt) })
+      if bareable(txt) {
+        sc_put(s, txt)
+      } else {
+        push_quoted(&s.output, txt)
+      }
     }
     dcf.Type.Bool => { sc_put(s, "false") }
     dcf.Type.F32, dcf.Type.F64 => { sc_put(s, sc_float_placeholder(rule)) }
@@ -413,7 +447,7 @@ fn sc_emit_value(s: *Scaffold, rule: *const dcf.Rule, hint_name: str, idx: usize
       for k in 0..need {
         ktext := sc_map_key_placeholder(rule.key_rule, k)
         sc_prefix(s, indent + 2, commented)
-        sc_put(s, key_text(ktext))
+        push_key_text(&s.output, ktext)
         sc_put(s, " = ")
         sc_emit_value(s, rule.value, ktext, k, indent + 2, commented)
         sc_put(s, "\n")
@@ -466,7 +500,7 @@ fn sc_emit_dcf_value(s: *Scaffold, v: *const dcf.Value, indent: usize, commented
       sc_put(s, "{ ")
       m := v.first
       for m != nil {
-        sc_put(s, key_text(m.key))
+        push_key_text(&s.output, m.key)
         sc_put(s, " = ")
         sc_emit_dcf_value(s, m, indent, commented)
         if m.next != nil { sc_put(s, ", ") }
@@ -474,7 +508,7 @@ fn sc_emit_dcf_value(s: *Scaffold, v: *const dcf.Value, indent: usize, commented
       }
       sc_put(s, " }")
     }
-    _ => { sc_put(s, sc_scalar_text(v)) }
+    _ => { sc_push_scalar(s, v) }
   }
 }
 
@@ -530,7 +564,7 @@ fn sc_emit_union_alternatives(s: *Scaffold, field: *const dcf.Rule, indent: usiz
       sc_comment_line(s, indent, commented, strings.format("Alternative ({}):", dcf.type_name(alt.accepts)))
     }
     sc_prefix(s, indent, true)
-    sc_put(s, key_text(field.name))
+    push_key_text(&s.output, field.name)
     sc_put(s, if alt_block { " " } else { " = " })
     sc_emit_value(s, alt, field.name, 0, indent, true)
     sc_put(s, "\n")
@@ -554,11 +588,10 @@ fn sc_emit_table_fields(s: *Scaffold, table_rule: *const dcf.Rule, indent: usize
     }
     if s.opts.comments {
       sc_doc_lines(s, field.doc, indent, parent_commented)
-      hint := sc_hint_line(field)
-      if hint.len > 0 { sc_comment_line(s, indent, parent_commented, hint) }
+      sc_emit_hint_comment(s, field, indent, parent_commented)
     }
     sc_prefix(s, indent, is_commented)
-    sc_put(s, key_text(field.name))
+    push_key_text(&s.output, field.name)
     sc_put(s, if is_block { " " } else { " = " })
     sc_emit_value(s, field, field.name, 0, indent, is_commented)
     sc_put(s, "\n")
@@ -574,18 +607,38 @@ fn sc_emit_table_fields(s: *Scaffold, table_rule: *const dcf.Rule, indent: usize
 pub fn generate_field_snippet(field: *const dcf.Rule, indent: usize) str in region {
   s := Scaffold{
     opts: .{ optional_mode: OptionalMode.Exclude, minimal: true, comments: false },
+    output: strings.make_builder(128),
   }
   is_block := sc_is_block_rule(field)
   sc_prefix(&s, indent, false)
-  sc_put(&s, key_text(field.name))
+  push_key_text(&s.output, field.name)
   sc_put(&s, if is_block { " " } else { " = " })
   sc_emit_value(&s, field, field.name, 0, indent, false)
   sc_put(&s, "\n")
   return strings.text(&s.output)
 }
 
+fn sc_estimate_rule_size(r: *const dcf.Rule, comments: bool) usize {
+  total: usize = r.name.len + 24 + (if comments { r.doc.len + 40 } else { 0 })
+  if r.accepts == dcf.Type.Table {
+    f := r.fields
+    for f != nil {
+      total += sc_estimate_rule_size(f, comments)
+      f = f.next
+    }
+  } else if r.accepts == dcf.Type.Union {
+    v := r.variants
+    for v != nil {
+      total += sc_estimate_rule_size(v, comments)
+      v = v.next
+    }
+  }
+  return total
+}
+
 pub fn generate_from_schema(rules: *const dcf.Schema, opts: InitOptions) str in region {
-  s := Scaffold{ opts: opts }
+  est := sc_estimate_rule_size(&rules.root, opts.comments) + opts.schema_header.len + 64
+  s := Scaffold{ opts: opts, output: strings.make_builder(est) }
   if opts.schema_header.len > 0 {
     sc_put(&s, "//@schema ")
     sc_put(&s, opts.schema_header)

@@ -1,4 +1,5 @@
 // dcf gen: generates typed Dyn modules and C99 headers from a DCF schema.
+use cfmt "core/fmt"
 use "dcf"
 use "heap/strings"
 
@@ -27,7 +28,7 @@ fn gen_to_lower(c: u8) u8 {
 }
 
 fn gen_pascal(raw: str) str in region {
-  out: strings.Builder
+  out := strings.make_builder(raw.len + 2)
   cap := true
   for c in raw {
     if gen_is_alnum(c) {
@@ -47,18 +48,37 @@ fn gen_pascal(raw: str) str in region {
   return res
 }
 
+fn gen_is_already_snake(raw: str) bool {
+  n := raw.len
+  if n == 0 || gen_is_digit(raw[0]) || raw[0] == '_' || raw[n - 1] == '_' { return false }
+  prev_us := false
+  for i in 0..n {
+    c := raw[i]
+    if c == '_' {
+      if prev_us { return false }
+      prev_us = true
+    } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+      prev_us = false
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
 fn gen_snake(raw: str) str in region {
-  out: strings.Builder
+  if gen_is_already_snake(raw) { return raw }
+  out := strings.make_builder(raw.len + 4)
   prev_us := false
   for c, i in raw {
     if gen_is_alnum(c) {
       if c >= 'A' && c <= 'Z' && i > 0 && !prev_us && gen_is_alnum(raw[i - 1]) && !(raw[i - 1] >= 'A' && raw[i - 1] <= 'Z') {
-        strings.push(&out, "_")
+        strings.push_byte(&out, '_')
       }
       strings.push_byte(&out, gen_to_lower(c))
       prev_us = false
     } else if !prev_us && strings.len(&out) > 0 {
-      strings.push(&out, "_")
+      strings.push_byte(&out, '_')
       prev_us = true
     }
   }
@@ -73,7 +93,7 @@ fn gen_snake(raw: str) str in region {
 
 fn gen_upper_snake(raw: str) str in region {
   s := gen_snake(raw)
-  out: strings.Builder
+  out := strings.make_builder(s.len)
   for c in s {
     strings.push_byte(&out, gen_to_upper(c))
   }
@@ -126,28 +146,37 @@ fn gen_c_ident(raw: str) str in region {
   return s
 }
 
-fn gen_escape_string(text: str) str in region {
+fn gen_push_escaped_string(out: *strings.Builder, text: str) in region {
   digits := "0123456789abcdef"
-  out: strings.Builder
-  strings.push(&out, "\"")
-  for b in text {
+  strings.push_byte(out, '"')
+  start: usize = 0
+  n := text.len
+  for i in 0..n {
+    b := text[i]
+    if b != '"' && b != '\\' && b >= 0x20 && b != 0x7f { continue }
+    if i > start { strings.push(out, text[start..i]) }
+    start = i + 1
     if b == '"' {
-      strings.push(&out, "\\\"")
+      strings.push(out, "\\\"")
     } else if b == '\\' {
-      strings.push(&out, "\\\\")
+      strings.push(out, "\\\\")
     } else if b == '\n' {
-      strings.push(&out, "\\n")
+      strings.push(out, "\\n")
     } else if b == '\r' {
-      strings.push(&out, "\\r")
+      strings.push(out, "\\r")
     } else if b == '\t' {
-      strings.push(&out, "\\t")
-    } else if b < 0x20 || b == 0x7f {
-      strings.push_bytes(&out, ['\\', 'x', digits[b >> 4], digits[b & 15]])
+      strings.push(out, "\\t")
     } else {
-      strings.push_byte(&out, b)
+      strings.push_bytes(out, ['\\', 'x', digits[b >> 4], digits[b & 15]])
     }
   }
-  strings.push(&out, "\"")
+  if n > start { strings.push(out, text[start..]) }
+  strings.push_byte(out, '"')
+}
+
+fn gen_escape_string(text: str) str in region {
+  out := strings.make_builder(text.len + 4)
+  gen_push_escaped_string(&out, text)
   return strings.text(&out)
 }
 
@@ -191,14 +220,25 @@ fn gen_doc_lines_c(out: *strings.Builder, doc: str, indent: str) in region {
 
 // ------------------------------------------------------------ self-contained schema serializer
 
+const GenSpaces: str = "                                                                "
+
 fn gen_emit_schema_indent(out: *strings.Builder, spaces: usize) in region {
-  for _ in 0..spaces { strings.push(out, " ") }
+  rem := spaces
+  for rem >= GenSpaces.len {
+    strings.push(out, GenSpaces)
+    rem -= GenSpaces.len
+  }
+  if rem > 0 { strings.push(out, GenSpaces[..rem]) }
 }
 
 fn gen_emit_schema_val(out: *strings.Builder, v: *const dcf.Value) in region {
   case v.kind {
     dcf.Kind.String => {
-      strings.push(out, if bareable(v.text) { v.text } else { quote(v.text) })
+      if bareable(v.text) {
+        strings.push(out, v.text)
+      } else {
+        push_quoted(out, v.text)
+      }
     }
     dcf.Kind.Bool => {
       strings.push(out, if v.boolean { "true" } else { "false" })
@@ -232,7 +272,7 @@ fn gen_emit_schema_val(out: *strings.Builder, v: *const dcf.Value) in region {
       for m != nil {
         if !first { strings.push(out, ", ") }
         first = false
-        strings.push(out, key_text(m.key))
+        push_key_text(out, m.key)
         strings.push(out, " = ")
         gen_emit_schema_val(out, m)
         m = m.next
@@ -252,7 +292,7 @@ fn gen_emit_schema_type(out: *strings.Builder, r: *const dcf.Rule, indent: usize
       if !first { strings.push(out, " | ") }
       first = false
       if single_choice && it.kind == dcf.Kind.String {
-        strings.push(out, quote(it.text))
+        push_quoted(out, it.text)
       } else {
         gen_emit_schema_val(out, it)
       }
@@ -327,17 +367,41 @@ fn gen_emit_schema_fields(out: *strings.Builder, fields: *const dcf.Rule, indent
   f := fields
   for f != nil {
     gen_emit_schema_indent(out, indent)
-    strings.push(out, key_text(f.name))
-    if f.optional { strings.push(out, "?") }
+    push_key_text(out, f.name)
+    if f.optional { strings.push_byte(out, '?') }
     strings.push(out, ": ")
     gen_emit_schema_type(out, f, indent, true)
-    strings.push(out, "\n")
+    strings.push_byte(out, '\n')
     f = f.next
   }
 }
 
+fn gen_count_rules(r: *const dcf.Rule) usize {
+  if r == nil { return 0 }
+  total: usize = 1
+  if r.accepts == dcf.Type.Table {
+    f := r.fields
+    for f != nil {
+      total += gen_count_rules(f)
+      f = f.next
+    }
+  } else if r.accepts == dcf.Type.List && r.item != nil {
+    total += gen_count_rules(r.item)
+  } else if r.accepts == dcf.Type.Map && r.value != nil {
+    total += gen_count_rules(r.value)
+  } else if r.accepts == dcf.Type.Union {
+    v := r.variants
+    for v != nil {
+      total += gen_count_rules(v)
+      v = v.next
+    }
+  }
+  return total
+}
+
 fn gen_serialize_resolved_schema(rules: *const dcf.Schema) str in region {
-  out: strings.Builder
+  est := gen_count_rules(&rules.root) * 48 + 256
+  out := strings.make_builder(est)
   gen_emit_schema_fields(&out, rules.root.fields, 0)
   return strings.text(&out)
 }
@@ -476,7 +540,7 @@ fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region 
   strings.push_format(&g.types_out, "pub enum {} {{\n", enum_name)
 
   fn_name := strings.format("decode_enum_{}", gen_snake(enum_name))
-  fn_body: strings.Builder
+  fn_body := strings.make_builder(256)
   strings.push_format(&fn_body, "fn {}(v: *const dcf.Value) {} {{\n", fn_name, enum_name)
   strings.push(&fn_body, "  s := dcf.text(v)\n")
 
@@ -489,8 +553,12 @@ fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region 
       first_variant = vname
       has_first = true
     }
-    strings.push_format(&g.types_out, "  {},\n", vname)
-    strings.push_format(&fn_body, "  if s == {} {{ return {}.{} }}\n", gen_escape_string(it.text), enum_name, vname)
+    strings.push(&g.types_out, "  ")
+    strings.push(&g.types_out, vname)
+    strings.push(&g.types_out, ",\n")
+    strings.push(&fn_body, "  if s == ")
+    gen_push_escaped_string(&fn_body, it.text)
+    strings.push_format(&fn_body, " {{ return {}.{} }}\n", enum_name, vname)
     it = it.next
   }
   strings.push(&g.types_out, "}\n\n")
@@ -504,12 +572,12 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
   enum_name := gen_alloc_name(&g.names, base)
 
   vnames := GenNames{}
-  enum_def: strings.Builder
+  enum_def := strings.make_builder(256)
   gen_doc_lines_dyn(&enum_def, r.doc, "")
   strings.push_format(&enum_def, "pub enum {} {{\n", enum_name)
 
   fn_name := strings.format("decode_union_{}", gen_snake(enum_name))
-  fn_body: strings.Builder
+  fn_body := strings.make_builder(512)
   tkey := dcf.rule_tag_key(r)
   region_clause := if dyn_gen_needs_region(r, "") { " in region" } else { "" }
   strings.push_format(&fn_body, "fn {}(v: *const dcf.Value) {}{} {{\n", fn_name, enum_name, region_clause)
@@ -639,11 +707,18 @@ fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: str, skip_key: str
   base := if skip_key.len == 0 && dcf.rule_alias_name(r).len > 0 { gen_pascal(dcf.rule_alias_name(r)) } else { hint }
   struct_name := gen_alloc_name(&g.names, base)
 
-  struct_def: strings.Builder
+  fcount: usize = 0
+  fc := r.fields
+  for fc != nil {
+    if skip_key.len == 0 || fc.name != skip_key { fcount += 1 }
+    fc = fc.next
+  }
+
+  struct_def := strings.make_builder(fcount * 96 + r.doc.len + 128)
   gen_doc_lines_dyn(&struct_def, r.doc, "")
   strings.push_format(&struct_def, "pub struct {} {{\n", struct_name)
 
-  fn_body: strings.Builder
+  fn_body := strings.make_builder(fcount * 224 + 256)
   fn_name := strings.format("decode_struct_{}", gen_snake(struct_name))
   region_clause := if dyn_gen_needs_region(r, skip_key) { " in region" } else { "" }
   strings.push_format(&fn_body, "fn {}(v: *const dcf.Value) {}{} {{\n", fn_name, struct_name, region_clause)
@@ -653,13 +728,18 @@ fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: str, skip_key: str
   fnames := GenNames{}
   f := r.fields
   fidx: usize = 0
+  fv_storage: [32]u8
+  slot_storage: [32]u8
+  tgt_storage: [160]u8
   for f != nil {
     if skip_key.len > 0 && f.name == skip_key {
       f = f.next
       continue
     }
     fname := gen_alloc_name(&fnames, gen_dyn_ident(f.name))
-    ftype := dyn_gen_type_for_rule(g, f, strings.format("{}{}", struct_name, gen_pascal(f.name)))
+    needs_hint := f.one_of != nil || f.accepts == dcf.Type.List || f.accepts == dcf.Type.Map || f.accepts == dcf.Type.Table || f.accepts == dcf.Type.Union
+    fhint := if needs_hint { strings.format("{}{}", struct_name, gen_pascal(f.name)) } else { "" }
+    ftype := dyn_gen_type_for_rule(g, f, fhint)
     gen_doc_lines_dyn(&struct_def, f.doc, "  ")
     is_opt_ptr := f.optional && f.accepts != dcf.Type.Any
     if is_opt_ptr {
@@ -668,16 +748,41 @@ fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: str, skip_key: str
       strings.push_format(&struct_def, "  {}: {},\n", fname, ftype)
     }
 
-    fv := strings.format("f_{}", fidx)
-    strings.push_format(&fn_body, "  {} := dcf.get(v, {})\n", fv, gen_escape_string(f.name))
+    fv_buf := cfmt.buffer(fv_storage[..])
+    cfmt.write_str(&fv_buf, "f_")
+    cfmt.write_u64(&fv_buf, fidx)
+    fv := cfmt.text(&fv_buf)
+
+    strings.push(&fn_body, "  ")
+    strings.push(&fn_body, fv)
+    strings.push(&fn_body, " := dcf.get(v, ")
+    gen_push_escaped_string(&fn_body, f.name)
+    strings.push(&fn_body, ")\n")
     strings.push_format(&fn_body, "  if !dcf.is_missing({}) {{\n", fv)
     if is_opt_ptr {
-      slot := strings.format("p_{}", fidx)
+      slot_buf := cfmt.buffer(slot_storage[..])
+      cfmt.write_str(&slot_buf, "p_")
+      cfmt.write_u64(&slot_buf, fidx)
+      slot := cfmt.text(&slot_buf)
+
+      tgt_buf := cfmt.buffer(tgt_storage[..])
+      cfmt.write_str(&tgt_buf, slot)
+      cfmt.write_str(&tgt_buf, ".*")
+      tgt := cfmt.text(&tgt_buf)
+
       strings.push_format(&fn_body, "    {} := #alloc({})\n", slot, ftype)
-      dyn_gen_value_expr(g, f, ftype, fv, &fn_body, "    ", strings.format("{}.*", slot), fidx * 16)
+      dyn_gen_value_expr(g, f, ftype, fv, &fn_body, "    ", tgt, fidx * 16)
       strings.push_format(&fn_body, "    out.{} = {}\n", fname, slot)
     } else {
-      dyn_gen_value_expr(g, f, ftype, fv, &fn_body, "    ", strings.format("out.{}", fname), fidx * 16)
+      tgt := if fname.len + 4 <= tgt_storage.len {
+        tb := cfmt.buffer(tgt_storage[..])
+        cfmt.write_str(&tb, "out.")
+        cfmt.write_str(&tb, fname)
+        break cfmt.text(&tb)
+      } else {
+        strings.format("out.{}", fname)
+      }
+      dyn_gen_value_expr(g, f, ftype, fv, &fn_body, "    ", tgt, fidx * 16)
     }
     strings.push(&fn_body, "  }\n")
 
@@ -695,14 +800,24 @@ fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: str, skip_key: str
 pub fn generate_dyn(rules: *const dcf.Schema, root_name: str, dcf_import: str) str in region {
   root_pascal := gen_pascal(root_name)
   root_snake := gen_snake(root_pascal)
-  g := DynGen{}
+  rcount := gen_count_rules(&rules.root)
+  g := DynGen{
+    types_out: strings.make_builder(rcount * 128 + 1024),
+    funcs_out: strings.make_builder(rcount * 320 + 2048),
+  }
   actual_root := dyn_gen_table_struct(&g, &rules.root, root_pascal, "")
   embedded_schema := gen_serialize_resolved_schema(rules)
 
-  out: strings.Builder
+  est := embedded_schema.len + embedded_schema.len / 4 + strings.len(&g.types_out) + strings.len(&g.funcs_out) + 2048
+  out := strings.make_builder(est)
   strings.push(&out, "// Generated by `dcf gen dyn` — do not edit by hand.\n")
-  strings.push_format(&out, "use dcf {}\n\n", gen_escape_string(dcf_import))
-  strings.push_format(&out, "pub const {}Schema: str = {}\n\n", actual_root, gen_escape_string(embedded_schema))
+  strings.push(&out, "use dcf ")
+  gen_push_escaped_string(&out, dcf_import)
+  strings.push(&out, "\n\npub const ")
+  strings.push(&out, actual_root)
+  strings.push(&out, "Schema: str = ")
+  gen_push_escaped_string(&out, embedded_schema)
+  strings.push(&out, "\n\n")
   strings.push(&out, strings.text(&g.types_out))
   strings.push(&out, strings.text(&g.funcs_out))
 
@@ -1117,11 +1232,15 @@ pub fn generate_c(rules: *const dcf.Schema, prefix_raw: str, root_raw: str) str 
   g := CGen{
     prefix: prefix,
     prefix_upper: gen_upper_snake(prefix),
+    types_out: strings.make_builder(8192),
+    funcs_out: strings.make_builder(16384),
+    frees_out: strings.make_builder(4096),
   }
   root_struct := c_gen_table_struct(&g, &rules.root, root_hint, "", true)
   embedded_schema := gen_serialize_resolved_schema(rules)
 
-  out: strings.Builder
+  schema_est := if embedded_schema.len <= 3500 { embedded_schema.len + 512 } else { embedded_schema.len * 5 + 128 }
+  out := strings.make_builder(schema_est + strings.len(&g.types_out) + strings.len(&g.frees_out) + strings.len(&g.funcs_out) + 2048)
   strings.push(&out, "/* Generated by `dcf gen c` — do not edit by hand. */\n")
   strings.push_format(&out, "#ifndef {}\n#define {}\n\n", guard, guard)
   strings.push(&out, "#include \"dcf.h\"\n#include <stddef.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\n")

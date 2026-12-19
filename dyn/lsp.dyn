@@ -212,22 +212,25 @@ fn lsp_is_schema_uri(uri: str) bool {
 fn uri_to_path(uri: str) str in region {
   raw := uri
   if strings.starts_with(raw, "file://") { raw = raw[7..] }
-  out: strings.Builder
-  i: usize = 0
-  for i < raw.len {
-    if raw[i] == '%' && i + 2 < raw.len {
-      hi := lsp_hex(raw[i + 1])
-      lo := lsp_hex(raw[i + 2])
-      if hi < 16 && lo < 16 {
-        strings.push_byte(&out, #cast(u8, hi * 16 + lo))
-        i += 3
-        continue
+  decoded := raw
+  if strings.contains(raw, "%") {
+    out := strings.make_builder(raw.len)
+    i: usize = 0
+    for i < raw.len {
+      if raw[i] == '%' && i + 2 < raw.len {
+        hi := lsp_hex(raw[i + 1])
+        lo := lsp_hex(raw[i + 2])
+        if hi < 16 && lo < 16 {
+          strings.push_byte(&out, #cast(u8, hi * 16 + lo))
+          i += 3
+          continue
+        }
       }
+      strings.push_byte(&out, raw[i])
+      i += 1
     }
-    strings.push(&out, raw[i..i + 1])
-    i += 1
+    decoded = strings.text(&out)
   }
-  decoded := strings.text(&out)
   // Windows file URIs look like file:///C:/path -> /C:/path; strip leading '/'.
   if decoded.len >= 3 && decoded[0] == '/' && bytes.ascii_is_alpha(decoded[1]) && decoded[2] == ':' {
     return decoded[1..]
@@ -792,9 +795,18 @@ fn lsp_try_parent_candidate_info(server: *LspServer, cand_path: str, cand_text: 
 
 fn lsp_infer_store_entry_in_region(server: *LspServer, src: *const LspInferCacheEntry) in region {
   entry := #alloc(LspInferCacheEntry)
-  entry.* = src.*
-  entry.target_path = #clone(src.target_path)
-  entry.open_stamps = lsp_infer_capture_open_stamps(server, src.target_path)
+  entry.* = .{
+    target_path: #clone(src.target_path),
+    found: src.found,
+    hcount: src.hcount,
+    dir0_has: src.dir0_has,
+    dir0_meta: src.dir0_meta,
+    dir1_has: src.dir1_has,
+    dir1_meta: src.dir1_meta,
+    open_stamps: lsp_infer_capture_open_stamps(server, src.target_path),
+    prefix_gen: server.prefix_gen,
+    next: server.infer_cache,
+  }
   if src.found {
     entry.parent_path = #clone(src.parent_path)
     entry.fragment = #clone(src.fragment)
@@ -802,14 +814,11 @@ fn lsp_infer_store_entry_in_region(server: *LspServer, src: *const LspInferCache
     entry.parent_stamp = src.parent_stamp
     entry.parent_stamp.path = entry.parent_path
     entry.parent_stamp.next = nil
-    entry.scanned_stamps = nil
   } else {
     if src.dir0.len > 0 { entry.dir0 = #clone(src.dir0) }
     if src.dir1.len > 0 { entry.dir1 = #clone(src.dir1) }
     entry.scanned_stamps = lsp_clone_file_stamps(src.scanned_stamps)
   }
-  entry.prefix_gen = server.prefix_gen
-  entry.next = server.infer_cache
   server.infer_cache = entry
   server.infer_cache_count += 1
 }

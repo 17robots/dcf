@@ -17,7 +17,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: str = "0.18.2"
+const Version: str = "0.18.3"
 const MaxFile: usize = 64 * 1024 * 1024
 
 const MaxSchemaPrefixes: usize = 64
@@ -853,8 +853,15 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
   return 0
 }
 
+const ResolveSpaces: str = "                                                                "
+
 fn resolve_append_indent(out: *strings.Builder, spaces: usize) in region {
-  for _ in 0..spaces { strings.push(out, " ") }
+  rem := spaces
+  for rem >= ResolveSpaces.len {
+    strings.push(out, ResolveSpaces)
+    rem -= ResolveSpaces.len
+  }
+  if rem > 0 { strings.push(out, ResolveSpaces[..rem]) }
 }
 
 fn resolve_append_doc(out: *strings.Builder, doc: str, spaces: usize) in region {
@@ -899,7 +906,11 @@ fn resolve_append_type(out: *strings.Builder, rule: *const dcf.Rule, indent: usi
     for c != nil {
       if c != rule.one_of.first { strings.push(out, " | ") }
       if c.kind == dcf.Kind.String {
-        strings.push(out, if bareable(c.text) { c.text } else { quote(c.text) })
+        if bareable(c.text) {
+          strings.push(out, c.text)
+        } else {
+          push_quoted(out, c.text)
+        }
       } else {
         strings.push(out, c.text)
       }
@@ -978,20 +989,24 @@ fn resolve_is_bare_key(name: str) bool {
 fn resolve_append_field(out: *strings.Builder, f: *const dcf.Rule, indent: usize) in region {
   resolve_append_doc(out, f.doc, indent)
   resolve_append_indent(out, indent)
-  strings.push(out, if resolve_is_bare_key(f.name) { f.name } else { quote(f.name) })
-  if f.optional { strings.push(out, "?") }
+  if resolve_is_bare_key(f.name) {
+    strings.push(out, f.name)
+  } else {
+    push_quoted(out, f.name)
+  }
+  if f.optional { strings.push_byte(out, '?') }
   strings.push(out, ": ")
   resolve_append_type(out, f, indent, true)
   if f.default != nil {
     strings.push(out, " = ")
-    strings.push(out, value_text(f.default))
+    push_value_text(out, f.default)
   }
   resolve_append_modifiers(out, f)
-  strings.push(out, "\n")
+  strings.push_byte(out, '\n')
 }
 
 fn format_resolved_schema(rules: *const dcf.Schema) str in region {
-  out: strings.Builder
+  out := strings.make_builder(4096)
   a := rules.aliases
   has_aliases := a != nil
   for a != nil {

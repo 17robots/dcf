@@ -4,11 +4,14 @@ use "dcf"
 use "core/bytes"
 use "heap/strings"
 
+const MaxMigrateDepth: usize = 128
+
 nocopy struct Migration {
   source: str,
   starts: []usize,
   output: strings.Builder,
   problem: *dcf.Problem,
+  depth: usize,
 }
 
 const RuleKeys: [10]str = ["type", "doc", "required", "default", "min", "max", "one_of", "fields", "item", "value"]
@@ -101,6 +104,7 @@ struct V02 {
   at: usize,
   line: usize,
   line_start: usize,
+  depth: usize,
   problem: *dcf.Problem,
 }
 
@@ -254,14 +258,19 @@ fn v02_copy_value(s: *V02, out: *strings.Builder) !dcf.Err in region {
 }
 
 fn v02_copy_type(s: *V02, out: *strings.Builder) !dcf.Err in region {
+  if s.depth >= MaxMigrateDepth { try v02_fail(s, "nesting is too deep") }
   c := v02_peek(s)
   if c == '{' {
+    s.depth += 1
+    defer s.depth -= 1
     strings.push(out, "{")
     s.at += 1
     try v02_members(s, out, '}')
     return
   }
   if c == '[' {
+    s.depth += 1
+    defer s.depth -= 1
     strings.push(out, "[")
     s.at += 1
     v02_skip_ws_copy(s, out, true)
@@ -285,6 +294,8 @@ fn v02_copy_type(s: *V02, out: *strings.Builder) !dcf.Err in region {
         scan += 1
       }
       if scan < s.source.len && (s.source[scan] == '[' || s.source[scan] == '{') {
+        s.depth += 1
+        defer s.depth -= 1
         open := s.source[scan]
         close: u8 = if open == '{' { '}' } else { ']' }
         strings.push(out, "map {")
@@ -585,6 +596,11 @@ fn is_number(value: *const dcf.Value) bool {
 }
 
 fn emit_type(migration: *Migration, rule: *const dcf.Value, indent: usize, path: str, inner: bool) !dcf.Err in region {
+  if migration.depth >= MaxMigrateDepth {
+    try complain(migration, rule.line, rule.column, path, "nesting is too deep")
+  }
+  migration.depth += 1
+  defer migration.depth -= 1
   if rule.kind != dcf.Kind.Table {
     try complain(migration, rule.line, rule.column, path, "a rule is a table: name { type = \"...\" }")
   }
@@ -725,7 +741,7 @@ fn word_byte(byte: u8) bool {
 pub fn bareable(text: str) bool {
   n := text.len
   if n == 0 { return false }
-  if n <= 5 && (text == "true" || text == "false") { return false }
+  if n <= 6 && (text == "true" || text == "false" || text == "use" || text == "extend") { return false }
   first := text[0]
   if first == '.' {
     if n > 1 && bytes.ascii_is_digit(text[1]) { return false }

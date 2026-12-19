@@ -2000,6 +2000,8 @@ static int dcf_same(const dcf_value *a, const dcf_value *b) {
   if (a->kind == DCF_BOOL || b->kind == DCF_BOOL) return a->kind == b->kind && a->boolean == b->boolean;
   if (a->kind == DCF_DURATION || b->kind == DCF_DURATION || a->kind == DCF_SIZE || b->kind == DCF_SIZE)
     return a->kind == b->kind && a->magnitude == b->magnitude;
+  if ((a->kind != DCF_INTEGER && a->kind != DCF_FLOAT) || (b->kind != DCF_INTEGER && b->kind != DCF_FLOAT))
+    return 0;
   return dcf_compare(a, b) == 0;
 }
 
@@ -2479,9 +2481,14 @@ static void dcf_parse_limit(dcf_schema_reader *reader, dcf_rule *r, int is_min, 
   } else if (r->type == DCF_T_STRING || r->type == DCF_T_LIST || r->type == DCF_T_MAP) {
     if (limit->kind != DCF_INTEGER || limit->negative)
       dcf_complain(c, limit->line, limit->column, "%s on %s takes a non-negative integer", label, dcf_type_names[r->type]);
-  } else {
+  } else if (r->type == DCF_T_F32 || r->type == DCF_T_F64) {
     if (limit->kind != DCF_INTEGER && limit->kind != DCF_FLOAT)
       dcf_complain(c, limit->line, limit->column, "%s on %s takes a number", label, dcf_type_names[r->type]);
+  } else {
+    if (limit->kind != DCF_INTEGER)
+      dcf_complain(c, limit->line, limit->column, "%s on %s takes an integer", label, dcf_type_names[r->type]);
+    else if (!dcf_fits(limit, r->type))
+      dcf_complain(c, limit->line, limit->column, "%s %s is out of range for %s", label, limit->text, dcf_type_names[r->type]);
   }
   if (is_min) r->min = limit; else r->max = limit;
 }

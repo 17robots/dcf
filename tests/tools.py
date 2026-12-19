@@ -2428,6 +2428,250 @@ def test_fragment_schemas_and_reverse_use_lsp():
     print("PASS fragment schemas (//@schema path#subpath) + LSP reverse-use inference")
 
 
+def test_security_and_bug_regressions():
+    import os
+    import shutil
+    repo_root = Path(__file__).resolve().parent.parent
+
+    with tempfile.TemporaryDirectory(prefix="dcf-reg-") as tmp:
+        d = Path(tmp)
+
+        # 1. dcf fmt must NOT add 2 spaces to multi-line """ strings and must be idempotent.
+        blk = d / "block.dcf"
+        blk.write_text('desc = """\nhello\n  indented\n\nworld\n"""\n', encoding="utf-8")
+        j_before = run(DCF, "json", str(blk), "--typed").stdout
+        rf1 = run(DCF, "fmt", str(blk))
+        assert rf1.returncode == 0, rf1.stderr
+        blk1 = d / "block1.dcf"
+        blk1.write_text(rf1.stdout, encoding="utf-8")
+        j_after1 = run(DCF, "json", str(blk1), "--typed").stdout
+        assert j_before == j_after1, f"fmt corrupted block string:\n{j_before}\nvs\n{j_after1}\nformatted:\n{rf1.stdout}"
+        assert run(DCF, "fmt", "--check", str(blk1)).returncode == 0, f"block fmt not idempotent:\n{rf1.stdout}"
+
+        # 2. dcf fmt must preserve $ref and $"..." without expanding them.
+        refs = d / "refs.dcf"
+        refs.write_text('host = localhost\nurl = $"http://${host}:8080"\ncopy = $host\n', encoding="utf-8")
+        r_refs = run(DCF, "fmt", str(refs))
+        assert r_refs.returncode == 0, r_refs.stderr
+        assert '$host' in r_refs.stdout and '$"http://${host}:8080"' in r_refs.stdout, f"fmt expanded refs:\n{r_refs.stdout}"
+
+        # 3. dcf fmt and dcf resolve --schema-file: quote alias-colliding choices, single choices, bool choices, no duplicate alias limits.
+        sch_edge = d / "edge.schema.dcf"
+        sch_edge.write_text(
+            'type Port = u16 min 1 max 65535\n'
+            'type Mode = "Port" | dev\n'
+            'p: Port\n'
+            'single: "only"\n'
+            'flag: true | false\n'
+            'm: Mode\n',
+            encoding="utf-8",
+        )
+        for cmd_args in (["fmt", "--schema", str(sch_edge)], ["resolve", "--schema-file", str(sch_edge)]):
+            ro = run(DCF, *cmd_args)
+            assert ro.returncode == 0, f"{cmd_args} failed: {ro.stderr}"
+            out_file = d / f"out_{cmd_args[0]}.schema.dcf"
+            out_file.write_text(ro.stdout, encoding="utf-8")
+            rc = run(DCF, "schema", str(out_file))
+            assert rc.returncode == 0, f"{cmd_args} emitted invalid schema:\n{ro.stdout}\nerr: {rc.stderr}"
+
+        # 4. dcf init caps huge min constraints (no OOM/hang) and slices UTF-8 on codepoint boundary.
+        dos_sch = d / "init_dos.schema.dcf"
+        dos_sch.write_text(
+            'big_s: string min 9999999999\n'
+            'big_l: [string min 9999999] min 9999999\n'
+            '"日本語キー": string max 3\n',
+            encoding="utf-8",
+        )
+        ri = run(DCF, "init", str(dos_sch))
+        assert ri.returncode == 0, ri.stderr
+        assert len(ri.stdout) < 100000, f"init output unexpectedly huge: {len(ri.stdout)}"
+        ri.stdout.encode("utf-8")  # valid UTF-8
+
+        # 5. dcf prefixes set/rm rejects invalid names, quotes special paths, aborts on corrupt file.
+        fake_cfg = d / "cfg"
+        env_p = os.environ.copy()
+        env_p["XDG_CONFIG_HOME"] = str(fake_cfg)
+        bad_p = subprocess.run([DCF, "prefixes", "set", "../evil", "/tmp"], env=env_p, capture_output=True, text=True)
+        assert bad_p.returncode != 0, "invalid prefix name must be rejected"
+        weird_dir = str(d / 'dir with "quote" and \\slash')
+        ok_p = subprocess.run([DCF, "prefixes", "set", "good_1", weird_dir], env=env_p, capture_output=True, text=True)
+        assert ok_p.returncode == 0, ok_p.stderr
+        reg_file = fake_cfg / "dcf" / "prefixes.dcf"
+        assert run(DCF, "check", str(reg_file)).returncode == 0, f"prefixes.dcf invalid:\n{reg_file.read_text()}"
+        reg_file.write_text("corrupt = = =\n", encoding="utf-8")
+        corrupt_p = subprocess.run([DCF, "prefixes", "set", "other", "/tmp"], env=env_p, capture_output=True, text=True)
+        assert corrupt_p.returncode != 0, "corrupt prefixes.dcf must abort instead of wiping"
+        assert "corrupt = = =" in reg_file.read_text(encoding="utf-8"), "corrupt prefixes.dcf was wiped!"
+
+        # 6. dcf gen c + dcf gen dyn: non-string one_of, untagged union, open table, has_<name> collision, C99 trigraphs/controls.
+        gen_sch = d / "gen_edge.schema.dcf"
+        gen_sch.write_text(
+            'level: 1 | 2 | 3 = 2\n'
+            'flag: true | false = true\n'
+            'target: string min 1 | i32\n'
+            'has_foo: i32 = 7\n'
+            'foo?: i32\n'
+            'trigraph: string = "a??/b\\u{01}a"\n'
+            'open: { fixed: string, ...: any }\n',
+            encoding="utf-8",
+        )
+        c_dir = d / "c_edge"
+        c_dir.mkdir()
+        shutil.copy(repo_root / "c" / "dcf.h", c_dir / "dcf.h")
+        rgc = run(DCF, "gen", "c", str(gen_sch), "-o", str(c_dir / "edge.h"), "--prefix", "edge")
+        assert rgc.returncode == 0, rgc.stderr
+        (c_dir / "main.c").write_text(
+            '#define DCF_IMPLEMENTATION\n'
+            '#include "dcf.h"\n'
+            '#include "edge.h"\n'
+            '#include <assert.h>\n'
+            '#include <stdio.h>\n'
+            '#include <string.h>\n'
+            'int main(void) {\n'
+            '  const char *s1 = "level = 3\\nflag = false\\ntarget = 42\\nfoo = 9\\nopen { fixed = ok, extra = 123 }\\n";\n'
+            '  edge_config cfg;\n'
+            '  dcf_problem prob;\n'
+            '  assert(edge_parse(s1, strlen(s1), &cfg, &prob) == DCF_OK);\n'
+            '  assert(cfg.level == EDGE_CONFIG_LEVEL_F_3);\n'
+            '  assert(cfg.flag == EDGE_CONFIG_FLAG_FALSE);\n'
+            '  assert(cfg.target.tag == EDGE_CONFIG_TARGET_I32 && cfg.target.as.i32 == 42);\n'
+            '  assert(cfg.has_foo == 7 && cfg.has_foo2 == 1 && cfg.foo == 9);\n'
+            '  assert(strcmp(cfg.trigraph, "a?\\?/b\\001a") == 0);\n'
+            '  edge_free(&cfg);\n'
+            '  puts("C_EDGE_OK");\n'
+            '  return 0;\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        r_cc = subprocess.run(
+            ["cc", "-std=c99", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-g", "-fsanitize=address,undefined",
+             "-o", str(c_dir / "test_edge"), str(c_dir / "main.c"), "-lm"],
+            capture_output=True, text=True,
+        )
+        assert r_cc.returncode == 0, f"compiling generated C edge header failed:\n{r_cc.stderr}"
+        r_cr = subprocess.run([str(c_dir / "test_edge")], capture_output=True, text=True)
+        assert r_cr.returncode == 0 and "C_EDGE_OK" in r_cr.stdout, r_cr.stderr
+
+        # Also test dcf gen dyn on the same edge schema!
+        dyn_bin = os.environ.get("DYN") or shutil.which("dyn")
+        if dyn_bin:
+            dyn_dir = d / "dyn_edge"
+            dyn_dir.mkdir()
+            rgd = run(DCF, "gen", "dyn", str(gen_sch), "-o", str(dyn_dir / "edge.dyn"), "--dcf-import", "dcf")
+            assert rgd.returncode == 0, rgd.stderr
+            shutil.copytree(repo_root / "dyn" / "dcf", dyn_dir / "dcf")
+            (dyn_dir / "main.dyn").write_text(
+                'use "std/console"\n'
+                'fn main() i32 {\n'
+                '  region {\n'
+                '    cfg := parse_config("level = 3\\nflag = false\\ntarget = 42\\nfoo = 9\\nopen { fixed = ok, extra = 123 }\\n") catch err {\n'
+                '      console.eprintln("err: {}", dcf.format_error(err))\n'
+                '      return 1\n'
+                '    }\n'
+                '    if cfg.level != ConfigLevel.V3 { return 2 }\n'
+                '    if cfg.flag != ConfigFlag.False { return 3 }\n'
+                '    if cfg.has_foo != 7 || cfg.foo == nil || cfg.foo.* != 9 { return 4 }\n'
+                '    console.println("DYN_EDGE_OK")\n'
+                '    return 0\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            r_db = subprocess.run([dyn_bin, "run", str(dyn_dir)], capture_output=True, text=True)
+            assert r_db.returncode == 0 and "DYN_EDGE_OK" in r_db.stdout, f"generated Dyn edge module failed:\n{r_db.stdout}\n{r_db.stderr}"
+
+        # 7. LSP security, quick-fix, framing, UTF-16, and bounds regressions.
+        ws = d / "ws"
+        ws.mkdir()
+        outside = d / "secret.schema.dcf"
+        outside.write_text("secret_key: string\n", encoding="utf-8")
+        (ws / "app.schema.dcf").write_text("db: { host: string, port: u16 }\n", encoding="utf-8")
+        data_file = ws / "app.dcf"
+        proc = subprocess.Popen([DCF, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            # Send lowercase content-length with extra whitespace.
+            init_body = json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"rootUri": ws.as_uri(), "capabilities": {}},
+            }).encode("utf-8")
+            proc.stdin.write(f"content-length:   {len(init_body)}  \r\n\r\n".encode("ascii") + init_body)
+            proc.stdin.flush()
+            resp = recv_lsp(proc)
+            assert resp["id"] == 1 and resp["result"]["capabilities"]["positionEncoding"] == "utf-16", resp
+
+            # Path traversal outside workspace must be blocked in //@schema.
+            esc_uri = (ws / "esc.dcf").as_uri()
+            send_lsp(proc, {
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": esc_uri, "text": "//@schema ../secret.schema.dcf\nsecret_key = x\n"}},
+            })
+            pub = recv_lsp(proc)
+            assert any("escapes workspace root" in x["message"] for x in pub["params"]["diagnostics"]), pub
+
+            # Directory completion with ../ escaping workspace must return empty.
+            send_lsp(proc, {
+                "jsonrpc": "2.0", "id": 2, "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": esc_uri}, "position": {"line": 0, "character": 13}},
+            })
+            comp_res = recv_lsp(proc)["result"]
+            assert comp_res == [], f"expected empty completion on ../ escape, got {comp_res}"
+
+            # Huge line number (usize::MAX) must not crash or wrap.
+            send_lsp(proc, {
+                "jsonrpc": "2.0", "id": 3, "method": "textDocument/hover",
+                "params": {"textDocument": {"uri": esc_uri}, "position": {"line": 18446744073709551615, "character": 0}},
+            })
+            assert recv_lsp(proc)["id"] == 3
+
+            # Quick-Fix 2 on single-line `{ host = localhost }` must preserve `host = localhost`!
+            qf_uri = data_file.as_uri()
+            send_lsp(proc, {
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": qf_uri, "text": "//@schema app.schema.dcf\ndb = { host = localhost }\n"}},
+            })
+            pub2 = recv_lsp(proc)
+            diags2 = pub2["params"]["diagnostics"]
+            assert any('missing required key "port"' in x["message"] for x in diags2), diags2
+            send_lsp(proc, {
+                "jsonrpc": "2.0", "id": 4, "method": "textDocument/codeAction",
+                "params": {
+                    "textDocument": {"uri": qf_uri},
+                    "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 25}},
+                    "context": {"diagnostics": diags2},
+                },
+            })
+            acts = recv_lsp(proc)["result"]
+            port_acts = [a for a in acts if 'port' in a["title"]]
+            assert port_acts, acts
+            new_text = port_acts[0]["edit"]["changes"][qf_uri][0]["newText"]
+            assert "host = localhost" in new_text and "port =" in new_text, f"Quick-Fix 2 wiped existing field:\n{new_text}"
+
+            # Schema modifier completion must NOT suggest removed `required`.
+            sch_uri = (ws / "app.schema.dcf").as_uri()
+            send_lsp(proc, {
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": sch_uri, "text": "x: string \n"}},
+            })
+            _ = recv_lsp(proc)
+            send_lsp(proc, {
+                "jsonrpc": "2.0", "id": 5, "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": sch_uri}, "position": {"line": 0, "character": 10}},
+            })
+            mod_labels = {item["label"] for item in recv_lsp(proc)["result"]}
+            assert "min" in mod_labels and "required" not in mod_labels, mod_labels
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": None})
+            assert recv_lsp(proc)["id"] == 6
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+            proc.wait(timeout=5)
+            assert proc.returncode == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    print("PASS security, correctness, and LSP regressions")
+
+
 test_merge_and_resolve()
 test_fmt()
 test_init()
@@ -2443,3 +2687,4 @@ test_refs_and_dot_imports()
 test_general_unions_and_open_tables()
 test_fallback_union_and_lsp_narrowing()
 test_fragment_schemas_and_reverse_use_lsp()
+test_security_and_bug_regressions()

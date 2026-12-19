@@ -38,12 +38,12 @@ const PathOverrides: [2]kitsite.PathRule = [
 
 fn read_dcf_version(root: str) str in region {
   raw := fs.read_text(path.join(root, "dyn/main.dyn")) catch {
-    return "0.18.3"
+    return "0.18.4"
   }
   needle := "const Version: str = \""
-  at := strings.find(raw, needle) catch { return "0.18.3" }
+  at := strings.find(raw, needle) catch { return "0.18.4" }
   rest := raw[at + needle.len..]
-  close := strings.find_byte(rest, '"') catch { return "0.18.3" }
+  close := strings.find_byte(rest, '"') catch { return "0.18.4" }
   return #clone(rest[..close])
 }
 

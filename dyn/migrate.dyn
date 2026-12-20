@@ -19,7 +19,7 @@ const Limits: [2]str = ["min", "max"]
 const Scalars: [18]str = ["string", "bool", "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize",
   "float", "f64", "f32", "duration", "size"]
 
-// Returns true if the first rule in source uses DCF 0.2 type-line syntax (key: ...).
+// Returns true if the first declaration in source uses DCF 0.2/0.3 type-line syntax (key: ..., key?: ..., type Name = ..., use/extend PATH).
 fn looks_like_v02(source: str) bool {
   at: usize = 0
   if strings.starts_with(source, "\xef\xbb\xbf") { at = 3 }
@@ -38,6 +38,8 @@ fn looks_like_v02(source: str) bool {
     break
   }
   if at >= source.len { return false }
+  word: str = ""
+  is_bare := false
   if source[at] == '"' {
     at += 1
     for at < source.len && source[at] != '"' && source[at] != '\n' {
@@ -46,16 +48,39 @@ fn looks_like_v02(source: str) bool {
     }
     if at < source.len && source[at] == '"' { at += 1 }
   } else if bytes.ascii_is_alpha(source[at]) || source[at] == '_' {
+    wstart := at
     for at < source.len && (bytes.ascii_is_alpha(source[at]) || bytes.ascii_is_digit(source[at]) || source[at] == '_') {
       at += 1
     }
+    word = source[wstart..at]
+    is_bare = true
   } else {
     return false
   }
+  if at < source.len && source[at] == '?' { at += 1 }
+  ws_start := at
   for at < source.len && (source[at] == ' ' || source[at] == '\t') {
     at += 1
   }
-  return at < source.len && source[at] == ':'
+  if at < source.len && source[at] == ':' { return true }
+  if is_bare && at > ws_start && at < source.len {
+    if word == "type" && (bytes.ascii_is_alpha(source[at]) || source[at] == '_') {
+      for at < source.len && (bytes.ascii_is_alpha(source[at]) || bytes.ascii_is_digit(source[at]) || source[at] == '_') {
+        at += 1
+      }
+      for at < source.len && (source[at] == ' ' || source[at] == '\t') { at += 1 }
+      return at < source.len && source[at] == '='
+    }
+    if word == "use" || word == "extend" {
+      ch := source[at]
+      if ch != '=' && ch != '{' && ch != ':' && ch != '\n' && ch != '\r' {
+        if !(ch == '/' && at + 1 < source.len && source[at + 1] == '/') {
+          return true
+        }
+      }
+    }
+  }
+  return false
 }
 
 // The 0.3 text of the 0.1 or 0.2 schema in source.
@@ -360,8 +385,9 @@ fn v02_members(s: *V02, out: *strings.Builder, closing: u8) !dcf.Err in region {
       s.at += 1
       return
     }
-    // Read key into key_buf
+    // Read key or directive (`type Name = ...`, `use PATH`, `extend PATH`) into key_buf
     strings.clear(&key_buf)
+    is_bare_kw := false
     if v02_peek(s) == '"' {
       try v02_copy_string(s, &key_buf)
     } else if bytes.ascii_is_alpha(v02_peek(s)) || v02_peek(s) == '_' {
@@ -370,8 +396,79 @@ fn v02_members(s: *V02, out: *strings.Builder, closing: u8) !dcf.Err in region {
         s.at += 1
       }
       strings.push(&key_buf, s.source[kstart..s.at])
+      is_bare_kw = true
     } else {
       try v02_fail(s, "expected a key")
+    }
+    kw := strings.text(&key_buf)
+    if is_bare_kw && closing == 0 && kw == "type" && (v02_peek(s) == ' ' || v02_peek(s) == '\t') {
+      saved_pos := s.at
+      saved_l := s.line
+      saved_ls := s.line_start
+      strings.clear(&ws_buf)
+      v02_skip_ws_copy(s, &ws_buf, false)
+      if bytes.ascii_is_alpha(v02_peek(s)) || v02_peek(s) == '_' {
+        strings.push(out, "type")
+        strings.push(out, strings.text(&ws_buf))
+        nstart := s.at
+        for s.at < s.source.len && (bytes.ascii_is_alpha(v02_peek(s)) || bytes.ascii_is_digit(v02_peek(s)) || v02_peek(s) == '_') {
+          s.at += 1
+        }
+        strings.push(out, s.source[nstart..s.at])
+        v02_skip_ws_copy(s, out, false)
+        if v02_peek(s) != '=' { try v02_fail(s, "expected \"=\" after type alias name") }
+        strings.push(out, "=")
+        s.at += 1
+        v02_skip_ws_copy(s, out, false)
+        try v02_copy_type(s, out)
+        for {
+          msaved := s.at
+          msaved_l := s.line
+          msaved_ls := s.line_start
+          strings.clear(&ws_buf)
+          v02_skip_ws_copy(s, &ws_buf, false)
+          ch := v02_peek(s)
+          if bytes.ascii_is_alpha(ch) || ch == '_' {
+            wstart := s.at
+            for s.at < s.source.len && (bytes.ascii_is_alpha(v02_peek(s)) || bytes.ascii_is_digit(v02_peek(s)) || v02_peek(s) == '_') {
+              s.at += 1
+            }
+            word := s.source[wstart..s.at]
+            if word == "min" || word == "max" || word == "format" {
+              strings.push(out, strings.text(&ws_buf))
+              strings.push(out, word)
+              v02_skip_ws_copy(s, out, false)
+              try v02_copy_value(s, out)
+              continue
+            }
+          }
+          s.at = msaved
+          s.line = msaved_l
+          s.line_start = msaved_ls
+          break
+        }
+        continue
+      }
+      s.at = saved_pos
+      s.line = saved_l
+      s.line_start = saved_ls
+    }
+    if is_bare_kw && (kw == "use" || kw == "extend") && (v02_peek(s) == ' ' || v02_peek(s) == '\t') {
+      saved_pos := s.at
+      saved_l := s.line
+      saved_ls := s.line_start
+      strings.clear(&ws_buf)
+      v02_skip_ws_copy(s, &ws_buf, false)
+      ch := v02_peek(s)
+      if ch != 0 && ch != ':' && ch != '?' && ch != '=' && ch != '{' && ch != '\n' && ch != '\r' {
+        strings.push(out, kw)
+        strings.push(out, strings.text(&ws_buf))
+        try v02_copy_value(s, out)
+        continue
+      }
+      s.at = saved_pos
+      s.line = saved_l
+      s.line_start = saved_ls
     }
     has_q := false
     if v02_peek(s) == '?' {
@@ -414,7 +511,7 @@ fn v02_members(s: *V02, out: *strings.Builder, closing: u8) !dcf.Err in region {
           has_required = true
           continue
         }
-        if word == "min" || word == "max" {
+        if word == "min" || word == "max" || word == "format" {
           strings.push(&body_buf, strings.text(&ws_buf))
           strings.push(&body_buf, word)
           v02_skip_ws_copy(s, &body_buf, false)

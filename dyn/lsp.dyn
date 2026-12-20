@@ -203,7 +203,7 @@ fn lsp_path_within_schema_prefix(from_path: str, resolved: str) bool in region {
     hit := false
     region scratch {
       base_norm := normalize_path(prefixes[i].dir)
-      if base_norm.len > 0 && path_within_root(from_norm, base_norm) && path_within_root(resolved, base_norm) {
+      if base_norm.len > 0 && path_within_root_canonical(from_norm, base_norm) && path_within_root_canonical(resolved, base_norm) {
         hit = true
       }
     }
@@ -220,7 +220,7 @@ fn lsp_path_within_schema_prefix(from_path: str, resolved: str) bool in region {
         pname := rest[..slash]
         if valid_prefix_name(pname) {
           conv_root := normalize_path(strings.format("{}/.{}/schemas", home_norm, pname))
-          if path_within_root(from_norm, conv_root) && path_within_root(resolved, conv_root) {
+          if path_within_root_canonical(from_norm, conv_root) && path_within_root_canonical(resolved, conv_root) {
             return true
           }
         }
@@ -232,21 +232,33 @@ fn lsp_path_within_schema_prefix(from_path: str, resolved: str) bool in region {
 
 fn lsp_path_allowed(server: *const LspServer, from_path: str, raw_target: str, resolved: str) bool in region {
   if resolved.len == 0 { return false }
-  if raw_target.len >= 3 && raw_target[0] == '$' {
-    // resolve_relative_path already validated prefix name and containment within the prefix base dir.
-    return true
+  if raw_target.len > 0 && raw_target[0] == '$' {
+    if raw_target.len < 3 { return false }
+    slash: usize = raw_target.len
+    for i in 1..raw_target.len {
+      if raw_target[i] == '/' || raw_target[i] == '\\' {
+        slash = i
+        break
+      }
+    }
+    if slash <= 1 || slash + 1 >= raw_target.len { return false }
+    prefix_name := raw_target[1..slash]
+    if !valid_prefix_name(prefix_name) { return false }
+    base := lookup_schema_prefix(prefix_name)
+    if base.len == 0 { return false }
+    return path_within_root_canonical(resolved, normalize_path(base))
   }
   if lsp_path_within_schema_prefix(from_path, resolved) { return true }
   if server != nil && server.root_count > 0 {
     for i in 0..server.root_count {
-      if path_within_root(resolved, server.roots[i]) { return true }
+      if path_within_root_canonical(resolved, server.roots[i]) { return true }
     }
     return false
   }
   if from_path.len == 0 { return false }
   doc_dir := normalize_path(cli_path_dirname(from_path))
   if doc_dir.len == 0 { return false }
-  return path_within_root(resolved, doc_dir)
+  return path_within_root_canonical(resolved, doc_dir)
 }
 
 fn lsp_resolve_safe_path(server: *const LspServer, from_path: str, raw_target: str) str in region {
@@ -409,17 +421,25 @@ fn lsp_is_schema_uri(uri: str) bool {
 
 fn uri_to_path(uri: str) str in region {
   raw := uri
-  if strings.starts_with(raw, "file://") { raw = raw[7..] }
+  if strings.starts_with(raw, "file://") {
+    raw = raw[7..]
+    if raw.len >= 10 && lsp_ascii_ieq(raw[..9], "localhost") && raw[9] == '/' {
+      raw = raw[9..]
+    }
+  }
   decoded := raw
   if strings.contains(raw, "%") {
     out := strings.make_builder(raw.len)
     i: usize = 0
     for i < raw.len {
+      if raw[i] == 0 { return "" }
       if raw[i] == '%' && i + 2 < raw.len {
         hi := lsp_hex(raw[i + 1])
         lo := lsp_hex(raw[i + 2])
         if hi < 16 && lo < 16 {
-          strings.push_byte(&out, #cast(u8, hi * 16 + lo))
+          byte := #cast(u8, hi * 16 + lo)
+          if byte == 0 { return "" }
+          strings.push_byte(&out, byte)
           i += 3
           continue
         }
@@ -428,6 +448,10 @@ fn uri_to_path(uri: str) str in region {
       i += 1
     }
     decoded = strings.text(&out)
+  } else {
+    for b in decoded {
+      if b == 0 { return "" }
+    }
   }
   // Windows file URIs look like file:///C:/path -> /C:/path; strip leading '/'.
   if decoded.len >= 3 && decoded[0] == '/' && bytes.ascii_is_alpha(decoded[1]) && decoded[2] == ':' {
@@ -491,7 +515,7 @@ fn lsp_schema_loader_fn(user: rawptr, from_path: str, import_path: str) dcf.Sche
       }
     }
   }
-  source := fs.read_text(resolved) catch err {
+  source := read_regular_file(resolved, MaxFile) catch err {
     return .{
       resolved_path: resolved,
       error_message: strings.format("cannot read imported schema \"{}\": {}", import_path, err),
@@ -709,7 +733,7 @@ fn lsp_tracked_schema_loader_fn(user: rawptr, from_path: str, import_path: str) 
     }
   }
   md := fs.metadata(resolved) catch fs.Metadata{}
-  source := fs.read_text(resolved) catch err {
+  source := read_regular_file(resolved, MaxFile) catch err {
     return .{
       resolved_path: resolved,
       error_message: strings.format("cannot read imported schema \"{}\": {}", import_path, err),
@@ -799,7 +823,7 @@ fn lsp_cache_schema_into(server: *LspServer, h: SchemaHeader, diags: *json.Value
     }
   } else {
     md := fs.metadata(h.resolved_path) catch fs.Metadata{}
-    schema_text = fs.read_text(h.resolved_path) catch err {
+    schema_text = read_regular_file(h.resolved_path, MaxFile) catch err {
       if diags != nil && h.line > 0 {
         in req_mem { lsp_add_schema_read_diag(diags, h, err) }
       }
@@ -1088,7 +1112,7 @@ fn lsp_infer_scan_file(
   st.* = lsp_make_stamp(nil, cp)
   st.next = entry.scanned_stamps
   entry.scanned_stamps = st
-  ctext := fs.read_text(cp) catch { return nil }
+  ctext := read_regular_file(cp, MaxFile) catch { return nil }
   frag: str = ""
   pcount: usize = 0
   inferred := lsp_try_parent_candidate_info(server, cp, ctext, target_path, &frag, pheaders, &pcount)
@@ -1158,7 +1182,7 @@ fn lsp_infer_parent_fragment_schema(server: *LspServer, uri: str) *const dcf.Sch
       allow_d1 := server == nil || server.root_count == 0
       if !allow_d1 {
         for ri in 0..server.root_count {
-          if path_within_root(d1, server.roots[ri]) {
+          if path_within_root_canonical(d1, server.roots[ri]) {
             allow_d1 = true
             break
           }
@@ -2182,7 +2206,7 @@ fn lsp_data_preview(server: *LspServer, label: str, target_path: str) str in reg
   target_uri := lsp_path_to_uri(target_path)
   open_doc := lsp_find_doc(server, target_uri)
   text := if open_doc != nil { open_doc.text } else {
-    fs.read_text(target_path) catch { return "" }
+    read_regular_file(target_path, MaxFile) catch { return "" }
   }
   prob: dcf.Problem
   _ = prob
@@ -2240,7 +2264,7 @@ fn lsp_load_single_schema_preview(server: *LspServer, label: str, target_path: s
   target_uri := lsp_path_to_uri(target_path)
   open_doc := lsp_find_doc(server, target_uri)
   text := if open_doc != nil { open_doc.text } else {
-    fs.read_text(target_path) catch { return "" }
+    read_regular_file(target_path, MaxFile) catch { return "" }
   }
   prob: dcf.Problem
   _ = prob
@@ -4306,6 +4330,23 @@ fn lsp_send_result(id: *const json.Value, result: *json.Value) in region {
   lsp_write_message(resp)
 }
 
+fn lsp_send_error(id: *const json.Value, code: str, message: str) in region {
+  resp := json.push_object()
+  json.add_member(resp, "jsonrpc", json.push_string("2.0"))
+  if json.is_number(id) {
+    json.add_member(resp, "id", json.push_number(id.text))
+  } else if json.is_string(id) {
+    json.add_member(resp, "id", json.push_string(id.text))
+  } else {
+    json.add_member(resp, "id", json.push_null())
+  }
+  err_obj := json.push_object()
+  json.add_member(err_obj, "code", json.push_number(code))
+  json.add_member(err_obj, "message", json.push_string(message))
+  json.add_member(resp, "error", err_obj)
+  lsp_write_message(resp)
+}
+
 pub fn run_lsp() i32 {
   docs_mem: region
   schema_cache_mem: region
@@ -4499,7 +4540,7 @@ pub fn run_lsp() i32 {
         "textDocument/codeAction" => { lsp_send_result(id, lsp_handle_code_action(&server, params)) }
         _ => {
           if !json.is_missing(id) {
-            lsp_send_result(id, json.push_null())
+            lsp_send_error(id, "-32601", strings.format("Method not found: {}", method))
           }
         }
       }

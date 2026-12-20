@@ -110,11 +110,12 @@ fn gen_is_dyn_keyword(s: str) bool {
     s == "try" || s == "catch" || s == "fail" ||
     s == "true" || s == "false" || s == "nil" ||
     s == "any" || s == "nocopy" || s == "rawptr" || s == "str" ||
+    s == "region" || s == "extern" || s == "cstr" ||
     s == "bool" || s == "i8" || s == "i16" ||
-    s == "i32" || s == "i64" || s == "isize" ||
+    s == "i32" || s == "i64" || s == "i128" || s == "isize" ||
     s == "u8" || s == "u16" || s == "u32" ||
-    s == "u64" || s == "usize" || s == "f32" ||
-    s == "f64"
+    s == "u64" || s == "u128" || s == "usize" ||
+    s == "f16" || s == "f32" || s == "f64"
 }
 
 fn gen_is_c_keyword(s: str) bool {
@@ -947,6 +948,7 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
   fallback_ret: str = ""
   has_fallback := false
   has_explicit_fallback := false
+  any_body: strings.Builder
   v := r.variants
   vidx: usize = 0
   for v != nil {
@@ -958,12 +960,18 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
       vtype := dyn_gen_type_for_rule(g, v, vhint)
       strings.push_format(&enum_def, "  {}({}),\n", vname, vtype)
       tmp_var := strings.format("u_{}", vidx)
-      cond := dyn_variant_kind_cond(v.accepts, has_int)
-      strings.push_format(&fn_body, "  if {} {{\n", cond)
-      strings.push_format(&fn_body, "    {}: {}\n", tmp_var, vtype)
-      dyn_gen_value_expr(g, v, vtype, "v", &fn_body, "    ", tmp_var, vidx * 16)
-      strings.push_format(&fn_body, "    return {}.{}({})\n", enum_name, vname, tmp_var)
-      strings.push(&fn_body, "  }\n")
+      if v.accepts == dcf.Type.Any {
+        strings.push_format(&any_body, "  {}: {}\n", tmp_var, vtype)
+        dyn_gen_value_expr(g, v, vtype, "v", &any_body, "  ", tmp_var, vidx * 16)
+        strings.push_format(&any_body, "  return {}.{}({})\n", enum_name, vname, tmp_var)
+      } else {
+        cond := dyn_variant_kind_cond(v.accepts, has_int)
+        strings.push_format(&fn_body, "  if {} {{\n", cond)
+        strings.push_format(&fn_body, "    {}: {}\n", tmp_var, vtype)
+        dyn_gen_value_expr(g, v, vtype, "v", &fn_body, "    ", tmp_var, vidx * 16)
+        strings.push_format(&fn_body, "    return {}.{}({})\n", enum_name, vname, tmp_var)
+        strings.push(&fn_body, "  }\n")
+      }
       vidx += 1
       v = v.next
       continue
@@ -1015,7 +1023,15 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
   }
   strings.push(&enum_def, "}\n\n")
   strings.push(&g.types_out, strings.text(&enum_def))
-  strings.push_format(&fn_body, "  return {}\n}}\n\n", fallback_ret)
+  if strings.len(&any_body) > 0 {
+    if has_explicit_fallback {
+      strings.push_format(&fn_body, "  if k == dcf.Kind.Table {{ return {} }}\n", fallback_ret)
+    }
+    strings.push(&fn_body, strings.text(&any_body))
+    strings.push(&fn_body, "}\n\n")
+  } else {
+    strings.push_format(&fn_body, "  return {}\n}}\n\n", fallback_ret)
+  }
   strings.push(&g.funcs_out, strings.text(&fn_body))
   return enum_name
 }
@@ -1322,7 +1338,7 @@ fn c_gen_choice_enum(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
   strings.push_format(&fn_body, "static inline {} {}_decode(const dcf_value *v) {{\n", enum_name, enum_name)
   is_unsigned := gen_is_unsigned_type(r.accepts)
   case first_kind {
-    dcf.Kind.String => { strings.push(&fn_body, "  const char *s = dcf_string(v, NULL);\n") }
+    dcf.Kind.String => { strings.push(&fn_body, "  size_t slen = 0;\n  const char *s = dcf_string(v, &slen);\n") }
     dcf.Kind.Bool => { strings.push(&fn_body, "  int b = dcf_bool(v);\n") }
     dcf.Kind.Integer => {
       if is_unsigned {
@@ -1334,7 +1350,7 @@ fn c_gen_choice_enum(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
     dcf.Kind.Float => { strings.push(&fn_body, "  double f = dcf_float64(v);\n") }
     dcf.Kind.Duration => { strings.push(&fn_body, "  uint64_t d = dcf_duration_ns(v);\n") }
     dcf.Kind.Size => { strings.push(&fn_body, "  uint64_t sz = dcf_size_bytes(v);\n") }
-    _ => { strings.push(&fn_body, "  const char *s = dcf_string(v, NULL);\n") }
+    _ => { strings.push(&fn_body, "  size_t slen = 0;\n  const char *s = dcf_string(v, &slen);\n") }
   }
 
   it := r.one_of.first
@@ -1346,7 +1362,11 @@ fn c_gen_choice_enum(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
     strings.push_format(&g.types_out, "  {} = {},\n", vconst, idx)
     case first_kind {
       dcf.Kind.String => {
-        strings.push_format(&fn_body, "  if (s != NULL && strcmp(s, {}) == 0) return {};\n", gen_escape_c_string(it.text), vconst)
+        if it.text.len == 0 {
+          strings.push_format(&fn_body, "  if (s != NULL && slen == 0) return {};\n", vconst)
+        } else {
+          strings.push_format(&fn_body, "  if (s != NULL && slen == {} && memcmp(s, {}, {}) == 0) return {};\n", it.text.len, gen_escape_c_string(it.text), it.text.len, vconst)
+        }
       }
       dcf.Kind.Bool => {
         if it.boolean {
@@ -1374,7 +1394,11 @@ fn c_gen_choice_enum(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
         strings.push_format(&fn_body, "  if (sz == {}ULL) return {};\n", it.magnitude, vconst)
       }
       _ => {
-        strings.push_format(&fn_body, "  if (s != NULL && strcmp(s, {}) == 0) return {};\n", gen_escape_c_string(it.text), vconst)
+        if it.text.len == 0 {
+          strings.push_format(&fn_body, "  if (s != NULL && slen == 0) return {};\n", vconst)
+        } else {
+          strings.push_format(&fn_body, "  if (s != NULL && slen == {} && memcmp(s, {}, {}) == 0) return {};\n", it.text.len, gen_escape_c_string(it.text), it.text.len, vconst)
+        }
       }
     }
     idx += 1
@@ -1527,7 +1551,11 @@ fn c_union_tag_cond(tag_rule: *const dcf.Rule) str in region {
     first = false
     case c.kind {
       dcf.Kind.String => {
-        strings.push_format(&b, "(tv->kind == DCF_STRING && tag != NULL && strcmp(tag, {}) == 0)", gen_escape_c_string(c.text))
+        if c.text.len == 0 {
+          strings.push(&b, "(tv->kind == DCF_STRING && tag != NULL && tag_len == 0)")
+        } else {
+          strings.push_format(&b, "(tv->kind == DCF_STRING && tag != NULL && tag_len == {} && memcmp(tag, {}, {}) == 0)", c.text.len, gen_escape_c_string(c.text), c.text.len)
+        }
       }
       dcf.Kind.Bool => {
         if c.boolean {
@@ -1658,10 +1686,12 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
     vc = vc.next
   }
   strings.push_format(&fn_body, "  const dcf_value *tv = dcf_get(v, {});\n", gen_escape_c_string(tkey))
-  strings.push(&fn_body, "  const char *tag = dcf_string(tv, NULL);\n")
-  strings.push(&fn_body, "  (void)tv;\n  (void)tag;\n")
+  strings.push(&fn_body, "  size_t tag_len = 0;\n  const char *tag = dcf_string(tv, &tag_len);\n")
+  strings.push(&fn_body, "  (void)tv;\n  (void)tag;\n  (void)tag_len;\n")
 
   fallback_tail: str = "  return DCF_OK;\n"
+  has_explicit_fallback := false
+  any_tail: strings.Builder
   v := r.variants
   idx: usize = 0
   for v != nil {
@@ -1675,10 +1705,16 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
       vctype := c_gen_type_for_rule(g, v, vhint)
       has_any_payload = true
       strings.push_format(&udef, "    {} {};\n", vctype, vfield)
-      cond := c_variant_kind_cond(v.accepts, has_int)
-      strings.push_format(&fn_body, "  if ({}) {{\n    out->tag = {};\n", cond, tconst)
-      c_gen_assign_stmt(g, v, vctype, "v", strings.format("out->as.{}", vfield), &fn_body, "    ")
-      strings.push(&fn_body, "    return DCF_OK;\n  }\n")
+      if v.accepts == dcf.Type.Any {
+        strings.push_format(&any_tail, "  out->tag = {};\n", tconst)
+        c_gen_assign_stmt(g, v, vctype, "v", strings.format("out->as.{}", vfield), &any_tail, "  ")
+        strings.push(&any_tail, "  return DCF_OK;\n")
+      } else {
+        cond := c_variant_kind_cond(v.accepts, has_int)
+        strings.push_format(&fn_body, "  if ({}) {{\n    out->tag = {};\n", cond, tconst)
+        c_gen_assign_stmt(g, v, vctype, "v", strings.format("out->as.{}", vfield), &fn_body, "    ")
+        strings.push(&fn_body, "    return DCF_OK;\n  }\n")
+      }
       if c_gen_needs_free(v) {
         strings.push_format(&fr_body, "    case {}: {}_free(&v->as.{}); break;\n", tconst, vctype, vfield)
       }
@@ -1703,6 +1739,7 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
       vstruct := c_gen_table_struct(g, v, strings.format("{}_{}", hint, vfield), tkey, false)
       strings.push_format(&udef, "    {} {};\n", vstruct, vfield)
       if tag_rule == nil {
+        has_explicit_fallback = true
         fallback_tail = strings.format("  out->tag = {};\n  return {}_decode(v, &out->as.{});\n", tconst, vstruct, vfield)
       } else {
         cond := c_union_tag_cond(tag_rule)
@@ -1713,6 +1750,7 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
       }
     } else {
       if tag_rule == nil {
+        has_explicit_fallback = true
         fallback_tail = strings.format("  out->tag = {};\n  return DCF_OK;\n", tconst)
       } else {
         cond := c_union_tag_cond(tag_rule)
@@ -1730,7 +1768,16 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
   strings.push(&g.types_out, strings.text(&tdef))
   strings.push(&g.types_out, strings.text(&udef))
 
-  strings.push(&fn_body, fallback_tail)
+  if strings.len(&any_tail) > 0 {
+    if has_explicit_fallback {
+      strings.push(&fn_body, "  if (v->kind == DCF_TABLE) {\n")
+      strings.push(&fn_body, fallback_tail)
+      strings.push(&fn_body, "  }\n")
+    }
+    strings.push(&fn_body, strings.text(&any_tail))
+  } else {
+    strings.push(&fn_body, fallback_tail)
+  }
   strings.push(&fn_body, "}\n\n")
   strings.push(&g.funcs_out, strings.text(&fn_body))
 
@@ -1864,10 +1911,16 @@ fn c_emit_embedded_schema(out: *strings.Builder, prefix: str, schema_text: str) 
     }
     strings.push(out, ";\n\n")
   } else {
-    // Byte array avoids C99 -Woverlength-strings for large schemas.
+    // Byte array avoids C99 -Woverlength-strings for large schemas; explicit (char) cast avoids signed-char narrowing.
+    digits := "0123456789abcdef"
     strings.push_format(out, "static const char {}_schema_source[] = {{\n  ", prefix)
     for b, i in schema_text {
-      strings.push_format(out, "{},", #cast(i32, b))
+      if b < 128 {
+        strings.push_format(out, "{},", #cast(i32, b))
+      } else {
+        strings.push(out, "(char)0x")
+        strings.push_bytes(out, [digits[b >> 4], digits[b & 15], ','])
+      }
       strings.push(out, if (i + 1) % 16 == 0 { "\n  " } else { " " })
     }
     strings.push(out, "0\n};\n\n")
@@ -1888,6 +1941,9 @@ pub fn generate_c(rules: *const dcf.Schema, prefix_raw: str, root_raw: str) str 
     funcs_out: strings.make_builder(16384),
     frees_out: strings.make_builder(4096),
   }
+  _ = gen_alloc_name(&g.names, strings.format("{}_parse", prefix))
+  _ = gen_alloc_name(&g.names, strings.format("{}_free", prefix))
+  _ = gen_alloc_name(&g.names, strings.format("{}_schema_source", prefix))
   root_struct := c_gen_table_struct(&g, &rules.root, root_hint, "", true)
   embedded_schema := gen_serialize_resolved_schema(rules)
 

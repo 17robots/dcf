@@ -10,24 +10,44 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define DCF_TOOL_MAX_FILE (64U * 1024U * 1024U)
+
 static char *read_file(const char *path, size_t *length) {
+  if (!path || !path[0]) { *length = 0; return NULL; }
   FILE *file = fopen(path, "rb");
   if (!file) return NULL;
   size_t capacity = 4096, used = 0;
-  char *data = malloc(capacity);
+  char *data = (char *)malloc(capacity);
+  int failed = 0;
   for (;;) {
-    if (!data) break;
+    if (!data) { failed = 1; break; }
     if (used == capacity) {
-      char *grown = realloc(data, capacity * 2);
-      if (!grown) { free(data); data = NULL; break; }
+      if (capacity >= DCF_TOOL_MAX_FILE) {
+        char probe;
+        if (fread(&probe, 1, 1, file) > 0) {
+          failed = 1;
+        }
+        break;
+      }
+      size_t ncap = capacity > DCF_TOOL_MAX_FILE / 2 ? DCF_TOOL_MAX_FILE : capacity * 2;
+      char *grown = (char *)realloc(data, ncap);
+      if (!grown) { failed = 1; break; }
       data = grown;
-      capacity *= 2;
+      capacity = ncap;
     }
     size_t n = fread(data + used, 1, capacity - used, file);
     used += n;
-    if (n == 0) break;
+    if (n == 0) {
+      if (ferror(file)) failed = 1;
+      break;
+    }
   }
   fclose(file);
+  if (failed) {
+    free(data);
+    *length = 0;
+    return NULL;
+  }
   *length = used;
   return data;
 }
@@ -160,6 +180,9 @@ static int looks_like_v02(const char *source, size_t length) {
     break;
   }
   if (at >= length) return 0;
+  const char *word = NULL;
+  size_t wlen = 0;
+  int is_bare = 0;
   if (source[at] == '"') {
     at++;
     while (at < length && source[at] != '"' && source[at] != '\n') {
@@ -168,12 +191,32 @@ static int looks_like_v02(const char *source, size_t length) {
     }
     if (at < length && source[at] == '"') at++;
   } else if (isalpha((unsigned char)source[at]) || source[at] == '_') {
+    size_t wstart = at;
     while (at < length && (isalnum((unsigned char)source[at]) || source[at] == '_')) at++;
+    word = source + wstart;
+    wlen = at - wstart;
+    is_bare = 1;
   } else {
     return 0;
   }
+  if (at < length && source[at] == '?') at++;
+  size_t ws_start = at;
   while (at < length && (source[at] == ' ' || source[at] == '\t')) at++;
-  return at < length && source[at] == ':';
+  if (at < length && source[at] == ':') return 1;
+  if (is_bare && at > ws_start && at < length) {
+    if (wlen == 4 && memcmp(word, "type", 4) == 0 && (isalpha((unsigned char)source[at]) || source[at] == '_')) {
+      while (at < length && (isalnum((unsigned char)source[at]) || source[at] == '_')) at++;
+      while (at < length && (source[at] == ' ' || source[at] == '\t')) at++;
+      return at < length && source[at] == '=';
+    }
+    if ((wlen == 3 && memcmp(word, "use", 3) == 0) || (wlen == 6 && memcmp(word, "extend", 6) == 0)) {
+      unsigned char ch = (unsigned char)source[at];
+      if (ch != '=' && ch != '{' && ch != ':' && ch != '\n' && ch != '\r') {
+        if (!(ch == '/' && at + 1 < length && source[at + 1] == '/')) return 1;
+      }
+    }
+  }
+  return 0;
 }
 
 /* ------------------------------------------------------------ 0.2 -> 0.3 */
@@ -388,15 +431,85 @@ static void v02_members(v02_state *s, buffer *out, unsigned char closing) {
       return;
     }
     buffer key_buf = {0}, body_buf = {0};
+    int is_bare_kw = 0;
     if (v02_peek(s) == '"') {
       v02_copy_string(s, &key_buf);
     } else if (isalpha(v02_peek(s)) || v02_peek(s) == '_') {
       size_t kstart = s->at;
       while (s->at < s->length && (isalnum(v02_peek(s)) || v02_peek(s) == '_')) s->at++;
       buf_put_n(&key_buf, s->source + kstart, s->at - kstart);
+      is_bare_kw = 1;
     } else {
       free(key_buf.data);
       v02_fail(s, "expected a key");
+    }
+    if (is_bare_kw && closing == 0 && key_buf.length == 4 && memcmp(key_buf.data, "type", 4) == 0 &&
+        (v02_peek(s) == ' ' || v02_peek(s) == '\t')) {
+      size_t sp = s->at, sls = s->line_start;
+      unsigned sl = s->line;
+      buffer ws = {0};
+      v02_skip_ws_copy(s, &ws, 0);
+      if (isalpha(v02_peek(s)) || v02_peek(s) == '_') {
+        buf_put(out, "type");
+        if (ws.length) buf_put_n(out, ws.data, ws.length);
+        free(ws.data);
+        free(key_buf.data);
+        size_t nstart = s->at;
+        while (s->at < s->length && (isalnum(v02_peek(s)) || v02_peek(s) == '_')) s->at++;
+        buf_put_n(out, s->source + nstart, s->at - nstart);
+        v02_skip_ws_copy(s, out, 0);
+        if (v02_peek(s) != '=') v02_fail(s, "expected \"=\" after type alias name");
+        buf_put(out, "=");
+        s->at++;
+        v02_skip_ws_copy(s, out, 0);
+        v02_copy_type(s, out);
+        for (;;) {
+          size_t mp = s->at, mls = s->line_start;
+          unsigned ml = s->line;
+          buffer mws = {0};
+          v02_skip_ws_copy(s, &mws, 0);
+          unsigned char ch = v02_peek(s);
+          if (isalpha(ch) || ch == '_') {
+            size_t ws2 = s->at;
+            while (s->at < s->length && (isalnum(v02_peek(s)) || v02_peek(s) == '_')) s->at++;
+            size_t wn2 = s->at - ws2;
+            if ((wn2 == 3 && (memcmp(s->source + ws2, "min", 3) == 0 || memcmp(s->source + ws2, "max", 3) == 0)) ||
+                (wn2 == 6 && memcmp(s->source + ws2, "format", 6) == 0)) {
+              if (mws.length) buf_put_n(out, mws.data, mws.length);
+              free(mws.data);
+              buf_put_n(out, s->source + ws2, wn2);
+              v02_skip_ws_copy(s, out, 0);
+              v02_copy_value(s, out);
+              continue;
+            }
+          }
+          free(mws.data);
+          s->at = mp; s->line = ml; s->line_start = mls;
+          break;
+        }
+        continue;
+      }
+      free(ws.data);
+      s->at = sp; s->line = sl; s->line_start = sls;
+    }
+    if (is_bare_kw && ((key_buf.length == 3 && memcmp(key_buf.data, "use", 3) == 0) ||
+                       (key_buf.length == 6 && memcmp(key_buf.data, "extend", 6) == 0)) &&
+        (v02_peek(s) == ' ' || v02_peek(s) == '\t')) {
+      size_t sp = s->at, sls = s->line_start;
+      unsigned sl = s->line;
+      buffer ws = {0};
+      v02_skip_ws_copy(s, &ws, 0);
+      unsigned char ch = v02_peek(s);
+      if (ch != 0 && ch != ':' && ch != '?' && ch != '=' && ch != '{' && ch != '\n' && ch != '\r') {
+        buf_put_n(out, key_buf.data, key_buf.length);
+        if (ws.length) buf_put_n(out, ws.data, ws.length);
+        free(ws.data);
+        free(key_buf.data);
+        v02_copy_value(s, out);
+        continue;
+      }
+      free(ws.data);
+      s->at = sp; s->line = sl; s->line_start = sls;
     }
     int has_q = 0;
     if (v02_peek(s) == '?') { has_q = 1; s->at++; }
@@ -436,7 +549,8 @@ static void v02_members(v02_state *s, buffer *out, unsigned char closing) {
           free(ws_buf.data);
           continue;
         }
-        if (wn == 3 && (memcmp(s->source + wstart, "min", 3) == 0 || memcmp(s->source + wstart, "max", 3) == 0)) {
+        if ((wn == 3 && (memcmp(s->source + wstart, "min", 3) == 0 || memcmp(s->source + wstart, "max", 3) == 0)) ||
+            (wn == 6 && memcmp(s->source + wstart, "format", 6) == 0)) {
           if (ws_buf.length) buf_put_n(&body_buf, ws_buf.data, ws_buf.length);
           free(ws_buf.data);
           buf_put_n(&body_buf, s->source + wstart, wn);
@@ -1033,39 +1147,65 @@ static char *c_lookup_schema_prefix(const char *name, size_t nlen) {
   return NULL;
 }
 
+static int c_valid_prefix_name(const char *name, size_t nlen) {
+  if (!name || nlen == 0) return 0;
+  for (size_t i = 0; i < nlen; i++) {
+    unsigned char c = (unsigned char)name[i];
+    if (!(isalnum(c) || c == '_' || c == '-')) return 0;
+  }
+  return 1;
+}
+
+static int c_path_within_root(const char *path, const char *root) {
+  if (!path || !root || !path[0] || !root[0]) return 0;
+  size_t rlen = strlen(root);
+  size_t plen = strlen(path);
+  if (plen == rlen && memcmp(path, root, rlen) == 0) return 1;
+  if (plen < rlen || memcmp(path, root, rlen) != 0) return 0;
+  if (root[rlen - 1] == '/') return 1;
+  return plen > rlen && path[rlen] == '/';
+}
+
 static char *resolve_relative_path_c(const char *from_file, const char *target) {
   if (!target || !target[0]) return NULL;
   if (target[0] == '$') {
     const char *slash = target + 1;
     while (*slash && *slash != '/' && *slash != '\\') slash++;
-    if (slash > target + 1 && *slash && slash[1]) {
-      size_t nlen = (size_t)(slash - (target + 1));
-      const char *rest = slash + 1;
-      char *base = c_lookup_schema_prefix(target + 1, nlen);
-      if (base && base[0]) {
-        size_t blen = strlen(base);
-        size_t rlen = strlen(rest);
-        char *joined = (char *)malloc(blen + 1 + rlen + 16);
-        if (!joined) { free(base); return NULL; }
-        snprintf(joined, blen + 1 + rlen + 16, "%s/%s", base, rest);
-        char *cand = normalize_path_c(joined);
-        if (!(rlen >= 4 && strcmp(rest + rlen - 4, ".dcf") == 0) && !c_file_exists(cand)) {
-          snprintf(joined, blen + 1 + rlen + 16, "%s/%s.schema.dcf", base, rest);
-          char *with_ext = normalize_path_c(joined);
-          if (c_file_exists(with_ext)) {
-            free(cand);
-            free(joined);
-            free(base);
-            return with_ext;
-          }
-          free(with_ext);
-        }
-        free(joined);
-        free(base);
-        return cand;
-      }
-      free(base);
+    if (slash <= target + 1 || !*slash || !slash[1]) return NULL;
+    size_t nlen = (size_t)(slash - (target + 1));
+    const char *rest = slash + 1;
+    if (!c_valid_prefix_name(target + 1, nlen) || is_abs_path_c(rest)) return NULL;
+    char *base = c_lookup_schema_prefix(target + 1, nlen);
+    if (!base || !base[0]) { free(base); return NULL; }
+    char *base_norm = normalize_path_c(base);
+    free(base);
+    if (!base_norm || !base_norm[0]) { free(base_norm); return NULL; }
+    size_t blen = strlen(base_norm);
+    size_t rlen = strlen(rest);
+    char *joined = (char *)malloc(blen + 1 + rlen + 16);
+    if (!joined) { free(base_norm); return NULL; }
+    snprintf(joined, blen + 1 + rlen + 16, "%s/%s", base_norm, rest);
+    char *cand = normalize_path_c(joined);
+    if (!cand || !c_path_within_root(cand, base_norm)) {
+      free(cand);
+      free(joined);
+      free(base_norm);
+      return NULL;
     }
+    if (!(rlen >= 4 && strcmp(rest + rlen - 4, ".dcf") == 0) && !c_file_exists(cand)) {
+      snprintf(joined, blen + 1 + rlen + 16, "%s/%s.schema.dcf", base_norm, rest);
+      char *with_ext = normalize_path_c(joined);
+      if (with_ext && c_path_within_root(with_ext, base_norm) && c_file_exists(with_ext)) {
+        free(cand);
+        free(joined);
+        free(base_norm);
+        return with_ext;
+      }
+      free(with_ext);
+    }
+    free(joined);
+    free(base_norm);
+    return cand;
   }
   if (target[0] == '~' && (target[1] == '/' || target[1] == '\\')) {
     return c_expand_tilde(target);
@@ -1153,6 +1293,7 @@ static size_t extract_schema_headers_c(const char *file_path, const char *source
           rel[e - r] = 0;
           char *resolved = resolve_relative_path_c(file_path, rel);
           free(rel);
+          if (!resolved) resolved = (char *)calloc(1, 1);
           if (resolved) out_paths[count++] = resolved;
         }
       }
@@ -1380,7 +1521,7 @@ int main(int argc, char **argv) {
       dcf_free(layer);
     }
   }
-  if (schema_count == 0 && !no_schema && (is_check || (is_resolve_cmd && do_resolve)) && first_text) {
+  if (schema_count == 0 && !no_schema && (is_check || is_resolve_cmd) && first_text) {
     char *norm0 = strcmp(files[0], "-") == 0 ? NULL : normalize_path_c(files[0]);
     owned_schema_count = extract_schema_headers_with_extend_c(norm0 ? norm0 : "", first_text, first_length, owned_schema_paths, 32);
     free(norm0);

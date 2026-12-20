@@ -74,6 +74,7 @@ typedef struct dcf_value {
   int is_ref;
   int is_interp;
   const char *use_path;
+  void *index;
 } dcf_value;
 
 /* Where and why the first error happened. path names the keys and list
@@ -153,6 +154,7 @@ dcf_status dcf_write(const dcf_value *value, char **out_text, size_t *out_length
 #ifndef DCF_IMPLEMENTED
 #define DCF_IMPLEMENTED
 
+#include <locale.h>
 #include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -161,6 +163,10 @@ dcf_status dcf_write(const dcf_value *value, char **out_text, size_t *out_length
 #include <string.h>
 
 #define DCF_MAX_DEPTH 128
+#define DCF_MAX_EXPANDED_NODES 100000
+#define DCF_MAX_EXPANDED_BYTES (16U * 1024U * 1024U)
+#define DCF_MAX_RULE_NODES 65536
+#define DCF_INDEX_THRESHOLD 16
 
 /* ------------------------------------------------------------ memory */
 
@@ -178,10 +184,12 @@ struct dcf_document {
 static const dcf_value dcf_missing_value = {0};
 
 static void *dcf_alloc(dcf_document *document, size_t size) {
+  if (size > SIZE_MAX - 15 - sizeof(dcf_block) - 16) return NULL;
   size = (size + 15) & ~(size_t)15;
   dcf_block *block = document->blocks;
   if (!block || block->size - block->used < size) {
     size_t capacity = size > 65536 ? size : 65536;
+    if (capacity > SIZE_MAX - sizeof(dcf_block) - 16) return NULL;
     block = (dcf_block *)malloc(sizeof(dcf_block) + 16 + capacity);
     if (!block) return NULL;
     block->size = capacity;
@@ -259,21 +267,113 @@ static int dcf_key_equal(const dcf_value *v, const char *key, size_t length) {
   return v->key_length == length && memcmp(v->key, key, length) == 0;
 }
 
+static uint64_t dcf_hash_seed(uintptr_t addr) {
+  uint64_t z = (uint64_t)addr + UINT64_C(0x9e3779b97f4a7c15);
+  z = (z ^ (z >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+  z = (z ^ (z >> 27)) * UINT64_C(0x94d049bb133111eb);
+  return z ^ (z >> 31);
+}
+
+static uint64_t dcf_hash_bytes(uint64_t seed, const char *s, size_t len) {
+  uint64_t h = UINT64_C(14695981039346656037) ^ seed;
+  for (size_t i = 0; i < len; i++) {
+    h ^= (unsigned char)s[i];
+    h *= UINT64_C(1099511628211);
+  }
+  h ^= h >> 33;
+  h *= UINT64_C(0xff51afd7ed558ccd);
+  h ^= h >> 33;
+  return h;
+}
+
+typedef struct dcf_val_index {
+  dcf_value **slots;
+  size_t cap;
+  size_t used;
+  uint64_t seed;
+} dcf_val_index;
+
+static void dcf_val_index_insert_raw(dcf_value **slots, size_t cap, uint64_t seed, dcf_value *child) {
+  size_t mask = cap - 1;
+  size_t pos = (size_t)dcf_hash_bytes(seed, child->key, child->key_length) & mask;
+  for (;;) {
+    dcf_value *cur = slots[pos];
+    if (!cur || dcf_key_equal(cur, child->key, child->key_length)) {
+      slots[pos] = child;
+      return;
+    }
+    pos = (pos + 1) & mask;
+  }
+}
+
+static dcf_value *dcf_val_index_lookup(const dcf_val_index *idx, const char *key, size_t length) {
+  size_t mask = idx->cap - 1;
+  size_t pos = (size_t)dcf_hash_bytes(idx->seed, key, length) & mask;
+  for (;;) {
+    dcf_value *cur = idx->slots[pos];
+    if (!cur) return NULL;
+    if (dcf_key_equal(cur, key, length)) return cur;
+    pos = (pos + 1) & mask;
+  }
+}
+
+static void dcf_val_index_add(dcf_document *doc, dcf_value *table, dcf_value *child) {
+  if (!doc || !child->key) return;
+  dcf_val_index *idx = (dcf_val_index *)table->index;
+  if (idx) {
+    if (idx->used + 1 == table->count) {
+      if ((idx->used + 1) * 2 > idx->cap) {
+        if (idx->cap > SIZE_MAX / 2 / sizeof(dcf_value *)) { table->index = NULL; return; }
+        size_t ncap = idx->cap * 2;
+        dcf_value **nslots = (dcf_value **)dcf_alloc(doc, ncap * sizeof(dcf_value *));
+        if (!nslots) { table->index = NULL; return; }
+        for (size_t i = 0; i < idx->cap; i++)
+          if (idx->slots[i]) dcf_val_index_insert_raw(nslots, ncap, idx->seed, idx->slots[i]);
+        idx->slots = nslots;
+        idx->cap = ncap;
+      }
+      dcf_val_index_insert_raw(idx->slots, idx->cap, idx->seed, child);
+      idx->used++;
+      return;
+    }
+    table->index = NULL;
+  }
+  if (table->count < DCF_INDEX_THRESHOLD) return;
+  size_t cap = 32;
+  while (cap < table->count * 2) {
+    if (cap > SIZE_MAX / 2 / sizeof(dcf_value *)) return;
+    cap *= 2;
+  }
+  idx = (dcf_val_index *)dcf_alloc(doc, sizeof(dcf_val_index));
+  if (!idx) return;
+  idx->slots = (dcf_value **)dcf_alloc(doc, cap * sizeof(dcf_value *));
+  if (!idx->slots) return;
+  idx->cap = cap;
+  idx->seed = dcf_hash_seed((uintptr_t)idx);
+  for (dcf_value *cur = table->first; cur; cur = cur->next) {
+    if (cur->key) dcf_val_index_insert_raw(idx->slots, idx->cap, idx->seed, cur);
+    idx->used++;
+  }
+  table->index = idx;
+}
+
 /* ------------------------------------------------------------ lookups */
 
-const dcf_value *dcf_get(const dcf_value *table, const char *key) {
-  if (!table || table->kind != DCF_TABLE || !key) return &dcf_missing_value;
-  size_t length = strlen(key);
+static const dcf_value *dcf_get_n(const dcf_value *table, const char *key, size_t length) {
+  if (!table || table->kind != DCF_TABLE) return &dcf_missing_value;
+  const dcf_val_index *idx = (const dcf_val_index *)table->index;
+  if (idx && idx->used == table->count) {
+    dcf_value *found = dcf_val_index_lookup(idx, key, length);
+    return found ? found : &dcf_missing_value;
+  }
   for (const dcf_value *child = table->first; child; child = child->next)
     if (dcf_key_equal(child, key, length)) return child;
   return &dcf_missing_value;
 }
 
-static const dcf_value *dcf_get_n(const dcf_value *table, const char *key, size_t length) {
-  if (!table || table->kind != DCF_TABLE) return &dcf_missing_value;
-  for (const dcf_value *child = table->first; child; child = child->next)
-    if (dcf_key_equal(child, key, length)) return child;
-  return &dcf_missing_value;
+const dcf_value *dcf_get(const dcf_value *table, const char *key) {
+  if (!table || table->kind != DCF_TABLE || !key) return &dcf_missing_value;
+  return dcf_get_n(table, key, strlen(key));
 }
 
 const dcf_value *dcf_at(const dcf_value *list, size_t index) {
@@ -335,6 +435,8 @@ typedef struct {
   void *user;
   const char *stack[DCF_MAX_DEPTH];
   size_t depth;
+  size_t nodes;
+  size_t bytes;
 } dcf_data_import_ctx;
 
 typedef struct {
@@ -402,10 +504,11 @@ static dcf_value *dcf_node(dcf_parser *p, dcf_kind kind) {
   return v;
 }
 
-static void dcf_link(dcf_value *parent, dcf_value *child) {
+static void dcf_link(dcf_document *doc, dcf_value *parent, dcf_value *child) {
   if (parent->last) parent->last->next = child; else parent->first = child;
   parent->last = child;
   parent->count++;
+  if (parent->kind == DCF_TABLE) dcf_val_index_add(doc, parent, child);
 }
 
 static int dcf_ended(const dcf_parser *p) { return p->at >= p->length; }
@@ -602,6 +705,26 @@ static dcf_value *dcf_block_string(dcf_parser *p) {
   return v;
 }
 
+static double dcf_strtod_ascii(dcf_parser *p, const char *s, size_t len) {
+  const struct lconv *lc = localeconv();
+  const char *dp = (lc && lc->decimal_point && lc->decimal_point[0]) ? lc->decimal_point : ".";
+  if (dp[0] == '.' && dp[1] == '\0') return strtod(s, NULL);
+  const char *dot = (const char *)memchr(s, '.', len);
+  if (!dot) return strtod(s, NULL);
+  size_t dplen = strlen(dp);
+  size_t prefix = (size_t)(dot - s);
+  size_t suffix = len - prefix - 1;
+  if (dplen > SIZE_MAX - 1 - len) dcf_fail(p, "float is out of range");
+  size_t total = prefix + dplen + suffix;
+  char stack_buf[256];
+  char *buf = (total + 1 <= sizeof(stack_buf)) ? stack_buf : (char *)dcf_need(p, total + 1);
+  memcpy(buf, s, prefix);
+  memcpy(buf + prefix, dp, dplen);
+  memcpy(buf + prefix + dplen, dot + 1, suffix);
+  buf[total] = '\0';
+  return strtod(buf, NULL);
+}
+
 static size_t dcf_digits(dcf_parser *p, unsigned base, char *clean, size_t *length) {
   size_t count = 0;
   for (;;) {
@@ -752,7 +875,7 @@ static dcf_value *dcf_number(dcf_parser *p) {
     v->negative = 0;
     v->text = clean;
     v->length = length;
-    v->number = strtod(clean, NULL);
+    v->number = dcf_strtod_ascii(p, clean, length);
     if (isinf(v->number) || isnan(v->number)) {
       p->at = start;
       dcf_fail(p, "float is out of range");
@@ -803,7 +926,7 @@ static dcf_value *dcf_list(dcf_parser *p) {
       return v;
     }
     if (dcf_peek(p) == ',') dcf_fail(p, "expected a value");
-    dcf_link(v, dcf_parse_value(p));
+    dcf_link(p->document, v, dcf_parse_value(p));
     int separated = dcf_separator(p);
     if (dcf_ended(p) || dcf_peek(p) == ']') continue;
     if (!separated) dcf_fail(p, "expected a new line or \",\" after the item");
@@ -920,65 +1043,84 @@ static dcf_value *dcf_scalar(dcf_parser *p, unsigned char extra) {
 static void dcf_begin(dcf_parser *p);
 static dcf_value *dcf_load_data_import(dcf_parser *p, const char *import_path, unsigned use_line, unsigned use_col);
 
-static void dcf_mark_imported(dcf_value *v, int overridable) {
+static void dcf_mark_imported(dcf_value *v, int overridable, unsigned depth) {
+  if (!v || depth > DCF_MAX_DEPTH) return;
   v->from_use = 1;
   v->overridable = overridable;
   v->dotted = 0;
   v->use_path = NULL;
-  for (dcf_value *c = v->first; c; c = c->next) dcf_mark_imported(c, overridable);
+  for (dcf_value *c = v->first; c; c = c->next) dcf_mark_imported(c, overridable, depth + 1);
 }
 
-static void dcf_replace_member(dcf_value *table, dcf_value *existing, dcf_value *replacement) {
-  replacement->next = existing->next;
-  if (table->first == existing) {
-    table->first = replacement;
-  } else {
-    dcf_value *prev = table->first;
-    while (prev && prev->next != existing) prev = prev->next;
-    if (prev) prev->next = replacement;
+static dcf_value *dcf_replace_member(dcf_value *existing, const dcf_value *replacement) {
+  if (existing == replacement) return existing;
+  dcf_value *saved_next = existing->next;
+  *existing = *replacement;
+  existing->next = saved_next;
+  return existing;
+}
+
+static dcf_value *dcf_clone_limited(dcf_parser *p, const dcf_value *src, unsigned depth,
+                                    size_t *nodes, size_t *bytes, unsigned err_line, unsigned err_col) {
+  unsigned next_depth = depth;
+  if (src->kind == DCF_TABLE || src->kind == DCF_LIST) {
+    next_depth++;
+    if (next_depth > DCF_MAX_DEPTH) dcf_fail_at(p, err_line, err_col, "nesting is too deep");
+  } else if (depth > DCF_MAX_DEPTH) {
+    dcf_fail_at(p, err_line, err_col, "nesting is too deep");
   }
-  if (table->last == existing) table->last = replacement;
-}
-
-static dcf_value *dcf_clone_in_parser(dcf_parser *p, const dcf_value *src) {
+  if (*nodes >= DCF_MAX_EXPANDED_NODES) {
+    dcf_fail_at(p, err_line, err_col, "value expansion exceeds maximum node limit");
+  }
+  (*nodes)++;
+  if (src->length > DCF_MAX_EXPANDED_BYTES || src->length > DCF_MAX_EXPANDED_BYTES - *bytes) {
+    dcf_fail_at(p, err_line, err_col, "value expansion exceeds maximum size limit");
+  }
+  *bytes += src->length;
   dcf_value *copy = (dcf_value *)dcf_need(p, sizeof(dcf_value));
   *copy = *src;
   copy->first = copy->last = copy->next = NULL;
   copy->count = 0;
   copy->key = NULL;
   copy->key_length = 0;
+  copy->index = NULL;
   if (src->text && src->length > 0) copy->text = dcf_copy_text(p, src->text, src->length);
   else copy->text = "";
   for (const dcf_value *c = src->first; c; c = c->next) {
-    dcf_value *inner = dcf_clone_in_parser(p, c);
+    dcf_value *inner = dcf_clone_limited(p, c, next_depth, nodes, bytes, err_line, err_col);
     if (c->key) {
+      if (c->key_length > DCF_MAX_EXPANDED_BYTES || c->key_length > DCF_MAX_EXPANDED_BYTES - *bytes) {
+        dcf_fail_at(p, err_line, err_col, "value expansion exceeds maximum size limit");
+      }
+      *bytes += c->key_length;
       inner->key = dcf_copy_text(p, c->key, c->key_length);
       inner->key_length = c->key_length;
     }
-    dcf_link(copy, inner);
+    dcf_link(p->document, copy, inner);
   }
   return copy;
 }
 
-static void dcf_merge_use_strict_into(dcf_parser *p, dcf_value *dst, const dcf_value *src, unsigned use_line, unsigned use_col) {
+static void dcf_merge_use_strict_into(dcf_parser *p, dcf_value *dst, const dcf_value *src, unsigned cur_depth, unsigned use_line, unsigned use_col) {
+  if (cur_depth > DCF_MAX_DEPTH) dcf_fail_at(p, use_line, use_col, "nesting is too deep");
   for (const dcf_value *m = src->first; m; m = m->next) {
     dcf_value *existing = (dcf_value *)dcf_get_n(dst, m->key, m->key_length);
     if (existing->kind == DCF_MISSING) {
-      dcf_value *added = dcf_clone_in_parser(p, m);
+      dcf_value *added = dcf_clone_limited(p, m, cur_depth, &p->imp->nodes, &p->imp->bytes, use_line, use_col);
       added->key = dcf_copy_text(p, m->key, m->key_length);
       added->key_length = m->key_length;
-      dcf_mark_imported(added, 0);
-      dcf_link(dst, added);
+      dcf_mark_imported(added, 0, cur_depth);
+      dcf_link(p->document, dst, added);
     } else if (existing->overridable) {
       if (existing->kind == DCF_TABLE && m->kind == DCF_TABLE) {
-        dcf_merge_use_strict_into(p, existing, m, use_line, use_col);
+        dcf_merge_use_strict_into(p, existing, m, cur_depth + 1, use_line, use_col);
         existing->overridable = 0;
       } else {
-        dcf_value *replaced = dcf_clone_in_parser(p, m);
+        dcf_value *replaced = dcf_clone_limited(p, m, cur_depth, &p->imp->nodes, &p->imp->bytes, use_line, use_col);
         replaced->key = dcf_copy_text(p, m->key, m->key_length);
         replaced->key_length = m->key_length;
-        dcf_mark_imported(replaced, 0);
-        dcf_replace_member(dst, existing, replaced);
+        dcf_mark_imported(replaced, 0, cur_depth);
+        dcf_replace_member(existing, replaced);
       }
     } else {
       int n = (int)(m->key_length > 64 ? 64 : m->key_length);
@@ -987,37 +1129,39 @@ static void dcf_merge_use_strict_into(dcf_parser *p, dcf_value *dst, const dcf_v
   }
 }
 
-static void dcf_merge_extend_into(dcf_parser *p, dcf_value *dst, const dcf_value *src) {
+static void dcf_merge_extend_into(dcf_parser *p, dcf_value *dst, const dcf_value *src, unsigned cur_depth, unsigned use_line, unsigned use_col) {
+  if (cur_depth > DCF_MAX_DEPTH) dcf_fail_at(p, use_line, use_col, "nesting is too deep");
   for (const dcf_value *m = src->first; m; m = m->next) {
     dcf_value *existing = (dcf_value *)dcf_get_n(dst, m->key, m->key_length);
     if (existing->kind == DCF_MISSING) {
-      dcf_value *added = dcf_clone_in_parser(p, m);
+      dcf_value *added = dcf_clone_limited(p, m, cur_depth, &p->imp->nodes, &p->imp->bytes, use_line, use_col);
       added->key = dcf_copy_text(p, m->key, m->key_length);
       added->key_length = m->key_length;
-      dcf_mark_imported(added, 1);
-      dcf_link(dst, added);
+      dcf_mark_imported(added, 1, cur_depth);
+      dcf_link(p->document, dst, added);
     } else if (existing->kind == DCF_TABLE && m->kind == DCF_TABLE) {
-      dcf_merge_extend_into(p, existing, m);
+      dcf_merge_extend_into(p, existing, m, cur_depth + 1, use_line, use_col);
     } else {
-      dcf_value *replaced = dcf_clone_in_parser(p, m);
+      dcf_value *replaced = dcf_clone_limited(p, m, cur_depth, &p->imp->nodes, &p->imp->bytes, use_line, use_col);
       replaced->key = dcf_copy_text(p, m->key, m->key_length);
       replaced->key_length = m->key_length;
-      dcf_mark_imported(replaced, 1);
-      dcf_replace_member(dst, existing, replaced);
+      dcf_mark_imported(replaced, 1, cur_depth);
+      dcf_replace_member(existing, replaced);
     }
   }
 }
 
-static void dcf_merge_local_table_into(dcf_value *dst, dcf_value *src) {
+static void dcf_merge_local_table_into(dcf_parser *p, dcf_value *dst, dcf_value *src, unsigned depth) {
+  if (depth > DCF_MAX_DEPTH) dcf_fail(p, "nesting is too deep");
   dcf_value *m = src->first;
   while (m) {
     dcf_value *next_m = m->next;
     m->next = NULL;
     dcf_value *existing = (dcf_value *)dcf_get_n(dst, m->key, m->key_length);
     if (existing->kind == DCF_MISSING) {
-      dcf_link(dst, m);
+      dcf_link(p->document, dst, m);
     } else if (existing->kind == DCF_TABLE && m->kind == DCF_TABLE && !m->use_path) {
-      dcf_merge_local_table_into(existing, m);
+      dcf_merge_local_table_into(p, existing, m, depth + 1);
       if (!m->from_use) {
         existing->from_use = 0;
         existing->overridable = 0;
@@ -1028,7 +1172,7 @@ static void dcf_merge_local_table_into(dcf_value *dst, dcf_value *src) {
         existing->column = m->column;
       }
     } else {
-      dcf_replace_member(dst, existing, m);
+      dcf_replace_member(existing, m);
     }
     m = next_m;
   }
@@ -1108,7 +1252,30 @@ static dcf_value *dcf_load_data_import(dcf_parser *p, const char *import_path, u
     free(text);
     dcf_fail_at(p, use_line, use_col, "data imports are nested too deeply");
   }
-  const char *resolved_copy = resolved ? dcf_copy_text(p, resolved, strlen(resolved)) : "";
+  if (p->depth > DCF_MAX_DEPTH) {
+    free(resolved);
+    free(text);
+    dcf_fail_at(p, use_line, use_col, "nesting is too deep");
+  }
+  const char *resolved_copy = "";
+  if (resolved) {
+    size_t rlen = strlen(resolved);
+    char *rbuf = (char *)dcf_alloc(p->document, rlen + 1);
+    if (!rbuf) {
+      free(resolved);
+      free(text);
+      p->status = DCF_OUT_OF_MEMORY;
+      if (p->problem) {
+        p->problem->line = use_line;
+        p->problem->column = use_col;
+        p->problem->path[0] = 0;
+        snprintf(p->problem->message, sizeof(p->problem->message), "out of memory");
+      }
+      longjmp(p->fail, 1);
+    }
+    memcpy(rbuf, resolved, rlen + 1);
+    resolved_copy = rbuf;
+  }
   free(resolved);
   p->imp->stack[p->imp->depth++] = resolved_copy;
 
@@ -1120,12 +1287,18 @@ static dcf_value *dcf_load_data_import(dcf_parser *p, const char *import_path, u
   sub.source = text;
   sub.length = text_len;
   sub.line = 1;
+  sub.depth = p->depth;
   sub.problem = &sub_prob;
   sub.imp = p->imp;
   sub.current_path = resolved_copy;
   if (setjmp(sub.fail)) {
     p->imp->depth--;
     free(text);
+    if (sub.status == DCF_OUT_OF_MEMORY) {
+      p->status = DCF_OUT_OF_MEMORY;
+      if (p->problem) *p->problem = sub_prob;
+      longjmp(p->fail, 1);
+    }
     if (sub_prob.path[0]) {
       dcf_fail_at(p, use_line, use_col, "in \"%s\": %u:%u: %s: %s",
                   import_path, sub_prob.line, sub_prob.column, sub_prob.path, sub_prob.message);
@@ -1196,7 +1369,7 @@ static dcf_value *dcf_dotted_table(dcf_parser *p, dcf_value *table, const char *
     child->key_length = key_length;
     child->line = child->key_line = key_line;
     child->column = child->key_column = column;
-    dcf_link(table, child);
+    dcf_link(p->document, table, child);
     return child;
   }
   if (existing->kind == DCF_TABLE && (existing->dotted || existing->overridable)) {
@@ -1220,8 +1393,7 @@ static dcf_value *dcf_dotted_table(dcf_parser *p, dcf_value *table, const char *
     child->key_length = key_length;
     child->line = child->key_line = key_line;
     child->column = child->key_column = column;
-    dcf_replace_member(table, existing, child);
-    return child;
+    return dcf_replace_member(existing, child);
   }
   if (existing->kind == DCF_TABLE)
     dcf_fail_at(p, key_line, key_column, "\"%.*s\" is a table written as a block on line %u: set its members inside that block",
@@ -1273,7 +1445,7 @@ static void dcf_member(dcf_parser *p, dcf_value *table) {
   v->key_column = segment_column;
   if (existing->kind != DCF_MISSING) {
     if (existing->kind == DCF_TABLE && v->kind == DCF_TABLE && !v->use_path) {
-      dcf_merge_local_table_into(existing, v);
+      dcf_merge_local_table_into(p, existing, v, p->depth);
       existing->from_use = 0;
       existing->overridable = 0;
       existing->dotted = 0;
@@ -1282,10 +1454,10 @@ static void dcf_member(dcf_parser *p, dcf_value *table) {
       existing->line = v->line;
       existing->column = v->column;
     } else {
-      dcf_replace_member(target, existing, v);
+      dcf_replace_member(existing, v);
     }
   } else {
-    dcf_link(target, v);
+    dcf_link(p->document, target, v);
   }
 }
 
@@ -1304,9 +1476,9 @@ static void dcf_members(dcf_parser *p, dcf_value *table, unsigned char closing) 
       const char *raw_path = dcf_parse_data_import_path(p, is_ext ? 6 : 3, is_ext ? "extend" : "use");
       dcf_value *imported = dcf_load_data_import(p, raw_path, use_line, use_col);
       if (is_ext) {
-        dcf_merge_extend_into(p, table, imported);
+        dcf_merge_extend_into(p, table, imported, p->depth, use_line, use_col);
       } else {
-        dcf_merge_use_strict_into(p, table, imported, use_line, use_col);
+        dcf_merge_use_strict_into(p, table, imported, p->depth, use_line, use_col);
       }
     } else {
       dcf_member(p, table);
@@ -1334,6 +1506,8 @@ typedef struct {
   dcf_value *root;
   dcf_value *stack[DCF_MAX_DEPTH];
   size_t depth;
+  size_t nodes;
+  size_t bytes;
 } dcf_ref_resolver;
 
 static dcf_value *dcf_lookup_ref_path(dcf_value *root, const char *path, size_t len) {
@@ -1345,15 +1519,9 @@ static dcf_value *dcf_lookup_ref_path(dcf_value *root, const char *path, size_t 
     while (i < len && path[i] != '.') i++;
     size_t seg_len = i - start;
     if (seg_len == 0) return NULL;
-    dcf_value *found = NULL;
-    for (dcf_value *m = cur->first; m; m = m->next) {
-      if (m->key_length == seg_len && memcmp(m->key, path + start, seg_len) == 0) {
-        found = m;
-        break;
-      }
-    }
-    if (!found) return NULL;
-    cur = found;
+    const dcf_value *found = dcf_get_n(cur, path + start, seg_len);
+    if (found->kind == DCF_MISSING) return NULL;
+    cur = (dcf_value *)found;
     if (i < len && path[i] == '.') {
       i++;
       if (i == len) return NULL;
@@ -1378,8 +1546,18 @@ static int dcf_valid_ref_path(const char *path, size_t len) {
   return 1;
 }
 
-static void dcf_resolve_node_refs(dcf_ref_resolver *r, dcf_value *v) {
+static void dcf_resolve_add_bytes(dcf_ref_resolver *r, size_t *out_len, size_t add, unsigned line, unsigned col) {
+  if (add > DCF_MAX_EXPANDED_BYTES || add > DCF_MAX_EXPANDED_BYTES - r->bytes || add > SIZE_MAX - 1 - *out_len) {
+    r->depth--;
+    dcf_fail_at(r->p, line, col, "reference expansion exceeds maximum size limit");
+  }
+  r->bytes += add;
+  *out_len += add;
+}
+
+static void dcf_resolve_node_refs(dcf_ref_resolver *r, dcf_value *v, unsigned tree_depth) {
   if (!v) return;
+  if (tree_depth > DCF_MAX_DEPTH) dcf_fail_at(r->p, v->line, v->column, "nesting is too deep");
   if (v->is_ref) {
     for (size_t k = 0; k < r->depth; k++) {
       if (r->stack[k] == v) {
@@ -1392,9 +1570,9 @@ static void dcf_resolve_node_refs(dcf_ref_resolver *r, dcf_value *v) {
       dcf_fail_at(r->p, v->line, v->column, "unresolved reference \"$%.*s\"", (int)v->length, v->text);
     }
     r->stack[r->depth++] = v;
-    dcf_resolve_node_refs(r, target);
+    dcf_resolve_node_refs(r, target, 0);
     r->depth--;
-    dcf_value *cloned = dcf_clone_in_parser(r->p, target);
+    dcf_value *cloned = dcf_clone_limited(r->p, target, tree_depth, &r->nodes, &r->bytes, v->line, v->column);
     const char *sk = v->key;
     size_t skl = v->key_length;
     dcf_value *sn = v->next;
@@ -1421,14 +1599,14 @@ static void dcf_resolve_node_refs(dcf_ref_resolver *r, dcf_value *v) {
     if (r->depth >= DCF_MAX_DEPTH) dcf_fail_at(r->p, v->line, v->column, "references are nested too deeply");
     r->stack[r->depth++] = v;
 
-    /* Pass 1: resolve all referenced targets and compute exact output length. */
+    /* Pass 1: resolve all referenced targets and compute exact output length with budget + overflow checks. */
     const char *src = v->text;
     size_t slen = v->length;
     size_t out_len = 0;
     size_t i = 0;
     while (i < slen) {
       if (src[i] == '$' && i + 1 < slen && src[i + 1] == '$') {
-        out_len += 1;
+        dcf_resolve_add_bytes(r, &out_len, 1, v->line, v->column);
         i += 2;
         continue;
       }
@@ -1450,20 +1628,17 @@ static void dcf_resolve_node_refs(dcf_ref_resolver *r, dcf_value *v) {
           r->depth--;
           dcf_fail_at(r->p, v->line, v->column, "unresolved reference \"$%.*s\"", (int)plen, path);
         }
-        dcf_resolve_node_refs(r, target);
+        dcf_resolve_node_refs(r, target, 0);
         if (target->kind == DCF_TABLE || target->kind == DCF_LIST) {
           r->depth--;
           dcf_fail_at(r->p, v->line, v->column, "cannot interpolate non-scalar reference \"$%.*s\"", (int)plen, path);
         }
-        if (target->kind == DCF_BOOL) {
-          out_len += target->boolean ? 4 : 5;
-        } else {
-          out_len += target->length;
-        }
+        size_t add = target->kind == DCF_BOOL ? (target->boolean ? 4U : 5U) : target->length;
+        dcf_resolve_add_bytes(r, &out_len, add, v->line, v->column);
         i = j + 1;
         continue;
       }
-      out_len += 1;
+      dcf_resolve_add_bytes(r, &out_len, 1, v->line, v->column);
       i += 1;
     }
 
@@ -1505,7 +1680,7 @@ static void dcf_resolve_node_refs(dcf_ref_resolver *r, dcf_value *v) {
   }
 
   if (v->kind == DCF_TABLE || v->kind == DCF_LIST) {
-    for (dcf_value *c = v->first; c; c = c->next) dcf_resolve_node_refs(r, c);
+    for (dcf_value *c = v->first; c; c = c->next) dcf_resolve_node_refs(r, c, tree_depth + 1);
   }
 }
 
@@ -1540,7 +1715,7 @@ dcf_status dcf_parse_with_loader(const char *text, size_t length, const char *ba
   memset(&rr, 0, sizeof(rr));
   rr.p = &p;
   rr.root = document->root;
-  dcf_resolve_node_refs(&rr, document->root);
+  for (dcf_value *c = document->root->first; c; c = c->next) dcf_resolve_node_refs(&rr, c, 0);
   *out = document;
   return DCF_OK;
 }
@@ -1568,6 +1743,13 @@ static const char *const dcf_format_names[] = {
   "", "url", "email", "ip", "ipv4", "ipv6", "host", "hostport", "semver", "date", "rfc3339", "uuid"
 };
 
+typedef struct dcf_rule_index {
+  struct dcf_rule **slots;
+  size_t cap;
+  size_t used;
+  uint64_t seed;
+} dcf_rule_index;
+
 typedef struct dcf_rule {
   const char *name;
   size_t name_length;
@@ -1580,7 +1762,96 @@ typedef struct dcf_rule {
   size_t tag_key_length;
   unsigned line, column;
   int overridable;
+  unsigned resolved_depth;
+  size_t resolved_nodes;
+  dcf_rule_index *index;
 } dcf_rule;
+
+static void dcf_rule_index_insert_raw(dcf_rule **slots, size_t cap, uint64_t seed, dcf_rule *r) {
+  size_t mask = cap - 1;
+  size_t pos = (size_t)dcf_hash_bytes(seed, r->name, r->name_length) & mask;
+  for (;;) {
+    dcf_rule *cur = slots[pos];
+    if (!cur || (cur->name_length == r->name_length && memcmp(cur->name, r->name, r->name_length) == 0)) {
+      slots[pos] = r;
+      return;
+    }
+    pos = (pos + 1) & mask;
+  }
+}
+
+static dcf_rule *dcf_rule_index_lookup(const dcf_rule_index *idx, const char *key, size_t length) {
+  size_t mask = idx->cap - 1;
+  size_t pos = (size_t)dcf_hash_bytes(idx->seed, key, length) & mask;
+  for (;;) {
+    dcf_rule *cur = idx->slots[pos];
+    if (!cur) return NULL;
+    if (cur->name_length == length && memcmp(cur->name, key, length) == 0) return cur;
+    pos = (pos + 1) & mask;
+  }
+}
+
+typedef struct {
+  dcf_rule *first;
+  dcf_rule *last;
+  size_t count;
+  dcf_rule_index *index;
+} dcf_rule_list;
+
+static dcf_rule *dcf_rule_list_find(const dcf_rule_list *list, const char *name, size_t length) {
+  if (list->index) return dcf_rule_index_lookup(list->index, name, length);
+  for (dcf_rule *cur = list->first; cur; cur = cur->next)
+    if (cur->name_length == length && memcmp(cur->name, name, length) == 0) return cur;
+  return NULL;
+}
+
+static void dcf_rule_list_append(dcf_document *doc, dcf_rule_list *list, dcf_rule *r) {
+  r->next = NULL;
+  if (list->last) list->last->next = r; else list->first = r;
+  list->last = r;
+  list->count++;
+  if (!doc || !r->name) return;
+  if (list->index) {
+    dcf_rule_index *idx = list->index;
+    if ((idx->used + 1) * 2 > idx->cap) {
+      if (idx->cap > SIZE_MAX / 2 / sizeof(dcf_rule *)) { list->index = NULL; return; }
+      size_t ncap = idx->cap * 2;
+      dcf_rule **nslots = (dcf_rule **)dcf_alloc(doc, ncap * sizeof(dcf_rule *));
+      if (!nslots) { list->index = NULL; return; }
+      for (size_t i = 0; i < idx->cap; i++)
+        if (idx->slots[i]) dcf_rule_index_insert_raw(nslots, ncap, idx->seed, idx->slots[i]);
+      idx->slots = nslots;
+      idx->cap = ncap;
+    }
+    dcf_rule_index_insert_raw(idx->slots, idx->cap, idx->seed, r);
+    idx->used++;
+  } else if (list->count >= DCF_INDEX_THRESHOLD) {
+    size_t cap = 32;
+    while (cap < list->count * 2) {
+      if (cap > SIZE_MAX / 2 / sizeof(dcf_rule *)) return;
+      cap *= 2;
+    }
+    dcf_rule_index *idx = (dcf_rule_index *)dcf_alloc(doc, sizeof(dcf_rule_index));
+    if (!idx) return;
+    idx->slots = (dcf_rule **)dcf_alloc(doc, cap * sizeof(dcf_rule *));
+    if (!idx->slots) return;
+    idx->cap = cap;
+    idx->seed = dcf_hash_seed((uintptr_t)idx);
+    for (dcf_rule *cur = list->first; cur; cur = cur->next) {
+      if (cur->name) dcf_rule_index_insert_raw(idx->slots, idx->cap, idx->seed, cur);
+      idx->used++;
+    }
+    list->index = idx;
+  }
+}
+
+static void dcf_rule_list_replace(dcf_rule_list *list, dcf_rule *existing, const dcf_rule *replacement) {
+  (void)list;
+  if (existing == replacement) return;
+  dcf_rule *saved_next = existing->next;
+  *existing = *replacement;
+  existing->next = saved_next;
+}
 
 typedef struct dcf_alias {
   const char *name;
@@ -1612,6 +1883,7 @@ typedef struct {
   size_t error_count;
   dcf_segment path[DCF_MAX_DEPTH];
   size_t depth;
+  unsigned check_depth;
   dcf_status status;
   jmp_buf fail;
 } dcf_checker;
@@ -1981,6 +2253,29 @@ static dcf_format dcf_format_named(const char *s, size_t n) {
   return DCF_FMT_NONE;
 }
 
+static int dcf_cmp_u64_pos_f64(uint64_t mag, double y) {
+  if (y >= 18446744073709551616.0) return -1;
+  if (y < 1.0) return mag == 0 ? -1 : 1;
+  uint64_t iy = (uint64_t)y;
+  if (mag < iy) return -1;
+  if (mag > iy) return 1;
+  double frac = y - (double)iy;
+  return frac > 0.0 ? -1 : 0;
+}
+
+static int dcf_cmp_int_f64(int negative, uint64_t mag, double y) {
+  if (y < 0.0) {
+    if (!negative) return 1;
+    return -dcf_cmp_u64_pos_f64(mag, -y);
+  }
+  if (y == 0.0) {
+    if (mag == 0) return 0;
+    return negative ? -1 : 1;
+  }
+  if (negative) return -1;
+  return dcf_cmp_u64_pos_f64(mag, y);
+}
+
 static int dcf_compare(const dcf_value *a, const dcf_value *b) {
   if (a->kind == DCF_INTEGER && b->kind == DCF_INTEGER) {
     if (a->negative != b->negative) return a->negative ? -1 : 1;
@@ -1989,6 +2284,12 @@ static int dcf_compare(const dcf_value *a, const dcf_value *b) {
   }
   if ((a->kind == DCF_DURATION && b->kind == DCF_DURATION) || (a->kind == DCF_SIZE && b->kind == DCF_SIZE)) {
     return a->magnitude < b->magnitude ? -1 : a->magnitude > b->magnitude ? 1 : 0;
+  }
+  if (a->kind == DCF_INTEGER && b->kind == DCF_FLOAT) {
+    return dcf_cmp_int_f64(a->negative, a->magnitude, b->number);
+  }
+  if (a->kind == DCF_FLOAT && b->kind == DCF_INTEGER) {
+    return -dcf_cmp_int_f64(b->negative, b->magnitude, a->number);
   }
   double x = dcf_float64(a), y = dcf_float64(b);
   return x < y ? -1 : x > y ? 1 : 0;
@@ -2033,6 +2334,7 @@ static void dcf_limits(dcf_checker *c, const dcf_value *v, const dcf_rule *r, co
 static void dcf_check_value(dcf_checker *c, const dcf_value *v, const dcf_rule *r);
 
 static dcf_rule *dcf_find_rule(const dcf_rule *r, const char *key, size_t length) {
+  if (r->index) return dcf_rule_index_lookup(r->index, key, length);
   for (dcf_rule *f = r->fields; f; f = f->next)
     if (f->name_length == length && memcmp(f->name, key, length) == 0) return f;
   return NULL;
@@ -2168,7 +2470,7 @@ static void dcf_mismatch(dcf_checker *c, const dcf_value *v, const dcf_rule *r) 
   dcf_complain(c, v->line, v->column, "expected %s, found %s", dcf_type_names[r->type], dcf_kind_name(v->kind));
 }
 
-static void dcf_check_value(dcf_checker *c, const dcf_value *v, const dcf_rule *r) {
+static void dcf_check_value_inner(dcf_checker *c, const dcf_value *v, const dcf_rule *r) {
   dcf_value amount = {0};
   amount.kind = DCF_INTEGER;
   switch (r->type) {
@@ -2268,6 +2570,16 @@ static void dcf_check_value(dcf_checker *c, const dcf_value *v, const dcf_rule *
   }
 }
 
+static void dcf_check_value(dcf_checker *c, const dcf_value *v, const dcf_rule *r) {
+  if (c->check_depth > DCF_MAX_DEPTH) {
+    dcf_complain(c, v->line, v->column, "nesting is too deep");
+    return;
+  }
+  c->check_depth++;
+  dcf_check_value_inner(c, v, r);
+  c->check_depth--;
+}
+
 /* ------------------------------------------------------------ type lines */
 
 typedef struct {
@@ -2344,9 +2656,10 @@ static void dcf_docs(dcf_parser *p, dcf_doc *doc) {
   if (doc->present && p->line != doc->last_line + 1) dcf_misplaced_doc(p, doc);
 }
 
-static dcf_rule *dcf_type_members(dcf_schema_reader *r, unsigned char closing, dcf_rule **rest_out);
-static int dcf_parse_schema_into(dcf_document *document, const char *text, size_t length, const char *current_path,
-                                 dcf_import_ctx *imp, dcf_rule *out_root, dcf_alias **out_aliases, dcf_problem *problem);
+static dcf_rule *dcf_type_members(dcf_schema_reader *r, unsigned char closing, dcf_rule **rest_out, dcf_rule_index **index_out);
+static dcf_status dcf_parse_schema_into(dcf_document *document, const char *text, size_t length, const char *current_path,
+                                        dcf_import_ctx *imp, unsigned initial_depth, dcf_rule *out_root, dcf_alias **out_aliases,
+                                        dcf_problem *problem);
 
 static int dcf_same_alias_origin(const dcf_alias *a, const dcf_alias *b) {
   return a->source_path && b->source_path && a->source_path[0] != 0 &&
@@ -2406,8 +2719,24 @@ static void dcf_load_imported_schema(dcf_schema_reader *reader, unsigned use_lin
     dcf_complain(c, use_line, use_col, "cannot read imported schema \"%s\"", import_path);
   }
   const char *resolved_str = (loaded_resolved && loaded_resolved[0]) ? loaded_resolved : import_path;
-  const char *resolved_copy = dcf_copy_text(p, resolved_str, strlen(resolved_str));
-  const char *source_copy = dcf_copy_text(p, loaded_text ? loaded_text : "", loaded_len);
+  size_t rlen = strlen(resolved_str);
+  char *resolved_copy = (char *)dcf_alloc(p->document, rlen + 1);
+  char *source_copy = resolved_copy ? (char *)dcf_alloc(p->document, loaded_len + 1) : NULL;
+  if (!resolved_copy || !source_copy) {
+    free(loaded_resolved);
+    free(loaded_text);
+    p->status = DCF_OUT_OF_MEMORY;
+    if (p->problem) {
+      p->problem->line = use_line;
+      p->problem->column = use_col;
+      p->problem->path[0] = 0;
+      snprintf(p->problem->message, sizeof(p->problem->message), "out of memory");
+    }
+    longjmp(p->fail, 1);
+  }
+  memcpy(resolved_copy, resolved_str, rlen + 1);
+  if (loaded_len > 0 && loaded_text) memcpy(source_copy, loaded_text, loaded_len);
+  source_copy[loaded_len] = 0;
   free(loaded_resolved);
   free(loaded_text);
   for (unsigned i = 0; i < imp->depth; i++) {
@@ -2417,7 +2746,14 @@ static void dcf_load_imported_schema(dcf_schema_reader *reader, unsigned use_lin
   }
   dcf_problem sub_prob;
   memset(&sub_prob, 0, sizeof(sub_prob));
-  if (!dcf_parse_schema_into(p->document, source_copy, loaded_len, resolved_copy, imp, out_root, out_aliases, &sub_prob)) {
+  dcf_status sub_st = dcf_parse_schema_into(p->document, source_copy, loaded_len, resolved_copy, imp, p->depth,
+                                            out_root, out_aliases, &sub_prob);
+  if (sub_st != DCF_OK) {
+    if (sub_st == DCF_OUT_OF_MEMORY) {
+      p->status = DCF_OUT_OF_MEMORY;
+      if (p->problem) *p->problem = sub_prob;
+      longjmp(p->fail, 1);
+    }
     if (sub_prob.path[0]) {
       dcf_complain(c, use_line, use_col, "in imported schema \"%s\": %u:%u: %s: %s",
                    import_path, sub_prob.line, sub_prob.column, sub_prob.path, sub_prob.message);
@@ -2425,6 +2761,12 @@ static void dcf_load_imported_schema(dcf_schema_reader *reader, unsigned use_lin
       dcf_complain(c, use_line, use_col, "in imported schema \"%s\": %u:%u: %s",
                    import_path, sub_prob.line, sub_prob.column, sub_prob.message);
     }
+  }
+  if ((size_t)p->depth + (size_t)out_root->resolved_depth > DCF_MAX_DEPTH) {
+    dcf_complain(c, use_line, use_col, "nesting is too deep");
+  }
+  if (out_root->resolved_nodes > DCF_MAX_RULE_NODES) {
+    dcf_complain(c, use_line, use_col, "schema type expansion is too large");
   }
 }
 
@@ -2597,7 +2939,90 @@ static dcf_rule *dcf_parse_container(dcf_schema_reader *reader, int is_map) {
   return inner;
 }
 
-static void dcf_copy_alias_into_rule(dcf_rule *r, const dcf_alias *alias) {
+static size_t dcf_add_nodes_capped(size_t a, size_t b) {
+  if (a > DCF_MAX_RULE_NODES || b > DCF_MAX_RULE_NODES) return DCF_MAX_RULE_NODES + 1;
+  size_t sum = a + b;
+  return sum > DCF_MAX_RULE_NODES ? DCF_MAX_RULE_NODES + 1 : sum;
+}
+
+static size_t dcf_rule_nodes(const dcf_rule *r) {
+  return (!r || r->resolved_nodes == 0) ? 1 : r->resolved_nodes;
+}
+
+static void dcf_compute_rule_metrics(dcf_rule *r) {
+  if (!r) return;
+  unsigned d = 0;
+  size_t n = 1;
+  switch (r->type) {
+    case DCF_T_LIST:
+      if (r->item) {
+        d = 1 + r->item->resolved_depth;
+        n = dcf_add_nodes_capped(1, dcf_rule_nodes(r->item));
+      } else {
+        d = 1;
+      }
+      break;
+    case DCF_T_MAP:
+      if (r->value) {
+        d = r->value->resolved_depth;
+        n = dcf_add_nodes_capped(n, dcf_rule_nodes(r->value));
+      }
+      if (r->key_rule) {
+        if (r->key_rule->resolved_depth > d) d = r->key_rule->resolved_depth;
+        n = dcf_add_nodes_capped(n, dcf_rule_nodes(r->key_rule));
+      }
+      d += 1;
+      break;
+    case DCF_T_TABLE:
+      for (const dcf_rule *f = r->fields; f; f = f->next) {
+        if (f->resolved_depth > d) d = f->resolved_depth;
+        n = dcf_add_nodes_capped(n, dcf_rule_nodes(f));
+      }
+      if (r->rest) {
+        if (r->rest->resolved_depth > d) d = r->rest->resolved_depth;
+        n = dcf_add_nodes_capped(n, dcf_rule_nodes(r->rest));
+      }
+      d += 1;
+      break;
+    case DCF_T_UNION:
+      for (const dcf_rule *v = r->variants; v; v = v->next) {
+        if (v->resolved_depth > d) d = v->resolved_depth;
+        n = dcf_add_nodes_capped(n, dcf_rule_nodes(v));
+      }
+      break;
+    default:
+      d = 0;
+      n = 1;
+      break;
+  }
+  r->resolved_depth = d;
+  r->resolved_nodes = n;
+}
+
+static void dcf_check_rule_limits(dcf_parser *p, dcf_checker *c, const dcf_rule *r) {
+  if ((size_t)p->depth + (size_t)r->resolved_depth > DCF_MAX_DEPTH)
+    dcf_complain(c, r->line, r->column, "nesting is too deep");
+  if (dcf_rule_nodes(r) > DCF_MAX_RULE_NODES)
+    dcf_complain(c, r->line, r->column, "schema type expansion is too large");
+}
+
+static void dcf_check_no_refs(dcf_checker *c, const dcf_value *v, const char *what, unsigned depth) {
+  if (!v) return;
+  if (depth > DCF_MAX_DEPTH) {
+    dcf_complain(c, v->line, v->column, "nesting is too deep");
+    return;
+  }
+  if (v->is_ref || v->is_interp) {
+    dcf_complain(c, v->line, v->column, "references cannot be used in %s", what);
+    return;
+  }
+  if (v->kind == DCF_TABLE || v->kind == DCF_LIST) {
+    for (const dcf_value *child = v->first; child; child = child->next)
+      dcf_check_no_refs(c, child, what, depth + 1);
+  }
+}
+
+static void dcf_copy_alias_into_rule(dcf_schema_reader *reader, dcf_rule *r, const dcf_alias *alias) {
   r->type = alias->rule->type;
   r->fmt = alias->rule->fmt;
   r->min = alias->rule->min;
@@ -2611,6 +3036,10 @@ static void dcf_copy_alias_into_rule(dcf_rule *r, const dcf_alias *alias) {
   r->variants = alias->rule->variants;
   r->tag_key = alias->rule->tag_key;
   r->tag_key_length = alias->rule->tag_key_length;
+  r->index = alias->rule->index;
+  r->resolved_depth = alias->rule->resolved_depth;
+  r->resolved_nodes = dcf_rule_nodes(alias->rule);
+  dcf_check_rule_limits(reader->p, reader->c, r);
 }
 
 static size_t dcf_skip_space_pos(const char *src, size_t len, size_t pos) {
@@ -2727,8 +3156,10 @@ static dcf_rule *dcf_parse_single_union_variant(dcf_schema_reader *reader) {
     p->at++;
     dcf_enter(p);
     v->type = DCF_T_TABLE;
-    v->fields = dcf_type_members(reader, '}', &v->rest);
+    v->fields = dcf_type_members(reader, '}', &v->rest, &v->index);
     p->depth--;
+    dcf_compute_rule_metrics(v);
+    dcf_check_rule_limits(p, c, v);
     return v;
   }
   if (ch == '[') {
@@ -2736,6 +3167,8 @@ static dcf_rule *dcf_parse_single_union_variant(dcf_schema_reader *reader) {
     v->item = dcf_parse_container(reader, 0);
     dcf_parse_inline_modifiers(reader, v);
     dcf_validate(c, v);
+    dcf_compute_rule_metrics(v);
+    dcf_check_rule_limits(p, c, v);
     return v;
   }
   if (p->at + 4 <= p->length && (memcmp(p->source + p->at, "map{", 4) == 0 || memcmp(p->source + p->at, "map(", 4) == 0)) {
@@ -2748,6 +3181,8 @@ static dcf_rule *dcf_parse_single_union_variant(dcf_schema_reader *reader) {
     v->value = dcf_parse_container(reader, 1);
     dcf_parse_inline_modifiers(reader, v);
     dcf_validate(c, v);
+    dcf_compute_rule_metrics(v);
+    dcf_check_rule_limits(p, c, v);
     return v;
   }
   if (dcf_word_start(p)) {
@@ -2765,6 +3200,9 @@ static dcf_rule *dcf_parse_single_union_variant(dcf_schema_reader *reader) {
         v->type = DCF_T_TABLE;
         v->fields = sub_root.fields;
         v->rest = sub_root.rest;
+        v->index = sub_root.index;
+        dcf_compute_rule_metrics(v);
+        dcf_check_rule_limits(p, c, v);
         return v;
       }
     }
@@ -2778,6 +3216,8 @@ static dcf_rule *dcf_parse_single_union_variant(dcf_schema_reader *reader) {
       v->value = dcf_parse_container(reader, 1);
       dcf_parse_inline_modifiers(reader, v);
       dcf_validate(c, v);
+      dcf_compute_rule_metrics(v);
+      dcf_check_rule_limits(p, c, v);
       return v;
     }
     if (dcf_builtin_type(name, n, &v->type)) {
@@ -2787,7 +3227,7 @@ static dcf_rule *dcf_parse_single_union_variant(dcf_schema_reader *reader) {
     }
     const dcf_alias *alias = dcf_find_alias(reader->aliases_head, name, n);
     if (alias) {
-      dcf_copy_alias_into_rule(v, alias);
+      dcf_copy_alias_into_rule(reader, v, alias);
       return v;
     }
   }
@@ -2911,6 +3351,8 @@ static dcf_rule *dcf_finish_type_union(dcf_schema_reader *reader, dcf_rule *firs
   }
   u->variants = head;
   dcf_finalize_union(reader->c, u);
+  dcf_compute_rule_metrics(u);
+  dcf_check_rule_limits(p, reader->c, u);
   return u;
 }
 
@@ -2927,8 +3369,10 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
     p->at++;
     dcf_enter(p);
     r->type = DCF_T_TABLE;
-    r->fields = dcf_type_members(reader, '}', &r->rest);
+    r->fields = dcf_type_members(reader, '}', &r->rest, &r->index);
     p->depth--;
+    dcf_compute_rule_metrics(r);
+    dcf_check_rule_limits(p, c, r);
     dcf_schema_space(p);
     if (dcf_peek(p) == '|') return dcf_finish_type_union(reader, r);
     return r;
@@ -2936,6 +3380,8 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
   if (ch == '[') {
     r->type = DCF_T_LIST;
     r->item = dcf_parse_container(reader, 0);
+    dcf_compute_rule_metrics(r);
+    dcf_check_rule_limits(p, c, r);
     int saw_mod = 0;
     if (dcf_peek_pipe_after_modifiers(p->source, p->length, p->at, &saw_mod)) {
       if (saw_mod) {
@@ -2955,6 +3401,8 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
       dcf_schema_space(p);
     }
     r->value = dcf_parse_container(reader, 1);
+    dcf_compute_rule_metrics(r);
+    dcf_check_rule_limits(p, c, r);
     int saw_mod = 0;
     if (dcf_peek_pipe_after_modifiers(p->source, p->length, p->at, &saw_mod)) {
       if (saw_mod) {
@@ -2985,6 +3433,9 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
         r->type = DCF_T_TABLE;
         r->fields = sub_root.fields;
         r->rest = sub_root.rest;
+        r->index = sub_root.index;
+        dcf_compute_rule_metrics(r);
+        dcf_check_rule_limits(p, c, r);
         dcf_schema_space(p);
         if (dcf_peek(p) == '|') return dcf_finish_type_union(reader, r);
         return r;
@@ -2996,6 +3447,8 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
           dcf_schema_space(p);
         }
         r->value = dcf_parse_container(reader, 1);
+        dcf_compute_rule_metrics(r);
+        dcf_check_rule_limits(p, c, r);
         int saw_mod = 0;
         if (dcf_peek_pipe_after_modifiers(p->source, p->length, p->at, &saw_mod)) {
           if (saw_mod) {
@@ -3019,14 +3472,14 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
       }
       const dcf_alias *alias = dcf_find_alias(reader->aliases_head, name, n);
       if (alias) {
-        dcf_copy_alias_into_rule(r, alias);
+        dcf_copy_alias_into_rule(reader, r, alias);
         return r;
       }
       dcf_complain(c, r->line, r->column, "unknown type \"%.*s\"", (int)(n > 64 ? 64 : n), name);
     }
     const dcf_alias *type_alias = dcf_find_alias(reader->aliases_head, name, n);
     if (type_alias) {
-      dcf_copy_alias_into_rule(r, type_alias);
+      dcf_copy_alias_into_rule(reader, r, type_alias);
       return dcf_finish_type_union(reader, r);
     }
     if (dcf_builtin_type(name, n, &r->type) &&
@@ -3040,10 +3493,11 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
   dcf_value *choices = dcf_node(p, DCF_LIST);
   for (;;) {
     dcf_value *choice = dcf_scalar(p, '|');
+    dcf_check_no_refs(c, choice, "a schema choice", 0);
     if (choices->first && choice->kind != choices->first->kind)
       dcf_complain(c, choice->line, choice->column,
                    "a choice's values must all be strings, all integers, all floats, all bools, all durations or all sizes");
-    dcf_link(choices, choice);
+    dcf_link(p->document, choices, choice);
     dcf_schema_space(p);
     if (dcf_peek(p) != '|') break;
     p->at++;
@@ -3067,18 +3521,6 @@ static int dcf_is_type_alias_start(const dcf_parser *p) {
   if (p->source[pos] != ' ' && p->source[pos] != '\t') return 0;
   while (pos < p->length && (p->source[pos] == ' ' || p->source[pos] == '\t')) pos++;
   return pos < p->length && dcf_key_start((unsigned char)p->source[pos]);
-}
-
-static void dcf_replace_rule(dcf_rule **first, dcf_rule **last, dcf_rule *existing, dcf_rule *replacement) {
-  replacement->next = existing->next;
-  if (*first == existing) {
-    *first = replacement;
-  } else {
-    dcf_rule *prev = *first;
-    while (prev && prev->next != existing) prev = prev->next;
-    if (prev) prev->next = replacement;
-  }
-  if (*last == existing) *last = replacement;
 }
 
 static void dcf_replace_alias(dcf_alias **head, dcf_alias **tail, dcf_alias *existing, dcf_alias *replacement) {
@@ -3165,20 +3607,18 @@ static void dcf_parse_type_alias(dcf_schema_reader *reader) {
 }
 
 /* key[?]: TYPE [= DEFAULT] [min V] [max V]. */
-static dcf_rule *dcf_type_member(dcf_schema_reader *reader, dcf_rule *siblings, dcf_rule **existing_out) {
+static dcf_rule *dcf_type_member(dcf_schema_reader *reader, const dcf_rule_list *siblings, dcf_rule **existing_out) {
   dcf_parser *p = reader->p;
   dcf_checker *c = reader->c;
   *existing_out = NULL;
   unsigned key_line = p->line, key_column = dcf_column_at(p, p->at);
   size_t key_length = 0;
   const char *key = dcf_key_segment(p, &key_length);
-  for (dcf_rule *sibling = siblings; sibling; sibling = sibling->next) {
-    if (sibling->name_length == key_length && memcmp(sibling->name, key, key_length) == 0) {
-      if (!sibling->overridable)
-        dcf_fail_at(p, key_line, key_column, "key \"%.*s\" appears twice", (int)(key_length > 64 ? 64 : key_length), key);
-      *existing_out = sibling;
-      break;
-    }
+  dcf_rule *sibling = dcf_rule_list_find(siblings, key, key_length);
+  if (sibling) {
+    if (!sibling->overridable)
+      dcf_fail_at(p, key_line, key_column, "key \"%.*s\" appears twice", (int)(key_length > 64 ? 64 : key_length), key);
+    *existing_out = sibling;
   }
   int optional = 0;
   unsigned opt_line = 0, opt_column = 0;
@@ -3207,6 +3647,7 @@ static dcf_rule *dcf_type_member(dcf_schema_reader *reader, dcf_rule *siblings, 
     p->at++;
     dcf_schema_space(p);
     r->def = dcf_parse_value(p);
+    dcf_check_no_refs(c, r->def, "a schema default", 0);
   }
   for (;;) {
     dcf_schema_space(p);
@@ -3236,7 +3677,7 @@ static dcf_rule *dcf_type_member(dcf_schema_reader *reader, dcf_rule *siblings, 
   return r;
 }
 
-static void dcf_parse_use_splice(dcf_schema_reader *reader, unsigned char closing, dcf_rule **first, dcf_rule **last, dcf_rule **rest_out, const dcf_doc *doc, int is_extend) {
+static void dcf_parse_use_splice(dcf_schema_reader *reader, unsigned char closing, dcf_rule_list *flist, dcf_rule **rest_out, const dcf_doc *doc, int is_extend) {
   dcf_parser *p = reader->p;
   if (doc->present) dcf_misplaced_doc(p, doc);
   unsigned use_line = p->line, use_col = dcf_column_at(p, p->at);
@@ -3272,13 +3713,7 @@ static void dcf_parse_use_splice(dcf_schema_reader *reader, unsigned char closin
     }
   }
   for (dcf_rule *f = sub_root.fields; f; f = f->next) {
-    dcf_rule *existing = NULL;
-    for (dcf_rule *s = *first; s; s = s->next) {
-      if (s->name_length == f->name_length && memcmp(s->name, f->name, f->name_length) == 0) {
-        existing = s;
-        break;
-      }
-    }
+    dcf_rule *existing = dcf_rule_list_find(flist, f->name, f->name_length);
     dcf_rule *copy = (dcf_rule *)dcf_need(p, sizeof(dcf_rule));
     *copy = *f;
     copy->overridable = is_extend;
@@ -3288,10 +3723,9 @@ static void dcf_parse_use_splice(dcf_schema_reader *reader, unsigned char closin
         dcf_fail_at(p, use_line, use_col, "imported key \"%.*s\" conflicts with an existing key",
                     (int)(f->name_length > 64 ? 64 : f->name_length), f->name);
       }
-      dcf_replace_rule(first, last, existing, copy);
+      dcf_rule_list_replace(flist, existing, copy);
     } else {
-      if (*last) (*last)->next = copy; else *first = copy;
-      *last = copy;
+      dcf_rule_list_append(p->document, flist, copy);
     }
   }
   if (sub_root.rest) {
@@ -3299,32 +3733,39 @@ static void dcf_parse_use_splice(dcf_schema_reader *reader, unsigned char closin
     *rcopy = *sub_root.rest;
     rcopy->overridable = is_extend;
     rcopy->next = NULL;
-    if (!*rest_out || (*rest_out)->overridable) *rest_out = rcopy;
+    if (*rest_out && !(*rest_out)->overridable) {
+      dcf_fail_at(p, use_line, use_col, "imported open table rule \"...\" conflicts with an existing rule");
+    }
+    *rest_out = rcopy;
   }
 }
 
-static dcf_rule *dcf_type_members(dcf_schema_reader *reader, unsigned char closing, dcf_rule **rest_out) {
+static dcf_rule *dcf_type_members(dcf_schema_reader *reader, unsigned char closing, dcf_rule **rest_out, dcf_rule_index **index_out) {
   dcf_parser *p = reader->p;
   dcf_checker *c = reader->c;
-  dcf_rule *first = NULL, *last = NULL;
+  dcf_rule_list flist = {0};
   dcf_doc doc;
   dcf_docs(p, &doc);
   for (;;) {
     if (doc.present && (dcf_ended(p) || dcf_peek(p) == ',' || (closing != 0 && dcf_peek(p) == closing)))
       dcf_misplaced_doc(p, &doc);
     if (dcf_ended(p)) {
-      if (closing == 0) return first;
+      if (closing == 0) {
+        if (index_out) *index_out = flist.index;
+        return flist.first;
+      }
       dcf_fail(p, "expected \"}\" to close the table");
     }
     if (closing != 0 && dcf_peek(p) == closing) {
       p->at++;
-      return first;
+      if (index_out) *index_out = flist.index;
+      return flist.first;
     }
     if (dcf_peek(p) == ',') dcf_fail(p, "expected a key");
     if (dcf_is_use_start(p)) {
-      dcf_parse_use_splice(reader, closing, &first, &last, rest_out, &doc, 0);
+      dcf_parse_use_splice(reader, closing, &flist, rest_out, &doc, 0);
     } else if (dcf_is_extend_start(p)) {
-      dcf_parse_use_splice(reader, closing, &first, &last, rest_out, &doc, 1);
+      dcf_parse_use_splice(reader, closing, &flist, rest_out, &doc, 1);
     } else if (p->at + 3 <= p->length && memcmp(p->source + p->at, "...", 3) == 0) {
       unsigned rest_line = p->line, rest_col = dcf_column_at(p, p->at);
       if (*rest_out && !(*rest_out)->overridable) {
@@ -3363,12 +3804,11 @@ static dcf_rule *dcf_type_members(dcf_schema_reader *reader, unsigned char closi
       dcf_parse_type_alias(reader);
     } else {
       dcf_rule *existing = NULL;
-      dcf_rule *r = dcf_type_member(reader, first, &existing);
+      dcf_rule *r = dcf_type_member(reader, &flist, &existing);
       if (existing) {
-        dcf_replace_rule(&first, &last, existing, r);
+        dcf_rule_list_replace(&flist, existing, r);
       } else {
-        if (last) last->next = r; else first = r;
-        last = r;
+        dcf_rule_list_append(p->document, &flist, r);
       }
     }
     dcf_schema_space(p);
@@ -3385,8 +3825,9 @@ static dcf_rule *dcf_type_members(dcf_schema_reader *reader, unsigned char closi
   }
 }
 
-static int dcf_parse_schema_into(dcf_document *document, const char *text, size_t length, const char *current_path,
-                                 dcf_import_ctx *imp, dcf_rule *out_root, dcf_alias **out_aliases, dcf_problem *problem) {
+static dcf_status dcf_parse_schema_into(dcf_document *document, const char *text, size_t length, const char *current_path,
+                                        dcf_import_ctx *imp, unsigned initial_depth, dcf_rule *out_root, dcf_alias **out_aliases,
+                                        dcf_problem *problem) {
   volatile int pushed = 0;
   if (imp && current_path && current_path[0]) {
     if (imp->depth >= DCF_MAX_DEPTH) {
@@ -3396,7 +3837,7 @@ static int dcf_parse_schema_into(dcf_document *document, const char *text, size_
         problem->column = 1;
         snprintf(problem->message, sizeof(problem->message), "schema imports are nested too deeply");
       }
-      return 0;
+      return DCF_SCHEMA;
     }
     imp->stack[imp->depth++] = current_path;
     pushed = 1;
@@ -3407,7 +3848,7 @@ static int dcf_parse_schema_into(dcf_document *document, const char *text, size_
     free(p);
     free(c);
     if (pushed) imp->depth--;
-    return 0;
+    return DCF_OUT_OF_MEMORY;
   }
   memset(out_root, 0, sizeof(*out_root));
   out_root->type = DCF_T_TABLE;
@@ -3418,6 +3859,7 @@ static int dcf_parse_schema_into(dcf_document *document, const char *text, size_
   p->source = text;
   p->length = length;
   p->line = 1;
+  p->depth = initial_depth;
   p->problem = problem;
   c->document = document;
   c->problem = problem;
@@ -3429,24 +3871,29 @@ static int dcf_parse_schema_into(dcf_document *document, const char *text, size_
   reader.imp = imp;
   reader.current_path = current_path;
   if (setjmp(p->fail)) {
+    dcf_status st = p->status;
     free(p);
     free(c);
     if (pushed) imp->depth--;
-    return 0;
+    return st;
   }
   if (setjmp(c->fail)) {
+    dcf_status st = c->status;
     free(p);
     free(c);
     if (pushed) imp->depth--;
-    return 0;
+    return st;
   }
   dcf_begin(p);
-  out_root->fields = dcf_type_members(&reader, 0, &out_root->rest);
+  out_root->fields = dcf_type_members(&reader, 0, &out_root->rest, &out_root->index);
+  dcf_compute_rule_metrics(out_root);
+  if (out_root->resolved_depth > 0) out_root->resolved_depth--;
+  dcf_check_rule_limits(p, c, out_root);
   *out_aliases = reader.aliases_head;
   free(p);
   free(c);
   if (pushed) imp->depth--;
-  return 1;
+  return DCF_OK;
 }
 
 dcf_status dcf_schema_parse_with_loader(const char *text, size_t length, const char *base_path,
@@ -3523,7 +3970,10 @@ dcf_status dcf_schema_parse_with_loader(const char *text, size_t length, const c
     return status;
   }
   dcf_begin(p);
-  schema->root.fields = dcf_type_members(&reader, 0, &schema->root.rest);
+  schema->root.fields = dcf_type_members(&reader, 0, &schema->root.rest, &schema->root.index);
+  dcf_compute_rule_metrics(&schema->root);
+  if (schema->root.resolved_depth > 0) schema->root.resolved_depth--;
+  dcf_check_rule_limits(p, c, &schema->root);
   schema->aliases = reader.aliases_head;
   free(p);
   free(c);
@@ -3571,7 +4021,8 @@ dcf_status dcf_check_all(const dcf_value *root, const dcf_schema *schema, dcf_pr
 
 /* Copies value (and its children) into document, so defaults and merges outlive
    their source. */
-static dcf_value *dcf_copy(dcf_document *document, const dcf_value *value) {
+static dcf_value *dcf_copy(dcf_document *document, const dcf_value *value, unsigned depth) {
+  if (depth > DCF_MAX_DEPTH) return NULL;
   dcf_value *copy = (dcf_value *)dcf_alloc(document, sizeof(dcf_value));
   if (!copy) return NULL;
   *copy = *value;
@@ -3579,8 +4030,10 @@ static dcf_value *dcf_copy(dcf_document *document, const dcf_value *value) {
   copy->count = 0;
   copy->key = NULL;
   copy->key_length = 0;
+  copy->index = NULL;
   if (value->length || value->kind == DCF_STRING || value->kind == DCF_INTEGER || value->kind == DCF_FLOAT ||
       value->kind == DCF_DURATION || value->kind == DCF_SIZE) {
+    if (value->length == SIZE_MAX) return NULL;
     char *text = (char *)dcf_alloc(document, value->length + 1);
     if (!text) return NULL;
     memcpy(text, value->text, value->length);
@@ -3588,45 +4041,49 @@ static dcf_value *dcf_copy(dcf_document *document, const dcf_value *value) {
     copy->text = text;
   }
   for (const dcf_value *child = value->first; child; child = child->next) {
-    dcf_value *inner = dcf_copy(document, child);
+    dcf_value *inner = dcf_copy(document, child, depth + 1);
     if (!inner) return NULL;
     if (child->key) {
+      if (child->key_length == SIZE_MAX) return NULL;
       char *key = (char *)dcf_alloc(document, child->key_length + 1);
       if (!key) return NULL;
       memcpy(key, child->key, child->key_length);
       inner->key = key;
       inner->key_length = child->key_length;
     }
-    dcf_link(copy, inner);
+    dcf_link(document, copy, inner);
   }
   return copy;
 }
 
-static int dcf_fill_value(dcf_document *document, dcf_value *v, const dcf_rule *r) {
-  if (!r) return 1;
+static dcf_status dcf_fill_value(dcf_document *document, dcf_value *v, const dcf_rule *r, unsigned depth) {
+  if (!r) return DCF_OK;
+  if (depth > DCF_MAX_DEPTH) return DCF_DATA;
   if (r->type == DCF_T_TABLE && v->kind == DCF_TABLE) {
     for (const dcf_rule *f = r->fields; f; f = f->next) {
       dcf_value *member = (dcf_value *)dcf_get_n(v, f->name, f->name_length);
       if (member->kind == DCF_MISSING) {
         if (!f->def) continue;
-        dcf_value *copy = dcf_copy(document, f->def);
-        if (!copy) return 0;
+        dcf_value *copy = dcf_copy(document, f->def, depth);
+        if (!copy) return DCF_OUT_OF_MEMORY;
         char *key = (char *)dcf_alloc(document, f->name_length + 1);
-        if (!key) return 0;
+        if (!key) return DCF_OUT_OF_MEMORY;
         memcpy(key, f->name, f->name_length);
         copy->key = key;
         copy->key_length = f->name_length;
         copy->line = v->line;
         copy->column = v->column;
-        dcf_link(v, copy);
+        dcf_link(document, v, copy);
         member = copy;
       }
-      if (!dcf_fill_value(document, member, f)) return 0;
+      dcf_status st = dcf_fill_value(document, member, f, depth + 1);
+      if (st != DCF_OK) return st;
     }
     if (r->rest) {
       for (dcf_value *m = v->first; m; m = m->next) {
         if (!dcf_find_rule(r, m->key, m->key_length)) {
-          if (!dcf_fill_value(document, m, r->rest)) return 0;
+          dcf_status st = dcf_fill_value(document, m, r->rest, depth + 1);
+          if (st != DCF_OK) return st;
         }
       }
     }
@@ -3637,63 +4094,67 @@ static int dcf_fill_value(dcf_document *document, dcf_value *v, const dcf_rule *
     } else {
       matched = dcf_find_union_variant_for_kind(r, v->kind);
     }
-    if (matched && !dcf_fill_value(document, v, matched)) return 0;
+    if (matched) {
+      dcf_status st = dcf_fill_value(document, v, matched, depth + 1);
+      if (st != DCF_OK) return st;
+    }
   } else if (r->type == DCF_T_LIST && v->kind == DCF_LIST && r->item) {
-    for (dcf_value *item = v->first; item; item = item->next)
-      if (!dcf_fill_value(document, item, r->item)) return 0;
+    for (dcf_value *item = v->first; item; item = item->next) {
+      dcf_status st = dcf_fill_value(document, item, r->item, depth + 1);
+      if (st != DCF_OK) return st;
+    }
   } else if (r->type == DCF_T_MAP && v->kind == DCF_TABLE && r->value) {
-    for (dcf_value *m = v->first; m; m = m->next)
-      if (!dcf_fill_value(document, m, r->value)) return 0;
+    for (dcf_value *m = v->first; m; m = m->next) {
+      dcf_status st = dcf_fill_value(document, m, r->value, depth + 1);
+      if (st != DCF_OK) return st;
+    }
   }
-  return 1;
+  return DCF_OK;
 }
 
 dcf_status dcf_resolve(dcf_document *document, const dcf_schema *schema, dcf_problem *problem) {
   dcf_status status = dcf_check(dcf_root(document), schema, problem);
   if (status != DCF_OK) return status;
-  return dcf_fill_value(document, document->root, &schema->root) ? DCF_OK : DCF_OUT_OF_MEMORY;
+  return dcf_fill_value(document, document->root, &schema->root, 0);
 }
 
-static int dcf_merge_tables(dcf_document *doc, dcf_value *base, const dcf_value *overlay) {
+static dcf_status dcf_merge_tables(dcf_document *doc, dcf_value *base, const dcf_value *overlay, unsigned depth) {
+  if (depth > DCF_MAX_DEPTH) return DCF_DATA;
   for (const dcf_value *m = overlay->first; m; m = m->next) {
-    dcf_value *existing = NULL, *prev = NULL;
-    for (dcf_value *cur = base->first; cur; prev = cur, cur = cur->next) {
-      if (dcf_key_equal(cur, m->key, m->key_length)) { existing = cur; break; }
-    }
-    if (!existing) {
-      dcf_value *added = dcf_copy(doc, m);
-      if (!added) return 0;
+    dcf_value *existing = (dcf_value *)dcf_get_n(base, m->key, m->key_length);
+    if (existing->kind == DCF_MISSING) {
+      dcf_value *added = dcf_copy(doc, m, depth);
+      if (!added) return DCF_OUT_OF_MEMORY;
       char *key = (char *)dcf_alloc(doc, m->key_length + 1);
-      if (!key) return 0;
+      if (!key) return DCF_OUT_OF_MEMORY;
       memcpy(key, m->key, m->key_length);
       added->key = key;
       added->key_length = m->key_length;
-      dcf_link(base, added);
+      dcf_link(doc, base, added);
     } else if (existing->kind == DCF_TABLE && m->kind == DCF_TABLE) {
-      if (!dcf_merge_tables(doc, existing, m)) return 0;
+      dcf_status st = dcf_merge_tables(doc, existing, m, depth + 1);
+      if (st != DCF_OK) return st;
     } else {
-      dcf_value *replaced = dcf_copy(doc, m);
-      if (!replaced) return 0;
+      dcf_value *replaced = dcf_copy(doc, m, depth);
+      if (!replaced) return DCF_OUT_OF_MEMORY;
       char *key = (char *)dcf_alloc(doc, m->key_length + 1);
-      if (!key) return 0;
+      if (!key) return DCF_OUT_OF_MEMORY;
       memcpy(key, m->key, m->key_length);
       replaced->key = key;
       replaced->key_length = m->key_length;
-      replaced->next = existing->next;
-      if (prev) prev->next = replaced; else base->first = replaced;
-      if (base->last == existing) base->last = replaced;
+      dcf_replace_member(existing, replaced);
     }
   }
-  return 1;
+  return DCF_OK;
 }
 
 dcf_status dcf_merge(dcf_document *base, const dcf_value *overlay) {
   if (!base || !base->root || !overlay || overlay->kind != DCF_TABLE) return DCF_OK;
-  return dcf_merge_tables(base, base->root, overlay) ? DCF_OK : DCF_OUT_OF_MEMORY;
+  return dcf_merge_tables(base, base->root, overlay, 0);
 }
 
 static char *dcf_dup_str(dcf_document *doc, const char *s, size_t len) {
-  if (!s) return NULL;
+  if (!s || len == SIZE_MAX) return NULL;
   char *buf = (char *)dcf_alloc(doc, len + 1);
   if (!buf) return NULL;
   if (len) memcpy(buf, s, len);
@@ -3701,44 +4162,50 @@ static char *dcf_dup_str(dcf_document *doc, const char *s, size_t len) {
   return buf;
 }
 
-static dcf_rule *dcf_copy_rule(dcf_document *doc, const dcf_rule *src) {
+static dcf_rule *dcf_copy_rule(dcf_document *doc, const dcf_rule *src, unsigned depth, size_t *nodes, dcf_status *err) {
   if (!src) return NULL;
+  if (depth > DCF_MAX_DEPTH) { *err = DCF_SCHEMA; return NULL; }
+  if (*nodes >= DCF_MAX_RULE_NODES) { *err = DCF_SCHEMA; return NULL; }
+  (*nodes)++;
   dcf_rule *dst = (dcf_rule *)dcf_alloc(doc, sizeof(dcf_rule));
-  if (!dst) return NULL;
+  if (!dst) { *err = DCF_OUT_OF_MEMORY; return NULL; }
   memset(dst, 0, sizeof(*dst));
   dst->type = src->type;
   dst->fmt = src->fmt;
   dst->required = src->required;
   dst->line = src->line;
   dst->column = src->column;
+  dst->resolved_depth = src->resolved_depth;
+  dst->resolved_nodes = src->resolved_nodes;
   if (src->name) {
     dst->name = dcf_dup_str(doc, src->name, src->name_length);
-    if (!dst->name) return NULL;
+    if (!dst->name) { *err = DCF_OUT_OF_MEMORY; return NULL; }
     dst->name_length = src->name_length;
   }
   if (src->tag_key) {
     dst->tag_key = dcf_dup_str(doc, src->tag_key, src->tag_key_length);
-    if (!dst->tag_key) return NULL;
+    if (!dst->tag_key) { *err = DCF_OUT_OF_MEMORY; return NULL; }
     dst->tag_key_length = src->tag_key_length;
   }
-  if (src->def && !(dst->def = dcf_copy(doc, src->def))) return NULL;
-  if (src->min && !(dst->min = dcf_copy(doc, src->min))) return NULL;
-  if (src->max && !(dst->max = dcf_copy(doc, src->max))) return NULL;
-  if (src->one_of && !(dst->one_of = dcf_copy(doc, src->one_of))) return NULL;
-  if (src->item && !(dst->item = dcf_copy_rule(doc, src->item))) return NULL;
-  if (src->value && !(dst->value = dcf_copy_rule(doc, src->value))) return NULL;
-  if (src->key_rule && !(dst->key_rule = dcf_copy_rule(doc, src->key_rule))) return NULL;
-  if (src->rest && !(dst->rest = dcf_copy_rule(doc, src->rest))) return NULL;
-  dcf_rule *ftail = NULL;
+  if (src->def && !(dst->def = dcf_copy(doc, src->def, 0))) { *err = DCF_OUT_OF_MEMORY; return NULL; }
+  if (src->min && !(dst->min = dcf_copy(doc, src->min, 0))) { *err = DCF_OUT_OF_MEMORY; return NULL; }
+  if (src->max && !(dst->max = dcf_copy(doc, src->max, 0))) { *err = DCF_OUT_OF_MEMORY; return NULL; }
+  if (src->one_of && !(dst->one_of = dcf_copy(doc, src->one_of, 0))) { *err = DCF_OUT_OF_MEMORY; return NULL; }
+  if (src->item && !(dst->item = dcf_copy_rule(doc, src->item, depth + 1, nodes, err))) return NULL;
+  if (src->value && !(dst->value = dcf_copy_rule(doc, src->value, depth + 1, nodes, err))) return NULL;
+  if (src->key_rule && !(dst->key_rule = dcf_copy_rule(doc, src->key_rule, depth + 1, nodes, err))) return NULL;
+  if (src->rest && !(dst->rest = dcf_copy_rule(doc, src->rest, depth + 1, nodes, err))) return NULL;
+  dcf_rule_list flist = {0};
   for (const dcf_rule *f = src->fields; f; f = f->next) {
-    dcf_rule *fc = dcf_copy_rule(doc, f);
+    dcf_rule *fc = dcf_copy_rule(doc, f, depth + 1, nodes, err);
     if (!fc) return NULL;
-    if (ftail) ftail->next = fc; else dst->fields = fc;
-    ftail = fc;
+    dcf_rule_list_append(doc, &flist, fc);
   }
+  dst->fields = flist.first;
+  dst->index = flist.index;
   dcf_rule *vtail = NULL;
   for (const dcf_rule *v = src->variants; v; v = v->next) {
-    dcf_rule *vc = dcf_copy_rule(doc, v);
+    dcf_rule *vc = dcf_copy_rule(doc, v, depth + 1, nodes, err);
     if (!vc) return NULL;
     if (vtail) vtail->next = vc; else dst->variants = vc;
     vtail = vc;
@@ -3760,6 +4227,8 @@ dcf_status dcf_schema_merge(const dcf_schema *base, const dcf_schema *extra,
   merged->root.type = DCF_T_TABLE;
   merged->root.line = 1;
   merged->root.column = 1;
+  size_t copy_nodes = 0;
+  dcf_status copy_err = DCF_OUT_OF_MEMORY;
   dcf_alias *ahead = NULL, *atail = NULL;
   const dcf_schema *pair[2] = { base, extra };
   for (int si = 0; si < 2; si++) {
@@ -3785,44 +4254,72 @@ dcf_status dcf_schema_merge(const dcf_schema *base, const dcf_schema *extra,
       memset(copy, 0, sizeof(*copy));
       copy->name = dcf_dup_str(doc, a->name, a->name_length);
       copy->name_length = a->name_length;
-      copy->rule = dcf_copy_rule(doc, a->rule);
+      copy_err = DCF_OUT_OF_MEMORY;
+      copy->rule = dcf_copy_rule(doc, a->rule, 0, &copy_nodes, &copy_err);
       if (a->source_path) copy->source_path = dcf_dup_str(doc, a->source_path, strlen(a->source_path));
       copy->line = a->line;
       copy->column = a->column;
-      if (!copy->name || !copy->rule) { dcf_schema_free(merged); return DCF_OUT_OF_MEMORY; }
+      if (!copy->name || !copy->rule) {
+        if (copy_err == DCF_SCHEMA && problem) {
+          memset(problem, 0, sizeof(*problem));
+          problem->line = a->line;
+          problem->column = a->column;
+          snprintf(problem->message, sizeof(problem->message), "schema type expansion is too large");
+        }
+        dcf_schema_free(merged);
+        return !copy->name ? DCF_OUT_OF_MEMORY : copy_err;
+      }
       if (atail) atail->next = copy; else ahead = copy;
       atail = copy;
     }
   }
   merged->aliases = ahead;
-  dcf_rule *fhead = NULL, *ftail = NULL;
+  dcf_rule_list flist = {0};
   for (int si = 0; si < 2; si++) {
     for (const dcf_rule *f = pair[si]->root.fields; f; f = f->next) {
-      for (const dcf_rule *cur = fhead; cur; cur = cur->next) {
-        if (cur->name_length == f->name_length && memcmp(cur->name, f->name, f->name_length) == 0) {
-          if (problem) {
-            memset(problem, 0, sizeof(*problem));
-            problem->line = f->line;
-            problem->column = f->column;
-            snprintf(problem->message, sizeof(problem->message),
-                     "key \"%.*s\" is defined in multiple schemas",
-                     (int)(f->name_length > 64 ? 64 : f->name_length), f->name);
-          }
-          dcf_schema_free(merged);
-          return DCF_SCHEMA;
+      if (dcf_rule_list_find(&flist, f->name, f->name_length)) {
+        if (problem) {
+          memset(problem, 0, sizeof(*problem));
+          problem->line = f->line;
+          problem->column = f->column;
+          snprintf(problem->message, sizeof(problem->message),
+                   "key \"%.*s\" is defined in multiple schemas",
+                   (int)(f->name_length > 64 ? 64 : f->name_length), f->name);
         }
+        dcf_schema_free(merged);
+        return DCF_SCHEMA;
       }
-      dcf_rule *fc = dcf_copy_rule(doc, f);
-      if (!fc) { dcf_schema_free(merged); return DCF_OUT_OF_MEMORY; }
-      if (ftail) ftail->next = fc; else fhead = fc;
-      ftail = fc;
+      copy_err = DCF_OUT_OF_MEMORY;
+      dcf_rule *fc = dcf_copy_rule(doc, f, 0, &copy_nodes, &copy_err);
+      if (!fc) {
+        if (copy_err == DCF_SCHEMA && problem) {
+          memset(problem, 0, sizeof(*problem));
+          problem->line = f->line;
+          problem->column = f->column;
+          snprintf(problem->message, sizeof(problem->message), "schema type expansion is too large");
+        }
+        dcf_schema_free(merged);
+        return copy_err;
+      }
+      dcf_rule_list_append(doc, &flist, fc);
     }
   }
-  merged->root.fields = fhead;
+  merged->root.fields = flist.first;
+  merged->root.index = flist.index;
   const dcf_rule *src_rest = extra->root.rest ? extra->root.rest : base->root.rest;
   if (src_rest) {
-    merged->root.rest = dcf_copy_rule(doc, src_rest);
-    if (!merged->root.rest) { dcf_schema_free(merged); return DCF_OUT_OF_MEMORY; }
+    copy_err = DCF_OUT_OF_MEMORY;
+    merged->root.rest = dcf_copy_rule(doc, src_rest, 0, &copy_nodes, &copy_err);
+    if (!merged->root.rest) {
+      if (copy_err == DCF_SCHEMA && problem) {
+        memset(problem, 0, sizeof(*problem));
+        problem->line = src_rest->line;
+        problem->column = src_rest->column;
+        snprintf(problem->message, sizeof(problem->message), "schema type expansion is too large");
+      }
+      dcf_schema_free(merged);
+      return copy_err;
+    }
   }
   *out = merged;
   return DCF_OK;
@@ -3835,13 +4332,19 @@ typedef struct {
   size_t len;
   size_t cap;
   int oom;
+  int depth_err;
 } dcf_wbuf;
 
 static void dcf_wbuf_append(dcf_wbuf *b, const char *s, size_t n) {
-  if (b->oom || n == 0) return;
-  if (b->len + n + 1 > b->cap) {
-    size_t ncap = b->cap ? b->cap * 2 : 256;
-    while (ncap < b->len + n + 1) ncap *= 2;
+  if (b->oom || b->depth_err || n == 0) return;
+  if (n > SIZE_MAX - 1 || b->len > SIZE_MAX - 1 - n) { b->oom = 1; return; }
+  size_t need = b->len + n + 1;
+  if (need > b->cap) {
+    size_t ncap = b->cap ? b->cap : 256;
+    while (ncap < need) {
+      if (ncap > SIZE_MAX / 2) { ncap = need; break; }
+      ncap *= 2;
+    }
     char *p = (char *)realloc(b->data, ncap);
     if (!p) { b->oom = 1; return; }
     b->data = p;
@@ -3962,10 +4465,27 @@ static int dcf_w_inline_table(const dcf_value *v) {
   return total <= 72;
 }
 
-static void dcf_w_table_members(dcf_wbuf *b, const dcf_value *t, size_t indent);
+static void dcf_format_f64_ascii(char *buf, size_t cap, double val) {
+  snprintf(buf, cap, "%.17g", val);
+  const struct lconv *lc = localeconv();
+  const char *dp = (lc && lc->decimal_point && lc->decimal_point[0]) ? lc->decimal_point : ".";
+  if (dp[0] == '.' && dp[1] == '\0') return;
+  size_t dplen = strlen(dp);
+  char *hit = strstr(buf, dp);
+  if (hit) {
+    *hit = '.';
+    if (dplen > 1) {
+      memmove(hit + 1, hit + dplen, strlen(hit + dplen) + 1);
+    }
+  }
+}
 
-static void dcf_w_value(dcf_wbuf *b, const dcf_value *v, size_t indent) {
+static void dcf_w_table_members(dcf_wbuf *b, const dcf_value *t, size_t indent, unsigned depth);
+
+static void dcf_w_value(dcf_wbuf *b, const dcf_value *v, size_t indent, unsigned depth) {
   char num[64];
+  if (b->oom || b->depth_err) return;
+  if (depth > DCF_MAX_DEPTH) { b->depth_err = 1; return; }
   if (!v) { dcf_wbuf_puts(b, "{}"); return; }
   switch (v->kind) {
     case DCF_MISSING:
@@ -3986,7 +4506,7 @@ static void dcf_w_value(dcf_wbuf *b, const dcf_value *v, size_t indent) {
       if (v->text && v->length > 0) {
         dcf_wbuf_append(b, v->text, v->length);
       } else {
-        snprintf(num, sizeof(num), "%.17g", v->number);
+        dcf_format_f64_ascii(num, sizeof(num), v->number);
         dcf_wbuf_puts(b, num);
         if (!strchr(num, '.') && !strchr(num, 'e') && !strchr(num, 'E')) dcf_wbuf_puts(b, ".0");
       }
@@ -4050,14 +4570,14 @@ static void dcf_w_value(dcf_wbuf *b, const dcf_value *v, size_t indent) {
         for (const dcf_value *it = v->first; it; it = it->next) {
           if (!first) dcf_wbuf_puts(b, ", ");
           first = 0;
-          dcf_w_value(b, it, indent);
+          dcf_w_value(b, it, indent, depth + 1);
         }
         dcf_wbuf_puts(b, "]");
       } else {
         dcf_wbuf_puts(b, "[\n");
         for (const dcf_value *it = v->first; it; it = it->next) {
           dcf_wbuf_indent(b, indent + 2);
-          dcf_w_value(b, it, indent + 2);
+          dcf_w_value(b, it, indent + 2, depth + 1);
           dcf_wbuf_puts(b, "\n");
         }
         dcf_wbuf_indent(b, indent);
@@ -4075,12 +4595,12 @@ static void dcf_w_value(dcf_wbuf *b, const dcf_value *v, size_t indent) {
           first = 0;
           dcf_w_key(b, m->key, m->key_length);
           dcf_wbuf_puts(b, " = ");
-          dcf_w_value(b, m, indent);
+          dcf_w_value(b, m, indent, depth + 1);
         }
         dcf_wbuf_puts(b, " }");
       } else {
         dcf_wbuf_puts(b, "{\n");
-        dcf_w_table_members(b, v, indent + 2);
+        dcf_w_table_members(b, v, indent + 2, depth + 1);
         dcf_wbuf_indent(b, indent);
         dcf_wbuf_puts(b, "}");
       }
@@ -4088,18 +4608,20 @@ static void dcf_w_value(dcf_wbuf *b, const dcf_value *v, size_t indent) {
   }
 }
 
-static void dcf_w_table_members(dcf_wbuf *b, const dcf_value *t, size_t indent) {
+static void dcf_w_table_members(dcf_wbuf *b, const dcf_value *t, size_t indent, unsigned depth) {
+  if (b->oom || b->depth_err) return;
+  if (depth > DCF_MAX_DEPTH) { b->depth_err = 1; return; }
   for (const dcf_value *m = t->first; m; m = m->next) {
     dcf_wbuf_indent(b, indent);
     dcf_w_key(b, m->key, m->key_length);
     if (m->kind == DCF_TABLE && m->count > 0) {
       dcf_wbuf_puts(b, " {\n");
-      dcf_w_table_members(b, m, indent + 2);
+      dcf_w_table_members(b, m, indent + 2, depth + 1);
       dcf_wbuf_indent(b, indent);
       dcf_wbuf_puts(b, "}\n");
     } else {
       dcf_wbuf_puts(b, " = ");
-      dcf_w_value(b, m, indent);
+      dcf_w_value(b, m, indent, depth + 1);
       dcf_wbuf_puts(b, "\n");
     }
   }
@@ -4112,10 +4634,14 @@ dcf_status dcf_write(const dcf_value *value, char **out_text, size_t *out_length
   dcf_wbuf b;
   memset(&b, 0, sizeof(b));
   if (value && value->kind == DCF_TABLE) {
-    dcf_w_table_members(&b, value, 0);
+    dcf_w_table_members(&b, value, 0, 0);
   } else {
-    dcf_w_value(&b, value, 0);
+    dcf_w_value(&b, value, 0, 0);
     dcf_wbuf_puts(&b, "\n");
+  }
+  if (b.depth_err) {
+    free(b.data);
+    return DCF_DATA;
   }
   if (b.oom) {
     free(b.data);

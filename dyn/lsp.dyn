@@ -194,12 +194,49 @@ fn lsp_add_root(server: *LspServer, raw_path: str) {
   }
 }
 
+fn lsp_path_within_schema_prefix(from_path: str, resolved: str) bool in region {
+  if from_path.len == 0 || resolved.len == 0 { return false }
+  from_norm := normalize_path(from_path)
+  prefixes: [32]SchemaPrefixPair
+  n := collect_all_schema_prefixes(prefixes[..])
+  for i in 0..n {
+    hit := false
+    region scratch {
+      base_norm := normalize_path(prefixes[i].dir)
+      if base_norm.len > 0 && path_within_root(from_norm, base_norm) && path_within_root(resolved, base_norm) {
+        hit = true
+      }
+    }
+    if hit { return true }
+  }
+  home := user_home_dir()
+  if home.len > 0 {
+    home_norm := normalize_path(home)
+    if home_norm.len > 0 && strings.starts_with(from_norm, home_norm) && from_norm.len > home_norm.len + 2 &&
+      from_norm[home_norm.len] == '/' && from_norm[home_norm.len + 1] == '.' {
+      rest := from_norm[home_norm.len + 2..]
+      slash := strings.find_byte(rest, '/') catch rest.len
+      if slash > 0 {
+        pname := rest[..slash]
+        if valid_prefix_name(pname) {
+          conv_root := normalize_path(strings.format("{}/.{}/schemas", home_norm, pname))
+          if path_within_root(from_norm, conv_root) && path_within_root(resolved, conv_root) {
+            return true
+          }
+        }
+      }
+    }
+  }
+  return false
+}
+
 fn lsp_path_allowed(server: *const LspServer, from_path: str, raw_target: str, resolved: str) bool in region {
   if resolved.len == 0 { return false }
   if raw_target.len >= 3 && raw_target[0] == '$' {
     // resolve_relative_path already validated prefix name and containment within the prefix base dir.
     return true
   }
+  if lsp_path_within_schema_prefix(from_path, resolved) { return true }
   if server != nil && server.root_count > 0 {
     for i in 0..server.root_count {
       if path_within_root(resolved, server.roots[i]) { return true }

@@ -1,5 +1,9 @@
 # Changes
 
+## 0.18.6
+
+- **LSP prefix schema imports & kit v0.11.7:** allow relative `use` imports (such as `../shared.schema.dcf`) within registered `$prefix` schema directories in `dcf lsp` while staying strictly confined to the prefix root, and updated `kit` dependency to `v0.11.7`.
+
 ## 0.18.5
 
 - **Dyn preview 85 & kit v0.11.6:** updated the Dyn toolchain pin to `0.1.0-preview.85` and `kit` dependency to `v0.11.6`. Requires Dyn `0.1.0-preview.85+`.

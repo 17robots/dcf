@@ -2669,6 +2669,56 @@ def test_security_and_bug_regressions():
             if proc.poll() is None:
                 proc.kill()
 
+        # Registered $prefix schemas may use relative `../` imports inside the prefix root
+        # even when LSP has a different workspace rootUri, while still blocking escapes above it.
+        pfx_dir = ws.parent / "prefix_schemas"
+        (pfx_dir / "sub").mkdir(parents=True)
+        (pfx_dir / "meta.schema.dcf").write_text("label?: string\n", encoding="utf-8")
+        (pfx_dir / "sub" / "item.schema.dcf").write_text(
+            "type Item = {\n  use ../meta.schema.dcf\n  kind: \"demo.item\"\n  size?: int\n}\n",
+            encoding="utf-8",
+        )
+        (pfx_dir / "stack.schema.dcf").write_text(
+            "use ./sub/item.schema.dcf\nitems?: map { Item }\n",
+            encoding="utf-8",
+        )
+        pfx_data = ws / "pfx.dcf"
+        pfx_src = "//@schema $demo/stack\nitems {\n  one {\n    kind = \"demo.item\"\n    \n  }\n}\n"
+        pfx_data.write_text(pfx_src, encoding="utf-8")
+        proc2 = subprocess.Popen(
+            [DCF, "lsp", "--schema-prefix", f"demo={pfx_dir}"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            send_lsp(proc2, {
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"rootUri": ws.as_uri(), "capabilities": {}},
+            })
+            assert recv_lsp(proc2)["id"] == 1
+            send_lsp(proc2, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
+            send_lsp(proc2, {
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": pfx_data.as_uri(), "text": pfx_src}},
+            })
+            pub_pfx = recv_lsp(proc2)
+            assert pub_pfx["params"]["diagnostics"] == [], pub_pfx
+            send_lsp(proc2, {
+                "jsonrpc": "2.0", "id": 2, "method": "textDocument/completion",
+                "params": {"textDocument": {"uri": pfx_data.as_uri()}, "position": {"line": 4, "character": 4}},
+            })
+            pfx_labels = {item["label"] for item in recv_lsp(proc2)["result"]}
+            assert "size" in pfx_labels and "label" in pfx_labels, pfx_labels
+            send_lsp(proc2, {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None})
+            assert recv_lsp(proc2)["id"] == 3
+            send_lsp(proc2, {"jsonrpc": "2.0", "method": "exit", "params": None})
+            proc2.wait(timeout=5)
+            assert proc2.returncode == 0
+        finally:
+            if proc2.poll() is None:
+                proc2.kill()
+
     print("PASS security, correctness, and LSP regressions")
 
 

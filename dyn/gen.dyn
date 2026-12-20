@@ -569,9 +569,7 @@ fn gen_choice_label(it: *const dcf.Value) str in region {
   if it.kind == dcf.Kind.Bool {
     return if it.boolean { "true" } else { "false" }
   }
-  if it.kind == dcf.Kind.Integer && it.negative {
-    return strings.format("neg_{}", it.magnitude)
-  }
+  if it.kind == dcf.Kind.Integer && it.negative { return strings.format("neg_{}", it.magnitude) }
   return it.text
 }
 
@@ -583,9 +581,7 @@ fn gen_union_variant_tag_rule(variant: *const dcf.Rule, tag_key: str) *const dcf
   if variant.accepts != dcf.Type.Table || tag_key.len == 0 { return nil }
   f := variant.fields
   for f != nil {
-    if f.name == tag_key && f.one_of != nil && f.one_of.first != nil {
-      return f
-    }
+    if f.name == tag_key && f.one_of != nil && f.one_of.first != nil { return f }
     f = f.next
   }
   return nil

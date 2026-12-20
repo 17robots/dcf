@@ -1,4 +1,4 @@
 // dcf site dependencies managed by `dyn get`.
 dependencies {
-  kit { git = "https://github.com/17robots/kit", rev = v0.11.5, dir = dyn/kit }
+  kit { git = "https://github.com/17robots/kit", rev = v0.11.6, dir = dyn/kit }
 }

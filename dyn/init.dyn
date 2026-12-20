@@ -362,7 +362,9 @@ fn sc_push_scalar(s: *Scaffold, v: *const dcf.Value) in region {
         sc_put_quoted(s, v.text)
       }
     }
-    dcf.Kind.Bool => { sc_put(s, if v.boolean { "true" } else { "false" }) }
+    dcf.Kind.Bool => {
+      sc_put(s, if v.boolean { "true" } else { "false" })
+    }
     _ => { sc_put(s, v.text) }
   }
 }

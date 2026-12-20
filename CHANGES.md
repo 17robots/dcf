@@ -1,5 +1,13 @@
 # Changes
 
+## 0.18.5
+
+- **Dyn preview 85 & kit v0.11.6:** updated the Dyn toolchain pin to `0.1.0-preview.85` and `kit` dependency to `v0.11.6`. Requires Dyn `0.1.0-preview.85+`.
+
+## 0.18.4
+
+- **Security hardening, correctness fixes, and performance optimizations:** hardened parser, schema validator, code generator, and LSP, and resolved correctness and performance findings across the pure-Dyn SDK and C implementation.
+
 ## 0.18.3
 
 - **Dyn preview 83 & kit v0.11.5:** updated the Dyn toolchain pin to `0.1.0-preview.83`, updated `kit` dependency to `v0.11.5`, and resolved all remaining `dyn vet` warnings across `dyn/dcf`, CLI/LSP, and site packages. Requires Dyn `0.1.0-preview.83+`.

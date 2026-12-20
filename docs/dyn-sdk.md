@@ -1,6 +1,6 @@
 # Dyn SDK
 
-The pure-Dyn DCF SDK lives in [`dyn/dcf/`](https://github.com/17robots/dcf/tree/main/dyn/dcf) and builds with Dyn `0.1.0-preview.83+` with zero external C libraries. Everything allocates into the active `region` (`in region`), and the SDK uses only `core/` and `heap/` (no `std/fs` dependency), so you read files however your application prefers.
+The pure-Dyn DCF SDK lives in [`dyn/dcf/`](https://github.com/17robots/dcf/tree/main/dyn/dcf) and builds with Dyn `0.1.0-preview.85+` with zero external C libraries. Everything allocates into the active `region` (`in region`), and the SDK uses only `core/` and `heap/` (no `std/fs` dependency), so you read files however your application prefers.
 
 ## Adding DCF to a Dyn project
 

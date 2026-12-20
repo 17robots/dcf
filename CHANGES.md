@@ -1,5 +1,18 @@
 # Changes
 
+## 0.18.7
+
+- **Security hardening (`dcf lsp`, `dcf`, `c/dcf.h`, `c/dcf_tool.c`):**
+  - Fixed workspace sandbox escape in `dcf lsp` and `resolve_relative_path()` when `$prefix` lookups fail or symlinks point outside workspace/prefix roots, enforced regular-file and `MaxFile` (64 MiB) read limits across CLI/LSP and `dcf-c`, and fixed `uri_to_path()` for `file://localhost/...` and `%00`.
+  - Returned JSON-RPC `-32601` (`Method not found`) for unknown LSP request methods.
+  - Hardened C99 SDK (`c/dcf.h`) against billion-laughs `$ref`/`$"..."` expansion bombs, `size_t` allocation/write-buffer overflows, unbounded recursion across imports/check/resolve/merge/copy/write, schema alias DAG explosions, `longjmp` OOM memory leaks, schema default/choice refs, and locale-dependent float parsing/formatting.
+  - Added seeded open-addressed hash indexing to `dcf_value` tables and `dcf_rule` fields in `c/dcf.h` and seeded `wyhash` indexing in `dyn/dcf`.
+- **Correctness fixes (`dcf fmt`, `dyn/dcf`, `dcf gen`, `dcf init`, `dcf migrate-schema`, `dcf resolve`):**
+  - Preserved relative source order of `use`/`extend` vs local keys in `dcf fmt` (data and schemas), prevented comment duplication on dotted keys, and fixed `fmt_find_closing_brace()` block-string scanning.
+  - Fixed >53-bit integer vs float comparison precision loss in both Dyn and C99 schema validators, matched mixed tagged-union error messages across SDKs, and reported conflicts on duplicate strict `use`-imported `...:` open-table rules.
+  - Cloned bytes when decoding into mutable `[]u8` in `dyn/dcf/decode.dyn`, quoted single-variant and keyword enum variants in `schema_of<T>`, and checked all elements before inlining lists in `encode<T>`.
+  - Improved `dcf gen` (additional Dyn keywords, deferred `any` in mixed tagged unions, pre-reserved C entry-point names, signed-char-safe embedded schema bytes, NUL-safe `memcmp`), `dcf init` (output byte cap on keys, RFC-compliant email/host padding), `dcf migrate-schema` (`type`/`use` 0.2 detection), and `dcf resolve` (`//@schema` auto-discovery and arbitrary-depth `normalize_path()`).
+
 ## 0.18.6
 
 - **LSP prefix schema imports & kit v0.11.7:** allow relative `use` imports (such as `../shared.schema.dcf`) within registered `$prefix` schema directories in `dcf lsp` while staying strictly confined to the prefix root, and updated `kit` dependency to `v0.11.7`.

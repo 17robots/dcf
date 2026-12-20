@@ -833,6 +833,22 @@ struct EmptyKeyMap {
   m: []dcf.MapEntry<i32>,
 }
 
+struct MutBytesCfg {
+  buf: []u8,
+}
+
+enum SingleVariantEnum { Only }
+enum KeywordVariantEnum { string, type }
+
+struct EdgeEnumSchemaCfg {
+  one: SingleVariantEnum,
+  kw: KeywordVariantEnum,
+}
+
+struct MixedAnyListCfg {
+  items: []*const dcf.Value,
+}
+
 fn test_security_and_bug_regressions() {
   region {
     // 1. Billion-laughs $ref expansion bomb must fail cleanly (node limit).
@@ -900,5 +916,59 @@ fn test_security_and_bug_regressions() {
     testing.expect((dcf.encode<CyclicNode>(cnode) catch "").len == 0, "encode cyclic pointer must fail")
     ek: [1]dcf.MapEntry<i32> = [dcf.MapEntry<i32>{ key: "", value: 1 }]
     testing.expect((dcf.encode<EmptyKeyMap>(EmptyKeyMap{ m: ek[..] }) catch "").len == 0, "encode empty map key must fail")
+
+    // 10. Mutable []u8 decode clones bytes without aliasing parsed Value.text.
+    mut_src := "buf = hello\n"
+    mut_val := dcf.parse_value(mut_src) catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    mut_cfg := dcf.decode_value<MutBytesCfg>(mut_val, nil) catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    testing.expect(mut_cfg.buf.len == 5 && mut_cfg.buf[0] == 'h', "mutable []u8 decoded")
+    mut_cfg.buf[0] = 'X'
+    testing.expect(dcf.text(dcf.get(mut_val, "buf")) == "hello", "mutating decoded []u8 must not mutate Value.text")
+
+    // 11. schema_of<T> quotes single-variant and keyword-named enum variants cleanly.
+    edge_sch_text := dcf.schema_of<EdgeEnumSchemaCfg>() catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    _ = dcf.parse_schema(edge_sch_text) catch err {
+      testing.expect(false, strings.format("schema_of emitted invalid schema:\n{}\nerr: {}", edge_sch_text, dcf.format_error(err)))
+      return
+    }
+
+    // 12. encode<T> checks all elements before inlining heterogeneous []*const Value lists.
+    het_src := "a = 1\nb { x = 2, y = 3, z = 4, w = 5, v = 6 }\n"
+    het_doc := dcf.parse_value(het_src) catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    het_arr: [2]*const dcf.Value = [dcf.get(het_doc, "a"), dcf.get(het_doc, "b")]
+    het_enc := dcf.encode<MixedAnyListCfg>(MixedAnyListCfg{ items: het_arr[..] }) catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    het_rt := dcf.parse_value(het_enc) catch err {
+      testing.expect(false, strings.format("heterogeneous list encode invalid:\n{}\nerr: {}", het_enc, dcf.format_error(err)))
+      return
+    }
+    testing.expect(dcf.length(dcf.get(het_rt, "items")) == 2, "heterogeneous list round-trip")
+
+    // 13. >53-bit integer vs float limit comparison is exact.
+    prec_sch := dcf.parse_schema("v: f64 max 9007199254740992.0\n") catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    prec_bad := dcf.parse_value("v = 9007199254740993\n") catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    prec_rejected := false
+    dcf.check(prec_bad, prec_sch, &prob) catch { prec_rejected = true }
+    testing.expect(prec_rejected, "2^53 + 1 must exceed max 2^53.0")
   }
 }

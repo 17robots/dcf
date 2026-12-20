@@ -278,6 +278,109 @@ int main(void) {
   dcf_free(t2_doc2);
   dcf_schema_free(t2_schema);
 
+  /* Security & correctness regressions: expansion bombs, DAG bomb, >53-bit int vs float,
+     schema default/choice refs, locale-independent floats, and large hash-indexed tables. */
+  const char *ref_bomb =
+    "a0 = [1, 2, 3, 4]\n"
+    "a1 = [$a0, $a0, $a0, $a0]\n"
+    "a2 = [$a1, $a1, $a1, $a1]\n"
+    "a3 = [$a2, $a2, $a2, $a2]\n"
+    "a4 = [$a3, $a3, $a3, $a3]\n"
+    "a5 = [$a4, $a4, $a4, $a4]\n"
+    "a6 = [$a5, $a5, $a5, $a5]\n"
+    "a7 = [$a6, $a6, $a6, $a6]\n"
+    "a8 = [$a7, $a7, $a7, $a7]\n";
+  dcf_document *bomb_doc = NULL;
+  assert(dcf_parse(ref_bomb, strlen(ref_bomb), &bomb_doc, &problem) != DCF_OK);
+  assert(bomb_doc == NULL);
+
+  const char *interp_bomb =
+    "s0 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n"
+    "s1 = $\"${s0}${s0}${s0}${s0}\"\n"
+    "s2 = $\"${s1}${s1}${s1}${s1}\"\n"
+    "s3 = $\"${s2}${s2}${s2}${s2}\"\n"
+    "s4 = $\"${s3}${s3}${s3}${s3}\"\n"
+    "s5 = $\"${s4}${s4}${s4}${s4}\"\n"
+    "s6 = $\"${s5}${s5}${s5}${s5}\"\n"
+    "s7 = $\"${s6}${s6}${s6}${s6}\"\n"
+    "s8 = $\"${s7}${s7}${s7}${s7}\"\n"
+    "s9 = $\"${s8}${s8}${s8}${s8}\"\n"
+    "s10 = $\"${s9}${s9}${s9}${s9}\"\n";
+  assert(dcf_parse(interp_bomb, strlen(interp_bomb), &bomb_doc, &problem) != DCF_OK);
+  assert(bomb_doc == NULL);
+
+  char dag_buf[2048];
+  size_t dag_off = (size_t)snprintf(dag_buf, sizeof(dag_buf), "type A0 = { x: i32, y: i32 }\n");
+  for (int i = 1; i <= 21; i++) {
+    dag_off += (size_t)snprintf(dag_buf + dag_off, sizeof(dag_buf) - dag_off,
+                                "type A%d = { a: A%d, b: A%d }\n", i, i - 1, i - 1);
+  }
+  dag_off += (size_t)snprintf(dag_buf + dag_off, sizeof(dag_buf) - dag_off, "root: A21\n");
+  dcf_schema *dag_schema = NULL;
+  assert(dcf_schema_parse(dag_buf, dag_off, &dag_schema, &problem) != DCF_OK);
+  assert(dag_schema == NULL);
+
+  /* Schema default/choice refs rejected */
+  dcf_schema *bad_ref_sch = NULL;
+  assert(dcf_schema_parse("a: string = $other\n", 19, &bad_ref_sch, &problem) != DCF_OK);
+  assert(dcf_schema_parse("a: $\"${x}\" | b\n", 15, &bad_ref_sch, &problem) != DCF_OK);
+
+  /* >53-bit integer vs float comparison precision */
+  dcf_schema *prec_sch = NULL;
+  const char *prec_sch_src = "v: f64 max 9007199254740992.0\n";
+  assert(dcf_schema_parse(prec_sch_src, strlen(prec_sch_src), &prec_sch, &problem) == DCF_OK);
+  dcf_document *prec_bad = NULL;
+  assert(dcf_parse("v = 9007199254740993\n", 21, &prec_bad, &problem) == DCF_OK);
+  assert(dcf_check(dcf_root(prec_bad), prec_sch, &problem) == DCF_DATA);
+  dcf_free(prec_bad);
+  dcf_document *prec_ok = NULL;
+  assert(dcf_parse("v = 9007199254740992\n", 21, &prec_ok, &problem) == DCF_OK);
+  assert(dcf_check(dcf_root(prec_ok), prec_sch, &problem) == DCF_OK);
+  dcf_free(prec_ok);
+  dcf_schema_free(prec_sch);
+
+  /* Locale-independent float parsing & serialization (if a comma-decimal locale is available) */
+  const char *comma_locales[] = {"de_DE.UTF-8", "fr_FR.UTF-8", "es_ES.UTF-8", "it_IT.UTF-8"};
+  for (size_t li = 0; li < sizeof(comma_locales) / sizeof(comma_locales[0]); li++) {
+    if (setlocale(LC_NUMERIC, comma_locales[li]) != NULL) {
+      dcf_document *ldoc = NULL;
+      assert(dcf_parse("pi = 3.14159\n", 13, &ldoc, &problem) == DCF_OK);
+      double pi = dcf_float64(dcf_get(dcf_root(ldoc), "pi"));
+      assert(pi > 3.14158 && pi < 3.14160);
+      /* Force numeric-only formatting path (text = NULL) */
+      dcf_value synthetic = {0};
+      synthetic.kind = DCF_FLOAT;
+      synthetic.number = 3.25;
+      char *lout = NULL;
+      size_t llen = 0;
+      assert(dcf_write(&synthetic, &lout, &llen) == DCF_OK);
+      assert(strstr(lout, "3.25") != NULL && strchr(lout, ',') == NULL);
+      free(lout);
+      dcf_free(ldoc);
+      setlocale(LC_NUMERIC, "C");
+      break;
+    }
+  }
+
+  /* Large indexed table & schema (>= 16 keys) */
+  char big_doc_buf[4096], big_sch_buf[4096];
+  size_t bd = 0, bs = 0;
+  for (int i = 0; i < 64; i++) {
+    bd += (size_t)snprintf(big_doc_buf + bd, sizeof(big_doc_buf) - bd, "k%d = %d\n", i, i);
+    bs += (size_t)snprintf(big_sch_buf + bs, sizeof(big_sch_buf) - bs, "k%d: i64\n", i);
+  }
+  bs += (size_t)snprintf(big_sch_buf + bs, sizeof(big_sch_buf) - bs, "k64: i64 = 640\n");
+  dcf_schema *big_sch = NULL;
+  dcf_document *big_doc = NULL;
+  assert(dcf_schema_parse(big_sch_buf, bs, &big_sch, &problem) == DCF_OK);
+  assert(dcf_parse(big_doc_buf, bd, &big_doc, &problem) == DCF_OK);
+  assert(dcf_resolve(big_doc, big_sch, &problem) == DCF_OK);
+  assert(dcf_int64(dcf_get(dcf_root(big_doc), "k0")) == 0);
+  assert(dcf_int64(dcf_get(dcf_root(big_doc), "k42")) == 42);
+  assert(dcf_int64(dcf_get(dcf_root(big_doc), "k64")) == 640);
+  dcf_free(big_doc);
+  dcf_schema_free(big_sch);
+
   puts("PASS dcf_resolve, dcf_merge, dcf_check_all, union resolve, schema use imports, schema merge, any, data use, general unions, open tables, and dcf_write");
   return 0;
 }

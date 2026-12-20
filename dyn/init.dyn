@@ -171,6 +171,29 @@ fn sc_format_example(fmt: dcf.Format, idx: usize) str in region {
   }
 }
 
+fn sc_pad_host_labels(host: str, need: usize) str in region {
+  if need == 0 { return host }
+  first_len: usize = 0
+  for first_len < host.len && host[first_len] != '.' { first_len += 1 }
+  room: usize = if first_len < 63 { 63 - first_len } else { 0 }
+  b: strings.Builder
+  rem := need
+  for rem > room {
+    if rem == 1 { break }
+    lbl: usize = if rem - 1 > 63 { 63 } else { rem - 1 }
+    if rem - lbl - 1 == 1 && room == 0 && lbl > 1 {
+      lbl -= 1
+    }
+    for _ in 0..lbl { strings.push_byte(&b, 'a') }
+    strings.push_byte(&b, '.')
+    rem -= lbl + 1
+  }
+  pad := if rem > room { room } else { rem }
+  for _ in 0..pad { strings.push_byte(&b, 'a') }
+  strings.push(&b, host)
+  return strings.text(&b)
+}
+
 fn sc_fit_format_bounds(fmt: dcf.Format, base: str, min_len: usize, has_max: bool, max_len: usize, idx: usize) str in region {
   out_val := base
   if has_max && out_val.len > max_len {
@@ -206,15 +229,33 @@ fn sc_fit_format_bounds(fmt: dcf.Format, base: str, min_len: usize, has_max: boo
       for _ in 0..need { strings.push(&b, "a") }
       out_val = strings.text(&b)
     } else if fmt == dcf.Format.Email {
-      b: strings.Builder
-      for _ in 0..need { strings.push(&b, "a") }
-      strings.push(&b, out_val)
-      out_val = strings.text(&b)
+      cap_need := if out_val.len < 254 {
+        if need > 254 - out_val.len { 254 - out_val.len } else { need }
+      } else {
+        0
+      }
+      at_pos := strings.find_byte(out_val, '@') catch out_val.len
+      if at_pos < out_val.len {
+        local := out_val[..at_pos]
+        domain := out_val[at_pos + 1..]
+        local_room: usize = if local.len < 64 { 64 - local.len } else { 0 }
+        local_pad := if cap_need > local_room { local_room } else { cap_need }
+        rem := cap_need - local_pad
+        padded_domain := sc_pad_host_labels(domain, rem)
+        b: strings.Builder
+        for _ in 0..local_pad { strings.push_byte(&b, 'a') }
+        strings.push(&b, local)
+        strings.push_byte(&b, '@')
+        strings.push(&b, padded_domain)
+        out_val = strings.text(&b)
+      }
     } else if fmt == dcf.Format.Host {
-      b: strings.Builder
-      for _ in 0..need { strings.push(&b, "a") }
-      strings.push(&b, out_val)
-      out_val = strings.text(&b)
+      cap_need := if out_val.len < 253 {
+        if need > 253 - out_val.len { 253 - out_val.len } else { need }
+      } else {
+        0
+      }
+      out_val = sc_pad_host_labels(out_val, cap_need)
     } else if fmt == dcf.Format.Semver {
       b: strings.Builder
       strings.push(&b, out_val)
@@ -569,7 +610,7 @@ fn sc_emit_dcf_value(s: *Scaffold, v: *const dcf.Value, indent: usize, commented
       sc_put(s, "{ ")
       m := v.first
       for m != nil {
-        push_key_text(&s.output, m.key)
+        sc_put_key(s, m.key)
         sc_put(s, " = ")
         sc_emit_dcf_value(s, m, indent, commented)
         if m.next != nil { sc_put(s, ", ") }
@@ -633,7 +674,7 @@ fn sc_emit_union_alternatives(s: *Scaffold, field: *const dcf.Rule, indent: usiz
       sc_comment_line(s, indent, commented, strings.format("Alternative ({}):", dcf.type_name(alt.accepts)))
     }
     sc_prefix(s, indent, true)
-    push_key_text(&s.output, field.name)
+    sc_put_key(s, field.name)
     sc_put(s, if alt_block { " " } else { " = " })
     sc_emit_value(s, alt, field.name, 0, indent, true)
     sc_put(s, "\n")
@@ -660,7 +701,7 @@ fn sc_emit_table_fields(s: *Scaffold, table_rule: *const dcf.Rule, indent: usize
       sc_emit_hint_comment(s, field, indent, parent_commented)
     }
     sc_prefix(s, indent, is_commented)
-    push_key_text(&s.output, field.name)
+    sc_put_key(s, field.name)
     sc_put(s, if is_block { " " } else { " = " })
     sc_emit_value(s, field, field.name, 0, indent, is_commented)
     sc_put(s, "\n")
@@ -680,7 +721,7 @@ pub fn generate_field_snippet(field: *const dcf.Rule, indent: usize) str in regi
   }
   is_block := sc_is_block_rule(field)
   sc_prefix(&s, indent, false)
-  push_key_text(&s.output, field.name)
+  sc_put_key(&s, field.name)
   sc_put(&s, if is_block { " " } else { " = " })
   sc_emit_value(&s, field, field.name, 0, indent, false)
   sc_put(&s, "\n")

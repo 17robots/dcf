@@ -5,6 +5,7 @@ use "heap/strings"
 nocopy struct Formatter {
   source: str,
   starts: []usize,
+  emitted_comments: []bool,
   output: strings.Builder,
 }
 
@@ -87,13 +88,21 @@ fn fmt_find_closing_brace(f: *const Formatter, open_line: usize) usize {
   for i < f.source.len {
     ch := f.source[i]
     if in_block {
-      if ch == '"' && i + 2 < f.source.len && f.source[i + 1] == '"' && f.source[i + 2] == '"' {
+      line_end := i
+      for line_end < f.source.len && f.source[line_end] != '\n' { line_end += 1 }
+      content := f.source[i..line_end]
+      if content.len > 0 && content[content.len - 1] == '\r' { content = content[..content.len - 1] }
+      w: usize = 0
+      for w < content.len && (content[w] == ' ' || content[w] == '\t') { w += 1 }
+      if content[w..] == "\"\"\"" {
         in_block = false
-        i += 3
-        continue
       }
-      if ch == '\n' { line += 1 }
-      i += 1
+      if line_end < f.source.len && f.source[line_end] == '\n' {
+        line += 1
+        i = line_end + 1
+      } else {
+        i = line_end
+      }
       continue
     }
     if in_raw {
@@ -124,6 +133,11 @@ fn fmt_find_closing_brace(f: *const Formatter, open_line: usize) usize {
       if i + 2 < f.source.len && f.source[i + 1] == '"' && f.source[i + 2] == '"' {
         in_block = true
         i += 3
+        for i < f.source.len && f.source[i] != '\n' { i += 1 }
+        if i < f.source.len && f.source[i] == '\n' {
+          line += 1
+          i += 1
+        }
       } else {
         in_quote = true
         i += 1
@@ -184,6 +198,7 @@ fn fmt_emit_block_trailing_range(f: *Formatter, first_tail: usize, close_line: u
   if first_tail == 0 { return false }
   emitted_any := false
   for number in first_tail..close_line {
+    if number < f.emitted_comments.len && f.emitted_comments[number] { continue }
     text := fmt_line_text(f, number)
     if text.len == 0 { continue }
     if strings.starts_with(text, "//") {
@@ -194,6 +209,7 @@ fn fmt_emit_block_trailing_range(f: *Formatter, first_tail: usize, close_line: u
       fmt_indent(f, indent)
       fmt_put(f, text)
       fmt_put(f, "\n")
+      if number < f.emitted_comments.len { f.emitted_comments[number] = true }
       emitted_any = true
     }
   }
@@ -224,6 +240,7 @@ fn fmt_emit_trailing_comments(f: *Formatter, after_line: usize, skip_docs: bool)
   if first_tail > f.starts.len { return }
   emitted_any := false
   for number in first_tail..f.starts.len + 1 {
+    if number < f.emitted_comments.len && f.emitted_comments[number] { continue }
     text := fmt_line_text(f, number)
     if text.len == 0 { continue }
     if strings.starts_with(text, "//") {
@@ -233,6 +250,7 @@ fn fmt_emit_trailing_comments(f: *Formatter, after_line: usize, skip_docs: bool)
       }
       fmt_put(f, text)
       fmt_put(f, "\n")
+      if number < f.emitted_comments.len { f.emitted_comments[number] = true }
       emitted_any = true
     }
   }
@@ -292,15 +310,18 @@ fn fmt_emit_comments(f: *Formatter, key_line: usize, indent: usize, first: bool,
   if top && first {
     prev_blank := false
     for number in 1..key_line {
+      if number < f.emitted_comments.len && f.emitted_comments[number] { continue }
       text := fmt_line_text(f, number)
       if text.len == 0 {
         if !prev_blank && strings.len(&f.output) > 0 { fmt_put(f, "\n") }
+        if number < f.emitted_comments.len { f.emitted_comments[number] = true }
         prev_blank = true
       } else if strings.starts_with(text, "//") {
         if skip_docs && strings.starts_with(text, "///") { continue }
         fmt_indent(f, indent)
         fmt_put(f, text)
         fmt_put(f, "\n")
+        if number < f.emitted_comments.len { f.emitted_comments[number] = true }
         prev_blank = false
       }
     }
@@ -311,13 +332,18 @@ fn fmt_emit_comments(f: *Formatter, key_line: usize, indent: usize, first: bool,
     above -= 1
   }
   already_blank := strings.ends_with(strings.text(&f.output), "\n\n")
-  if !first && !already_blank && above >= 1 && fmt_line_text(f, above).len == 0 { fmt_put(f, "\n") }
+  if !first && !already_blank && above >= 1 && (above >= f.emitted_comments.len || !f.emitted_comments[above]) && fmt_line_text(f, above).len == 0 {
+    fmt_put(f, "\n")
+    if above < f.emitted_comments.len { f.emitted_comments[above] = true }
+  }
   for number in above + 1..key_line {
+    if number < f.emitted_comments.len && f.emitted_comments[number] { continue }
     text := fmt_line_text(f, number)
     if skip_docs && strings.starts_with(text, "///") { continue }
     fmt_indent(f, indent)
     fmt_put(f, text)
     fmt_put(f, "\n")
+    if number < f.emitted_comments.len { f.emitted_comments[number] = true }
   }
 }
 
@@ -497,56 +523,98 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize) in region {
   }
 }
 
+struct FmtDataItem {
+  is_use: bool,
+  line: usize,
+  column: usize,
+  use_decl: *const dcf.UseDecl,
+  val: *const dcf.Value,
+}
+
+fn fmt_data_item_before(a: FmtDataItem, b: FmtDataItem) bool {
+  if a.line != b.line { return a.line < b.line }
+  return a.column < b.column
+}
+
 fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top: bool) in region {
-  first := true
+  count: usize = 0
   u := dcf.value_uses(table)
-  has_uses := u != nil
   for u != nil {
-    fmt_emit_comments(f, u.line, indent, first, top, false)
-    fmt_indent(f, indent)
-    fmt_put(f, if u.is_extend { "extend " } else { "use " })
-    fmt_use_path(f, u.path)
-    ic := fmt_inline_comment(f, u.line)
-    if ic.len > 0 {
-      fmt_put(f, " ")
-      fmt_put(f, ic)
-    }
-    fmt_put(f, "\n")
-    first = false
+    count += 1
     u = u.next
   }
-  has_own_members := false
-  chk := table.first
-  for chk != nil {
-    if !dcf.value_from_use(chk) {
-      has_own_members = true
-      break
-    }
-    chk = chk.next
-  }
-  if top && has_uses && has_own_members { fmt_put(f, "\n") }
   m := table.first
   for m != nil {
-    if dcf.value_from_use(m) {
-      m = m.next
+    if !dcf.value_from_use(m) { count += 1 }
+    m = m.next
+  }
+  if count == 0 { return }
+  items := #alloc([]FmtDataItem, count)
+  idx: usize = 0
+  u = dcf.value_uses(table)
+  for u != nil {
+    items[idx] = .{ is_use: true, line: u.line, column: u.column, use_decl: u }
+    idx += 1
+    u = u.next
+  }
+  m = table.first
+  for m != nil {
+    if !dcf.value_from_use(m) {
+      items[idx] = .{ is_use: false, line: m.key_line, column: m.key_column, val: m }
+      idx += 1
+    }
+    m = m.next
+  }
+  // Stable insertion sort by (line, column) so extend/use override precedence is preserved.
+  for i in 1..count {
+    cur := items[i]
+    j := i
+    for j > 0 && fmt_data_item_before(cur, items[j - 1]) {
+      items[j] = items[j - 1]
+      j -= 1
+    }
+    items[j] = cur
+  }
+  first := true
+  prev_was_use := false
+  for i in 0..count {
+    it := items[i]
+    if it.is_use {
+      ud := it.use_decl
+      fmt_emit_comments(f, ud.line, indent, first, top, false)
+      fmt_indent(f, indent)
+      fmt_put(f, if ud.is_extend { "extend " } else { "use " })
+      fmt_use_path(f, ud.path)
+      ic := fmt_inline_comment(f, ud.line)
+      if ic.len > 0 {
+        fmt_put(f, " ")
+        fmt_put(f, ic)
+      }
+      fmt_put(f, "\n")
+      first = false
+      prev_was_use = true
       continue
     }
-    fmt_emit_comments(f, m.key_line, indent, first, top, false)
+    if top && prev_was_use && !strings.ends_with(strings.text(&f.output), "\n\n") {
+      fmt_put(f, "\n")
+    }
+    mv := it.val
+    fmt_emit_comments(f, mv.key_line, indent, first, top, false)
     fmt_indent(f, indent)
-    push_key_text(&f.output, m.key)
-    m_up := dcf.value_use_path(m)
-    if m.kind == dcf.Kind.Table && m_up.len == 0 {
-      if !fmt_table_has_own(m) {
+    push_key_text(&f.output, mv.key)
+    m_up := dcf.value_use_path(mv)
+    if mv.kind == dcf.Kind.Table && m_up.len == 0 {
+      if !fmt_table_has_own(mv) {
         close_empty: usize = 0
-        first_tail := fmt_block_tail_range(f, m.key_line, m.key_line, false, &close_empty)
+        first_tail := fmt_block_tail_range(f, mv.key_line, mv.key_line, false, &close_empty)
         if first_tail != 0 {
           fmt_put(f, " {\n")
-          _ = fmt_emit_block_trailing_range(f, first_tail, close_empty, m.key_line, indent + 2, false, false)
+          _ = fmt_emit_block_trailing_range(f, first_tail, close_empty, mv.key_line, indent + 2, false, false)
           fmt_indent(f, indent)
           fmt_put(f, "}\n")
         } else {
           fmt_put(f, " {}")
-          ic := fmt_inline_comment(f, m.key_line)
+          ic := fmt_inline_comment(f, mv.key_line)
           if ic.len > 0 {
             fmt_put(f, " ")
             fmt_put(f, ic)
@@ -555,16 +623,16 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
         }
       } else {
         fmt_put(f, " {\n")
-        fmt_table_members(f, m, indent + 2, false)
-        _ = fmt_emit_block_trailing_comments(f, m.key_line, fmt_last_line_of(m), indent + 2, true, false)
+        fmt_table_members(f, mv, indent + 2, false)
+        _ = fmt_emit_block_trailing_comments(f, mv.key_line, fmt_last_line_of(mv), indent + 2, true, false)
         fmt_indent(f, indent)
         fmt_put(f, "}\n")
       }
     } else {
       fmt_put(f, " = ")
-      fmt_value(f, m, indent)
-      if m_up.len > 0 || is_scalar_kind(m.kind) || (m.kind == dcf.Kind.List && can_inline_list(f, m)) {
-        ic := fmt_inline_comment(f, m.key_line)
+      fmt_value(f, mv, indent)
+      if m_up.len > 0 || is_scalar_kind(mv.kind) || (mv.kind == dcf.Kind.List && can_inline_list(f, mv)) {
+        ic := fmt_inline_comment(f, mv.key_line)
         if ic.len > 0 {
           fmt_put(f, " ")
           fmt_put(f, ic)
@@ -573,7 +641,7 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
       fmt_put(f, "\n")
     }
     first = false
-    m = m.next
+    prev_was_use = false
   }
 }
 
@@ -583,9 +651,11 @@ pub fn format_data(source: str, problem: *dcf.Problem) str!dcf.Err in region {
 
 pub fn format_data_with_loader(source: str, base_path: str, loader: *const dcf.SchemaLoader, problem: *dcf.Problem) str!dcf.Err in region {
   root := try dcf.parse_tree_unresolved_with_loader(source, base_path, loader, problem)
+  starts := line_starts(source)
   f := Formatter{
     source: source,
-    starts: line_starts(source),
+    starts: starts,
+    emitted_comments: #alloc([]bool, starts.len + 1),
     output: strings.make_builder(source.len + source.len / 8 + 64),
   }
   if !fmt_table_has_own(root) {
@@ -711,25 +781,7 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
         return
       }
       fmt_put(f, "{\n")
-      first := true
-      u := r_uses
-      for u != nil {
-        fmt_use_decl(f, u, indent + 2, first, false)
-        first = false
-        u = u.next
-      }
-      field := rule.fields
-      for field != nil {
-        if !dcf.rule_from_use(field) {
-          fmt_schema_rule(f, field, aliases, indent + 2, first, false)
-          first = false
-        }
-        field = field.next
-      }
-      if rule.rest != nil && !dcf.rule_from_use(rule.rest) {
-        fmt_schema_rest(f, rule.rest, aliases, indent + 2, first, false)
-        first = false
-      }
+      _ = fmt_schema_table_items(f, rule, nil, aliases, indent + 2, false)
       _ = fmt_emit_block_trailing_comments(f, rule.line, fmt_last_line_of_rule(rule), indent + 2, true, true)
       fmt_indent(f, indent)
       fmt_put(f, "}")
@@ -833,82 +885,134 @@ fn fmt_schema_rule(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Ali
   fmt_put(f, "\n")
 }
 
+struct FmtSchemaItem {
+  kind: u8, // 0 = use/extend, 1 = alias, 2 = field, 3 = rest
+  line: usize,
+  column: usize,
+  use_decl: *const dcf.UseDecl,
+  alias: *const dcf.Alias,
+  rule: *const dcf.Rule,
+}
+
+fn fmt_schema_item_before(a: FmtSchemaItem, b: FmtSchemaItem) bool {
+  if a.line != b.line { return a.line < b.line }
+  return a.column < b.column
+}
+
+fn fmt_schema_table_items(f: *Formatter, table: *const dcf.Rule, own_aliases: *const dcf.Alias, all_aliases: *const dcf.Alias, indent: usize, top: bool) bool in region {
+  count: usize = 0
+  u := dcf.rule_uses(table)
+  for u != nil {
+    count += 1
+    u = u.next
+  }
+  a := own_aliases
+  for a != nil {
+    if !a.from_use { count += 1 }
+    a = a.next
+  }
+  fld := table.fields
+  for fld != nil {
+    if !dcf.rule_from_use(fld) { count += 1 }
+    fld = fld.next
+  }
+  if table.rest != nil && !dcf.rule_from_use(table.rest) { count += 1 }
+  if count == 0 { return false }
+
+  items := #alloc([]FmtSchemaItem, count)
+  idx: usize = 0
+  u = dcf.rule_uses(table)
+  for u != nil {
+    items[idx] = .{ kind: 0, line: u.line, column: u.column, use_decl: u }
+    idx += 1
+    u = u.next
+  }
+  a = own_aliases
+  for a != nil {
+    if !a.from_use {
+      items[idx] = .{ kind: 1, line: a.line, column: a.column, alias: a }
+      idx += 1
+    }
+    a = a.next
+  }
+  fld = table.fields
+  for fld != nil {
+    if !dcf.rule_from_use(fld) {
+      items[idx] = .{ kind: 2, line: fld.line, column: fld.column, rule: fld }
+      idx += 1
+    }
+    fld = fld.next
+  }
+  if table.rest != nil && !dcf.rule_from_use(table.rest) {
+    items[idx] = .{ kind: 3, line: table.rest.line, column: table.rest.column, rule: table.rest }
+    idx += 1
+  }
+
+  for i in 1..count {
+    cur := items[i]
+    j := i
+    for j > 0 && fmt_schema_item_before(cur, items[j - 1]) {
+      items[j] = items[j - 1]
+      j -= 1
+    }
+    items[j] = cur
+  }
+
+  first := true
+  prev_kind: u8 = 255
+  for i in 0..count {
+    it := items[i]
+    if top && !first && ((prev_kind == 0 && it.kind != 0) || (prev_kind == 1 && it.kind >= 2)) {
+      if !strings.ends_with(strings.text(&f.output), "\n\n") { fmt_put(f, "\n") }
+    }
+    if it.kind == 0 {
+      fmt_use_decl(f, it.use_decl, indent, first, top)
+    } else if it.kind == 1 {
+      al := it.alias
+      fmt_emit_comments(f, al.line, indent, first, top, true)
+      fmt_doc_lines(f, al.doc, indent)
+      fmt_indent(f, indent)
+      fmt_put(f, "type ")
+      fmt_put(f, al.name)
+      fmt_put(f, " = ")
+      ar_aname := dcf.rule_alias_name(al.rule)
+      keep_ref := ar_aname.len > 0 && ar_aname != al.name
+      fmt_rule_type(f, al.rule, all_aliases, indent, keep_ref)
+      fmt_rule_limits(f, al.rule, all_aliases, keep_ref)
+      if (al.rule.accepts != dcf.Type.Table && al.rule.accepts != dcf.Type.Union) || dcf.rule_use_path(al.rule).len > 0 || keep_ref {
+        ic := fmt_inline_comment(f, al.line)
+        if ic.len > 0 {
+          fmt_put(f, " ")
+          fmt_put(f, ic)
+        }
+      }
+      fmt_put(f, "\n")
+    } else if it.kind == 2 {
+      fmt_schema_rule(f, it.rule, all_aliases, indent, first, top)
+    } else {
+      fmt_schema_rest(f, it.rule, all_aliases, indent, first, top)
+    }
+    first = false
+    prev_kind = it.kind
+  }
+  return true
+}
+
 pub fn format_schema(source: str, problem: *dcf.Problem) str!dcf.Err in region {
   return try format_schema_with_loader(source, "", nil, problem)
 }
 
 pub fn format_schema_with_loader(source: str, base_path: str, loader: *const dcf.SchemaLoader, problem: *dcf.Problem) str!dcf.Err in region {
   rules := try dcf.schema_with_loader(source, base_path, loader, problem)
+  starts := line_starts(source)
   f := Formatter{
     source: source,
-    starts: line_starts(source),
+    starts: starts,
+    emitted_comments: #alloc([]bool, starts.len + 1),
     output: strings.make_builder(source.len + source.len / 8 + 64),
   }
-  first := true
-  u := dcf.rule_uses(&rules.root)
-  has_uses := u != nil
-  for u != nil {
-    fmt_use_decl(&f, u, 0, first, true)
-    first = false
-    u = u.next
-  }
-  has_own_aliases := false
-  alias := rules.aliases
-  for alias != nil {
-    if !alias.from_use {
-      has_own_aliases = true
-      break
-    }
-    alias = alias.next
-  }
-  has_own_fields := rules.root.rest != nil && !dcf.rule_from_use(rules.root.rest)
-  fld_chk := rules.root.fields
-  for fld_chk != nil && !has_own_fields {
-    if !dcf.rule_from_use(fld_chk) {
-      has_own_fields = true
-      break
-    }
-    fld_chk = fld_chk.next
-  }
-  if has_uses && (has_own_aliases || has_own_fields) { fmt_put(&f, "\n") }
-  alias = rules.aliases
-  for alias != nil {
-    if !alias.from_use {
-      fmt_emit_comments(&f, alias.line, 0, first, true, true)
-      fmt_doc_lines(&f, alias.doc, 0)
-      fmt_put(&f, "type ")
-      fmt_put(&f, alias.name)
-      fmt_put(&f, " = ")
-      ar_aname := dcf.rule_alias_name(alias.rule)
-      keep_ref := ar_aname.len > 0 && ar_aname != alias.name
-      fmt_rule_type(&f, alias.rule, rules.aliases, 0, keep_ref)
-      fmt_rule_limits(&f, alias.rule, rules.aliases, keep_ref)
-      if (alias.rule.accepts != dcf.Type.Table && alias.rule.accepts != dcf.Type.Union) || dcf.rule_use_path(alias.rule).len > 0 || keep_ref {
-        ic := fmt_inline_comment(&f, alias.line)
-        if ic.len > 0 {
-          fmt_put(&f, " ")
-          fmt_put(&f, ic)
-        }
-      }
-      fmt_put(&f, "\n")
-      first = false
-    }
-    alias = alias.next
-  }
-  if has_own_aliases && has_own_fields { fmt_put(&f, "\n") }
-  field := rules.root.fields
-  for field != nil {
-    if !dcf.rule_from_use(field) {
-      fmt_schema_rule(&f, field, rules.aliases, 0, first, true)
-      first = false
-    }
-    field = field.next
-  }
-  if rules.root.rest != nil && !dcf.rule_from_use(rules.root.rest) {
-    fmt_schema_rest(&f, rules.root.rest, rules.aliases, 0, first, true)
-    first = false
-  }
-  if first {
+  emitted := fmt_schema_table_items(&f, &rules.root, rules.aliases, rules.aliases, 0, true)
+  if !emitted {
     last := f.starts.len
     for last >= 1 && fmt_line_text(&f, last).len == 0 {
       last -= 1

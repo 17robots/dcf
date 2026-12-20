@@ -1455,7 +1455,7 @@ def test_codegen():
             "    ok_storage := false\n"
             "    case cfg.storage {\n"
             "      AppConfigStorage.S3(s3) => {\n"
-            '        ok_storage = s3.bucket == "uploads" && s3.region != nil && s3.region.* == "us-east-1"\n'
+            '        ok_storage = s3.bucket == "uploads" && s3.region_ != nil && s3.region_.* == "us-east-1"\n'
             "      }\n"
             "      _ => {}\n"
             "    }\n"
@@ -2710,6 +2710,41 @@ def test_security_and_bug_regressions():
             })
             pfx_labels = {item["label"] for item in recv_lsp(proc2)["result"]}
             assert "size" in pfx_labels and "label" in pfx_labels, pfx_labels
+
+            # Unregistered $prefix traversal must NEVER fall back to relative resolution or bypass workspace sandbox.
+            bad_pfx_uri = (ws / "bad_pfx.dcf").as_uri()
+            send_lsp(proc2, {
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": bad_pfx_uri, "text": "//@schema $unregistered/../../secret.schema.dcf\nsecret_key = x\n"}},
+            })
+            pub_bad_pfx = recv_lsp(proc2)
+            assert any("escapes workspace root" in x["message"] for x in pub_bad_pfx["params"]["diagnostics"]), pub_bad_pfx
+
+            # Registered $prefix traversal outside prefix dir must also be blocked.
+            bad_pfx2_uri = (ws / "bad_pfx2.dcf").as_uri()
+            send_lsp(proc2, {
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": bad_pfx2_uri, "text": "//@schema $demo/../secret.schema.dcf\nsecret_key = x\n"}},
+            })
+            pub_bad_pfx2 = recv_lsp(proc2)
+            assert any("escapes workspace root" in x["message"] for x in pub_bad_pfx2["params"]["diagnostics"]), pub_bad_pfx2
+
+            # Symlink inside workspace pointing outside workspace must be blocked.
+            sym_link = ws / "sym_escape.schema.dcf"
+            sym_link.symlink_to(outside)
+            sym_uri = (ws / "sym_test.dcf").as_uri()
+            send_lsp(proc2, {
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": sym_uri, "text": "//@schema sym_escape.schema.dcf\nsecret_key = x\n"}},
+            })
+            pub_sym = recv_lsp(proc2)
+            assert any("escapes workspace root" in x["message"] for x in pub_sym["params"]["diagnostics"]), pub_sym
+
+            # Unknown JSON-RPC method with id must return -32601 error.
+            send_lsp(proc2, {"jsonrpc": "2.0", "id": 99, "method": "dcf/nonexistentMethod", "params": {}})
+            unk_resp = recv_lsp(proc2)
+            assert unk_resp["id"] == 99 and unk_resp.get("error", {}).get("code") == -32601, unk_resp
+
             send_lsp(proc2, {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None})
             assert recv_lsp(proc2)["id"] == 3
             send_lsp(proc2, {"jsonrpc": "2.0", "method": "exit", "params": None})
@@ -2718,6 +2753,46 @@ def test_security_and_bug_regressions():
         finally:
             if proc2.poll() is None:
                 proc2.kill()
+
+        # 8. dcf fmt preserves extend vs local key order and avoids duplicating dotted-key comments.
+        fmt_dir = d / "fmt_ord"
+        fmt_dir.mkdir()
+        (fmt_dir / "base.dcf").write_text("a = 1\nb = 2\n", encoding="utf-8")
+        (fmt_dir / "ovr.dcf").write_text("c = 3\n", encoding="utf-8")
+        ord_file = fmt_dir / "ord.dcf"
+        ord_file.write_text("extend base.dcf\na = 10\nextend ovr.dcf\n// dotted note\nd.e = 5\n", encoding="utf-8")
+        r_ord = run(DCF, "fmt", str(ord_file))
+        assert r_ord.returncode == 0, r_ord.stderr
+        pos_a = r_ord.stdout.index("a = 10")
+        pos_ovr = r_ord.stdout.index("extend ovr.dcf")
+        assert pos_a < pos_ovr, f"dcf fmt flipped extend order:\n{r_ord.stdout}"
+        assert r_ord.stdout.count("// dotted note") == 1, f"dcf fmt duplicated dotted comment:\n{r_ord.stdout}"
+        ord_fmt = fmt_dir / "ord_fmt.dcf"
+        ord_fmt.write_text(r_ord.stdout, encoding="utf-8")
+        assert run(DCF, "fmt", "--check", str(ord_fmt)).returncode == 0, f"ord fmt not idempotent:\n{r_ord.stdout}"
+
+        # 9. dcf init produces valid RFC-compliant Email/Host for large min length, and migrate-schema handles 0.2 `type` start.
+        long_fmt_sch = d / "long_fmt.schema.dcf"
+        long_fmt_sch.write_text("em: string format email min 100\nhst: string format host min 100\n", encoding="utf-8")
+        r_li = run(DCF, "init", str(long_fmt_sch))
+        assert r_li.returncode == 0, r_li.stderr
+        long_fmt_out = d / "long_fmt.dcf"
+        long_fmt_out.write_text(r_li.stdout, encoding="utf-8")
+        for tool in (DCF, DCF_C):
+            rc = run(tool, "check", str(long_fmt_out), "--schema", str(long_fmt_sch))
+            assert rc.returncode == 0, f"{tool} rejected long init format:\n{r_li.stdout}\nerr: {rc.stderr}"
+
+        mig02 = d / "v02_type.schema.dcf"
+        mig02.write_text("type Port = u16\nport: Port required\n", encoding="utf-8")
+        r_mig = run(DCF, "migrate-schema", str(mig02))
+        assert r_mig.returncode == 0 and "type Port = u16" in r_mig.stdout, f"migrate-schema failed:\n{r_mig.stderr}\n{r_mig.stdout}"
+
+        # 10. dcf-c enforces $prefix containment (blocks $demo/../secret.schema.dcf).
+        c_esc = ws / "c_esc.dcf"
+        c_esc.write_text("//@schema $demo/../secret.schema.dcf\nsecret_key = x\n", encoding="utf-8")
+        for tool in (DCF, DCF_C):
+            r_ce = run(tool, "check", "--schema-prefix", f"demo={pfx_dir}", str(c_esc))
+            assert r_ce.returncode != 0, f"{tool} allowed $prefix escape!"
 
     print("PASS security, correctness, and LSP regressions")
 

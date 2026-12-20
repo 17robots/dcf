@@ -738,6 +738,28 @@ struct WideStruct {
   f19: bool,
 }
 
+fn diamond_test_load(user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult in region {
+  _ = from_path
+  cnt := #cast(*usize, user)
+  cnt.* += 1
+  if import_path == "shared.schema.dcf" {
+    return .{ source: "shared_k: i64 = 1\n", resolved_path: "/mem/shared.schema.dcf", ok: true }
+  }
+  if import_path == "a.schema.dcf" {
+    return .{ source: "a_sub: use shared.schema.dcf\n", resolved_path: "/mem/a.schema.dcf", ok: true }
+  }
+  if import_path == "b.schema.dcf" {
+    return .{ source: "b_sub: use shared.schema.dcf\n", resolved_path: "/mem/b.schema.dcf", ok: true }
+  }
+  return .{ ok: false, error_message: "missing" }
+}
+
+fn diamond_test_resolve(user: rawptr, from_path: str, import_path: str) str in region {
+  _ = user
+  _ = from_path
+  return strings.format("/mem/{}", import_path)
+}
+
 fn test_perf_and_layout_invariants() {
   region {
     // Compact struct layout invariants.
@@ -810,6 +832,25 @@ fn test_perf_and_layout_invariants() {
     testing.expect(dcf.get(uv, "d").text == "255", "hex int text")
     testing.expect(dcf.get(uv, "e").text == "1000ms" && dcf.duration_ns(dcf.get(uv, "e")) == 1000000000, "underscore duration")
     testing.expect(dcf.get(uv, "f").text == "2.5e2", "upper E normalized")
+
+    // format_value_capped stops early and matches prefix of format_value.
+    full_fmt := dcf.format_value(doc)
+    capped_fmt := dcf.format_value_capped(doc, 10)
+    testing.expect(capped_fmt.len < full_fmt.len, "capped format stops early")
+    testing.expect(strings.starts_with(full_fmt, capped_fmt), "capped format matches prefix")
+
+    // SchemaLoader.resolve short-circuits load on diamond imports (1 load instead of 2).
+    load_count: usize = 0
+    cnt_loader := dcf.SchemaLoader{
+      load: diamond_test_load,
+      user: #cast(rawptr, &load_count),
+      resolve: diamond_test_resolve,
+    }
+    diamond_sch := dcf.schema_with_loader("use a.schema.dcf\nuse b.schema.dcf\n", "/mem/root.schema.dcf", &cnt_loader, &prob) catch {
+      testing.expect(false, dcf.describe(&prob))
+      return
+    }
+    testing.expect(diamond_sch != nil && load_count == 3, strings.format("diamond schema load_count expected 3, got {}", load_count))
   }
 }
 

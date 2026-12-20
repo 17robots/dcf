@@ -1,5 +1,10 @@
 # Changes
 
+## 0.18.8
+
+- **LSP, formatter & C SDK performance (`dyn/lsp.dyn`, `dyn/format.dyn`, `dyn/main.dyn`, `c/dcf.h`):** stat-cache `prefixes.dcf`, precompute O(1) line offsets and single-pass enclosing/data walks, add stamp-validated `data_cache` and 32-line capped preview formatting, check import caches before disk reads via `SchemaLoader.resolve`, scope `infer_cache` invalidation, eliminate O(D×N)/O(N²) block rescanning in `dcf fmt`, and add seeded alias hashing, O(1) incremental UTF-8 columns, import caches, and `longjmp` leak fixes to `c/dcf.h`.
+- **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.88` and `kit v0.11.8`.
+
 ## 0.18.7
 
 - **Security hardening (`dcf lsp`, `dcf`, `c/dcf.h`, `c/dcf_tool.c`):**

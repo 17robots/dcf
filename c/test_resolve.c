@@ -381,6 +381,63 @@ int main(void) {
   dcf_free(big_doc);
   dcf_schema_free(big_sch);
 
+  /* Indexed large tables/schemas/aliases, incremental UTF-8 columns, and repeated imports under ASan/UBSan. */
+  {
+    char idx_doc[8192], idx_ovr[1024], idx_sch[8192], idx_sch2[2048];
+    size_t dn = 0, on = 0, sn = 0, s2n = 0;
+    for (int i = 0; i < 20; i++)
+      sn += (size_t)snprintf(idx_sch + sn, sizeof(idx_sch) - sn, "type T%d = i64\n", i);
+    for (int i = 0; i < 48; i++) {
+      dn += (size_t)snprintf(idx_doc + dn, sizeof(idx_doc) - dn, "k%d = %d\n", i, i);
+      sn += (size_t)snprintf(idx_sch + sn, sizeof(idx_sch) - sn, "k%d: T%d\n", i, i % 20);
+    }
+    sn += (size_t)snprintf(idx_sch + sn, sizeof(idx_sch) - sn, "k48: i64 = 480\n");
+    s2n += (size_t)snprintf(idx_sch2 + s2n, sizeof(idx_sch2) - s2n, "extra_a: string = ok\nextra_b: i64 = 7\n");
+    on += (size_t)snprintf(idx_ovr + on, sizeof(idx_ovr) - on, "k0 = 999\nk47 = 470\nk49 = 490\n");
+
+    dcf_schema *bs1 = NULL, *bs2 = NULL, *bsm = NULL;
+    assert(dcf_schema_parse(idx_sch, sn, &bs1, &problem) == DCF_OK);
+    assert(dcf_schema_parse(idx_sch2, s2n, &bs2, &problem) == DCF_OK);
+    assert(dcf_schema_merge(bs1, bs2, &bsm, &problem) == DCF_OK);
+
+    dcf_document *idx_bd = NULL, *idx_bo = NULL;
+    assert(dcf_parse(idx_doc, dn, &idx_bd, &problem) == DCF_OK);
+    assert(dcf_resolve(idx_bd, bsm, &problem) == DCF_OK);
+    assert(dcf_int64(dcf_get(dcf_root(idx_bd), "k0")) == 0);
+    assert(dcf_int64(dcf_get(dcf_root(idx_bd), "k47")) == 47);
+    assert(dcf_int64(dcf_get(dcf_root(idx_bd), "k48")) == 480);
+    assert(strcmp(dcf_string(dcf_get(dcf_root(idx_bd), "extra_a"), NULL), "ok") == 0);
+    assert(dcf_get(dcf_root(idx_bd), "absent_key")->kind == DCF_MISSING);
+
+    assert(dcf_parse(idx_ovr, on, &idx_bo, &problem) == DCF_OK);
+    assert(dcf_merge(idx_bd, dcf_root(idx_bo)) == DCF_OK);
+    assert(dcf_int64(dcf_get(dcf_root(idx_bd), "k0")) == 999);
+    assert(dcf_int64(dcf_get(dcf_root(idx_bd), "k23")) == 23);
+    assert(dcf_int64(dcf_get(dcf_root(idx_bd), "k47")) == 470);
+    assert(dcf_int64(dcf_get(dcf_root(idx_bd), "k49")) == 490);
+    dcf_free(idx_bo);
+    dcf_free(idx_bd);
+    dcf_schema_free(bsm);
+    dcf_schema_free(bs2);
+    dcf_schema_free(bs1);
+
+    /* Incremental UTF-8 column tracking on single line. */
+    const char *utf8_line = "a = \"\xf0\x9f\x98\x80\xc3\xa9\xe4\xb8\xad\", b = 1, c = 2\n";
+    dcf_document *ud = NULL;
+    assert(dcf_parse(utf8_line, strlen(utf8_line), &ud, &problem) == DCF_OK);
+    assert(dcf_get(dcf_root(ud), "b")->key_column == 12);
+    assert(dcf_get(dcf_root(ud), "c")->key_column == 19);
+    dcf_free(ud);
+
+    /* Repeated value-position data imports share parse cache but produce independent clones. */
+    const char *dup_use = "first = use data_db.dcf\nsecond = use data_db.dcf\n";
+    dcf_document *dd = NULL;
+    assert(dcf_parse_with_loader(dup_use, strlen(dup_use), "root.dcf", test_c_loader, NULL, &dd, &problem) == DCF_OK);
+    assert(strcmp(dcf_string(dcf_get(dcf_get(dcf_root(dd), "first"), "host"), NULL), "replica.db") == 0);
+    assert(strcmp(dcf_string(dcf_get(dcf_get(dcf_root(dd), "second"), "host"), NULL), "replica.db") == 0);
+    assert(dcf_get(dcf_root(dd), "first") != dcf_get(dcf_root(dd), "second"));
+    dcf_free(dd);
+  }
   puts("PASS dcf_resolve, dcf_merge, dcf_check_all, union resolve, schema use imports, schema merge, any, data use, general unions, open tables, and dcf_write");
   return 0;
 }

@@ -305,9 +305,12 @@ pub struct SchemaLoadResult {
 }
 
 // Callback used by schema_with_loader to resolve and read `use <path>` imports.
+// When `resolve` is set, DCF resolves the canonical path and checks the import
+// cache / cycle stack BEFORE calling `load`, avoiding redundant disk reads.
 pub struct SchemaLoader {
   load: fn(rawptr, str, str) SchemaLoadResult in region,
   user: rawptr,
+  resolve: fn(rawptr, str, str) str in region,
 }
 
 const MaxImports: usize = 256
@@ -974,6 +977,27 @@ fn load_imported_schema(state: *Parser, checker: *Checker, use_line: usize, use_
     try complain(checker, use_line, use_column, "too many schema imports")
   }
   imp.total_imports += 1
+  if imp.loader.resolve != nil {
+    pre := imp.loader.resolve(imp.loader.user, current_path, import_path)
+    if pre.len > 0 {
+      for i in 0..imp.depth {
+        if imp.stack[i] == pre {
+          try complain(checker, use_line, use_column, strings.format("circular schema import \"{}\"", import_path))
+        }
+      }
+      cached_pre := imp.schema_cache
+      for cached_pre != nil {
+        if cached_pre.resolved_path == pre {
+          if state.depth + rule_resolved_depth(&cached_pre.schema.root) > MaxDepth {
+            try complain(checker, use_line, use_column, "nesting is too deep")
+          }
+          resolved_out.* = cached_pre.resolved_path
+          return cached_pre.schema
+        }
+        cached_pre = cached_pre.next
+      }
+    }
+  }
   res := imp.loader.load(imp.loader.user, current_path, import_path)
   if !res.ok {
     msg := if res.error_message.len > 0 {

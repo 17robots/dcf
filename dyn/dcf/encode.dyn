@@ -9,6 +9,12 @@ use "heap/strings"
 struct OutBuf {
   buf: []u8,
   len: usize,
+  lines: usize,
+  max_lines: usize,
+}
+
+fn outbuf_done(b: *const OutBuf) bool {
+  return b.max_lines > 0 && b.lines > b.max_lines
 }
 
 fn outbuf_make(cap: usize) OutBuf in region {
@@ -349,13 +355,19 @@ fn enc_write_value(out: *OutBuf, value: *const Value, indent: usize) in region {
         outbuf_push_byte(out, ']')
       } else {
         outbuf_push(out, "[\n")
+        out.lines += 1
+        if outbuf_done(out) { return }
         item := value.first
         for item != nil {
+          if outbuf_done(out) { return }
           enc_indent(out, indent + 2)
           enc_write_value(out, item, indent + 2)
+          if outbuf_done(out) { return }
           outbuf_push_byte(out, '\n')
+          out.lines += 1
           item = item.next
         }
+        if outbuf_done(out) { return }
         enc_indent(out, indent)
         outbuf_push_byte(out, ']')
       }
@@ -380,7 +392,10 @@ fn enc_write_value(out: *OutBuf, value: *const Value, indent: usize) in region {
         outbuf_push(out, " }")
       } else {
         outbuf_push(out, "{\n")
+        out.lines += 1
+        if outbuf_done(out) { return }
         enc_write_table_members(out, value, indent + 2)
+        if outbuf_done(out) { return }
         enc_indent(out, indent)
         outbuf_push_byte(out, '}')
       }
@@ -391,17 +406,24 @@ fn enc_write_value(out: *OutBuf, value: *const Value, indent: usize) in region {
 fn enc_write_table_members(out: *OutBuf, table: *const Value, indent: usize) in region {
   m := table.first
   for m != nil {
+    if outbuf_done(out) { return }
     enc_indent(out, indent)
     enc_key(out, m.key)
     if m.kind == Kind.Table && m.count > 0 {
       outbuf_push(out, " {\n")
+      out.lines += 1
+      if outbuf_done(out) { return }
       enc_write_table_members(out, m, indent + 2)
+      if outbuf_done(out) { return }
       enc_indent(out, indent)
       outbuf_push(out, "}\n")
+      out.lines += 1
     } else {
       outbuf_push(out, " = ")
       enc_write_value(out, m, indent)
+      if outbuf_done(out) { return }
       outbuf_push_byte(out, '\n')
+      out.lines += 1
     }
     m = m.next
   }
@@ -416,6 +438,21 @@ pub fn format_value(value: *const Value) str in region {
   } else {
     enc_write_value(&out, value, 0)
     outbuf_push_byte(&out, '\n')
+  }
+  return outbuf_text(&out)
+}
+
+// Formats at most `max_lines + 1` lines of a Value tree without walking or allocating the full tree.
+pub fn format_value_capped(value: *const Value, max_lines: usize) str in region {
+  out := outbuf_make(4096)
+  out.max_lines = max_lines
+  if kind(value) == Kind.Table {
+    enc_write_table_members(&out, value, 0)
+  } else {
+    enc_write_value(&out, value, 0)
+    if !outbuf_done(&out) {
+      outbuf_push_byte(&out, '\n')
+    }
   }
   return outbuf_text(&out)
 }

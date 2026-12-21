@@ -742,14 +742,15 @@ fn diamond_test_load(user: rawptr, from_path: str, import_path: str) dcf.SchemaL
   _ = from_path
   cnt := #cast(*usize, user)
   cnt.* += 1
+  resolved := strings.format("/mem/{}", import_path)
   if import_path == "shared.schema.dcf" {
-    return .{ source: "shared_k: i64 = 1\n", resolved_path: "/mem/shared.schema.dcf", ok: true }
+    return .{ source: "shared_k: i64 = 1\n", resolved_path: resolved, ok: true }
   }
   if import_path == "a.schema.dcf" {
-    return .{ source: "a_sub: use shared.schema.dcf\n", resolved_path: "/mem/a.schema.dcf", ok: true }
+    return .{ source: "a_sub: use shared.schema.dcf\n", resolved_path: resolved, ok: true }
   }
   if import_path == "b.schema.dcf" {
-    return .{ source: "b_sub: use shared.schema.dcf\n", resolved_path: "/mem/b.schema.dcf", ok: true }
+    return .{ source: "b_sub: use shared.schema.dcf\n", resolved_path: resolved, ok: true }
   }
   return .{ ok: false, error_message: "missing" }
 }

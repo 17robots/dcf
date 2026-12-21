@@ -410,24 +410,36 @@ fn fmt_table_has_own(table: *const dcf.Value) bool {
   return false
 }
 
-fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize) usize in region {
+fn fmt_clone_problem(dst: *dcf.Problem, src: *const dcf.Problem) in region {
+  dst.* = .{
+    line: src.line,
+    column: src.column,
+    path: if src.path.len > 0 { #clone(src.path) } else { "" },
+    message: if src.message.len > 0 { #clone(src.message) } else { "" },
+  }
+}
+
+fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize, out_last: *usize) in region {
   best: usize = v.line
   if v.key_line > best { best = v.key_line }
   v_up := dcf.value_use_path(v)
   if v_up.len > 0 {
     fmt_put(f, "use ")
     fmt_use_path(f, v_up)
-    return best
+    if out_last != nil { out_last.* = best }
+    return
   }
   if dcf.value_is_ref(v) {
     fmt_put(f, "$")
     fmt_put(f, v.text)
-    return best
+    if out_last != nil { out_last.* = best }
+    return
   }
   if dcf.value_is_interp(v) {
     fmt_put(f, "$")
     push_quoted(&f.output, v.text)
-    return best
+    if out_last != nil { out_last.* = best }
+    return
   }
   case v.kind {
     dcf.Kind.String => {
@@ -447,19 +459,22 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize) usize in region 
     dcf.Kind.List => {
       if v.count == 0 {
         fmt_put(f, "[]")
-        return best
+        if out_last != nil { out_last.* = best }
+        return
       }
       if can_inline_list(f, v) {
         fmt_put(f, "[")
         item := v.first
         for item != nil {
-          sub := fmt_value(f, item, indent)
+          sub: usize = 0
+          fmt_value(f, item, indent, &sub)
           if !dcf.value_from_use(item) && sub > best { best = sub }
           if item.next != nil { fmt_put(f, ", ") }
           item = item.next
         }
         fmt_put(f, "]")
-        return best
+        if out_last != nil { out_last.* = best }
+        return
       }
       fmt_put(f, "[\n")
       item := v.first
@@ -467,7 +482,8 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize) usize in region 
       for item != nil {
         if item.line > v.line { fmt_emit_comments(f, item.line, indent + 2, first_item, false, false) }
         fmt_indent(f, indent + 2)
-        sub := fmt_value(f, item, indent + 2)
+        sub: usize = 0
+        fmt_value(f, item, indent + 2, &sub)
         if !dcf.value_from_use(item) && sub > best { best = sub }
         if is_scalar_kind(item.kind) && item.line > v.line {
           ic := fmt_inline_comment(f, item.line)
@@ -486,7 +502,8 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize) usize in region 
     dcf.Kind.Table => {
       if !fmt_table_has_own(v) {
         fmt_put(f, "{}")
-        return best
+        if out_last != nil { out_last.* = best }
+        return
       }
       if can_inline_table(v) {
         fmt_put(f, "{ ")
@@ -494,23 +511,26 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize) usize in region 
         for m != nil {
           push_key_text(&f.output, m.key)
           fmt_put(f, " = ")
-          sub := fmt_value(f, m, indent)
+          sub: usize = 0
+          fmt_value(f, m, indent, &sub)
           if sub > best { best = sub }
           if m.next != nil { fmt_put(f, ", ") }
           m = m.next
         }
         fmt_put(f, " }")
-        return best
+        if out_last != nil { out_last.* = best }
+        return
       }
       fmt_put(f, "{\n")
-      sub := fmt_table_members(f, v, indent + 2, false)
+      sub: usize = 0
+      fmt_table_members(f, v, indent + 2, false, &sub)
       if sub > best { best = sub }
       fmt_indent(f, indent)
       fmt_put(f, "}")
     }
     _ => { fmt_put(f, v.text) }
   }
-  return best
+  if out_last != nil { out_last.* = best }
 }
 
 struct FmtDataItem {
@@ -526,7 +546,7 @@ fn fmt_data_item_before(a: FmtDataItem, b: FmtDataItem) bool {
   return a.column < b.column
 }
 
-fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top: bool) usize in region {
+fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top: bool, out_last: *usize) in region {
   best: usize = table.line
   if table.key_line > best { best = table.key_line }
   count: usize = 0
@@ -540,8 +560,12 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
     if !dcf.value_from_use(m) { count += 1 }
     m = m.next
   }
-  if count == 0 { return best }
-  items := #alloc([]FmtDataItem, count)
+  if count == 0 {
+    if out_last != nil { out_last.* = best }
+    return
+  }
+  small_items: [32]FmtDataItem
+  items := if count <= small_items.len { small_items[..count] } else { #alloc([]FmtDataItem, count) }
   idx: usize = 0
   u = dcf.value_uses(table)
   for u != nil {
@@ -618,7 +642,8 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
         }
       } else {
         fmt_put(f, " {\n")
-        sub := fmt_table_members(f, mv, indent + 2, false)
+        sub: usize = 0
+        fmt_table_members(f, mv, indent + 2, false, &sub)
         if sub > best { best = sub }
         _ = fmt_emit_block_trailing_comments(f, mv.key_line, sub, indent + 2, true, false)
         fmt_indent(f, indent)
@@ -626,7 +651,8 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
       }
     } else {
       fmt_put(f, " = ")
-      sub := fmt_value(f, mv, indent)
+      sub: usize = 0
+      fmt_value(f, mv, indent, &sub)
       if sub > best { best = sub }
       if m_up.len > 0 || is_scalar_kind(mv.kind) || (mv.kind == dcf.Kind.List && can_inline_list(f, mv)) {
         ic := fmt_inline_comment(f, mv.key_line)
@@ -640,34 +666,43 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
     first = false
     prev_was_use = false
   }
-  return best
+  if out_last != nil { out_last.* = best }
 }
 
 pub fn format_data(source: str, problem: *dcf.Problem) str!dcf.Err in region {
   return try format_data_with_loader(source, "", nil, problem)
 }
 
-pub fn format_data_with_loader(source: str, base_path: str, loader: *const dcf.SchemaLoader, problem: *dcf.Problem) str!dcf.Err in region {
-  root := try dcf.parse_tree_unresolved_with_loader(source, base_path, loader, problem)
-  starts := line_starts(source)
-  f := Formatter{
-    source: source,
-    starts: starts,
-    emitted_comments: #alloc([]bool, starts.len + 1),
-    close_lines: fmt_compute_close_lines(source, starts.len),
-    output: strings.make_builder(source.len + source.len / 8 + 64),
-  }
-  if !fmt_table_has_own(root) {
-    last := f.starts.len
-    for last >= 1 && fmt_line_text(&f, last).len == 0 {
-      last -= 1
+pub fn format_data_with_loader(source: str, base_path: str, loader: *const dcf.SchemaLoader, problem: *dcf.Problem) str!dcf.Err in region out {
+  region scratch(from: &out) {
+    local_prob: dcf.Problem
+    root := dcf.parse_tree_unresolved_with_loader(source, base_path, loader, &local_prob) catch err {
+      if problem != nil {
+        in out { fmt_clone_problem(problem, &local_prob) }
+      }
+      fail err
     }
-    if last >= 1 { fmt_emit_comments(&f, last + 1, 0, true, true, false) }
-    return strings.text(&f.output)
+    starts := line_starts(source)
+    f := Formatter{
+      source: source,
+      starts: starts,
+      emitted_comments: #alloc([]bool, starts.len + 1),
+      close_lines: fmt_compute_close_lines(source, starts.len),
+      output: strings.make_builder(source.len + source.len / 8 + 64),
+    }
+    if !fmt_table_has_own(root) {
+      last := f.starts.len
+      for last >= 1 && fmt_line_text(&f, last).len == 0 {
+        last -= 1
+      }
+      if last >= 1 { fmt_emit_comments(&f, last + 1, 0, true, true, false) }
+      in out { return #clone(strings.text(&f.output)) }
+    }
+    root_last: usize = 0
+    fmt_table_members(&f, root, 0, true, &root_last)
+    fmt_emit_trailing_comments(&f, root_last, false)
+    in out { return #clone(strings.text(&f.output)) }
   }
-  root_last := fmt_table_members(&f, root, 0, true)
-  fmt_emit_trailing_comments(&f, root_last, false)
-  return strings.text(&f.output)
 }
 
 // ------------------------------------------------------------ formatting schemas
@@ -735,18 +770,20 @@ fn choice_bareable(text: str, aliases: *const dcf.Alias) bool {
   return true
 }
 
-fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, use_alias: bool) usize in region {
+fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, use_alias: bool, out_last: *usize) in region {
   best: usize = rule.line
   aname := dcf.rule_alias_name(rule)
   if use_alias && aname.len > 0 {
     fmt_put(f, aname)
-    return best
+    if out_last != nil { out_last.* = best }
+    return
   }
   upath := dcf.rule_use_path(rule)
   if upath.len > 0 {
     fmt_put(f, "use ")
     fmt_use_path(f, upath)
-    return best
+    if out_last != nil { out_last.* = best }
+    return
   }
   if rule.one_of != nil {
     choice := rule.one_of.first
@@ -765,7 +802,8 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
       }
       choice = choice.next
     }
-    return best
+    if out_last != nil { out_last.* = best }
+    return
   }
   case rule.accepts {
     dcf.Type.Table => {
@@ -778,7 +816,8 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
       }
       if !has_own {
         fmt_put(f, "{}")
-        return best
+        if out_last != nil { out_last.* = best }
+        return
       }
       fmt_put(f, "{\n")
       sub: usize = 0
@@ -792,7 +831,8 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
       v := rule.variants
       for v != nil {
         if v != rule.variants { fmt_put(f, " | ") }
-        sub := fmt_rule_type(f, v, aliases, indent, true)
+        sub: usize = 0
+        fmt_rule_type(f, v, aliases, indent, true, &sub)
         if sub > best { best = sub }
         fmt_rule_limits(f, v, aliases, true)
         v = v.next
@@ -800,7 +840,7 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
     }
     dcf.Type.List => {
       fmt_put(f, "[")
-      _ = fmt_rule_type(f, rule.item, aliases, indent, true)
+      fmt_rule_type(f, rule.item, aliases, indent, true, nil)
       fmt_rule_limits(f, rule.item, aliases, true)
       fmt_put(f, "]")
     }
@@ -808,18 +848,18 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
       fmt_put(f, "map ")
       if rule.key_rule != nil {
         fmt_put(f, "(")
-        _ = fmt_rule_type(f, rule.key_rule, aliases, indent, true)
+        fmt_rule_type(f, rule.key_rule, aliases, indent, true, nil)
         fmt_rule_limits(f, rule.key_rule, aliases, true)
         fmt_put(f, ") ")
       }
       fmt_put(f, "{ ")
-      _ = fmt_rule_type(f, rule.value, aliases, indent, true)
+      fmt_rule_type(f, rule.value, aliases, indent, true, nil)
       fmt_rule_limits(f, rule.value, aliases, true)
       fmt_put(f, " }")
     }
     _ => { fmt_put(f, dcf.type_name(rule.accepts)) }
   }
-  return best
+  if out_last != nil { out_last.* = best }
 }
 
 fn fmt_rule_limits(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, skip_alias_limits: bool) in region {
@@ -849,12 +889,13 @@ fn fmt_rule_limits(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Ali
   }
 }
 
-fn fmt_schema_rest(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, first: bool, top: bool) usize in region {
+fn fmt_schema_rest(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, first: bool, top: bool, out_last: *usize) in region {
   fmt_emit_comments(f, rule.line, indent, first, top, true)
   fmt_doc_lines(f, rule.doc, indent)
   fmt_indent(f, indent)
   fmt_put(f, "...: ")
-  last_line := fmt_rule_type(f, rule, aliases, indent, true)
+  last_line: usize = 0
+  fmt_rule_type(f, rule, aliases, indent, true, &last_line)
   fmt_rule_limits(f, rule, aliases, true)
   if (rule.accepts != dcf.Type.Table && rule.accepts != dcf.Type.Union) || dcf.rule_use_path(rule).len > 0 || dcf.rule_alias_name(rule).len > 0 {
     ic := fmt_inline_comment(f, rule.line)
@@ -864,17 +905,18 @@ fn fmt_schema_rest(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Ali
     }
   }
   fmt_put(f, "\n")
-  return last_line
+  if out_last != nil { out_last.* = last_line }
 }
 
-fn fmt_schema_rule(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, first: bool, top: bool) usize in region {
+fn fmt_schema_rule(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias, indent: usize, first: bool, top: bool, out_last: *usize) in region {
   fmt_emit_comments(f, rule.line, indent, first, top, true)
   fmt_doc_lines(f, rule.doc, indent)
   fmt_indent(f, indent)
   push_key_text(&f.output, rule.name)
   if rule.optional { fmt_put(f, "?") }
   fmt_put(f, ": ")
-  last_line := fmt_rule_type(f, rule, aliases, indent, true)
+  last_line: usize = 0
+  fmt_rule_type(f, rule, aliases, indent, true, &last_line)
   if rule.default != nil {
     fmt_put(f, " = ")
     push_value_text(&f.output, rule.default)
@@ -888,7 +930,7 @@ fn fmt_schema_rule(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Ali
     }
   }
   fmt_put(f, "\n")
-  return last_line
+  if out_last != nil { out_last.* = last_line }
 }
 
 struct FmtSchemaItem {
@@ -925,7 +967,8 @@ fn fmt_schema_table_items(f: *Formatter, table: *const dcf.Rule, own_aliases: *c
   if table.rest != nil && !dcf.rule_from_use(table.rest) { count += 1 }
   if count == 0 { return false }
 
-  items := #alloc([]FmtSchemaItem, count)
+  small_items: [32]FmtSchemaItem
+  items := if count <= small_items.len { small_items[..count] } else { #alloc([]FmtSchemaItem, count) }
   idx: usize = 0
   u = dcf.rule_uses(table)
   for u != nil {
@@ -986,7 +1029,8 @@ fn fmt_schema_table_items(f: *Formatter, table: *const dcf.Rule, own_aliases: *c
       fmt_put(f, " = ")
       ar_aname := dcf.rule_alias_name(al.rule)
       keep_ref := ar_aname.len > 0 && ar_aname != al.name
-      sub := fmt_rule_type(f, al.rule, all_aliases, indent, keep_ref)
+      sub: usize = 0
+      fmt_rule_type(f, al.rule, all_aliases, indent, keep_ref, &sub)
       if sub > last_line { last_line = sub }
       fmt_rule_limits(f, al.rule, all_aliases, keep_ref)
       if (al.rule.accepts != dcf.Type.Table && al.rule.accepts != dcf.Type.Union) || dcf.rule_use_path(al.rule).len > 0 || keep_ref {
@@ -998,10 +1042,12 @@ fn fmt_schema_table_items(f: *Formatter, table: *const dcf.Rule, own_aliases: *c
       }
       fmt_put(f, "\n")
     } else if it.kind == 2 {
-      sub := fmt_schema_rule(f, it.rule, all_aliases, indent, first, top)
+      sub: usize = 0
+      fmt_schema_rule(f, it.rule, all_aliases, indent, first, top, &sub)
       if sub > last_line { last_line = sub }
     } else {
-      sub := fmt_schema_rest(f, it.rule, all_aliases, indent, first, top)
+      sub: usize = 0
+      fmt_schema_rest(f, it.rule, all_aliases, indent, first, top, &sub)
       if sub > last_line { last_line = sub }
     }
     first = false
@@ -1015,26 +1061,34 @@ pub fn format_schema(source: str, problem: *dcf.Problem) str!dcf.Err in region {
   return try format_schema_with_loader(source, "", nil, problem)
 }
 
-pub fn format_schema_with_loader(source: str, base_path: str, loader: *const dcf.SchemaLoader, problem: *dcf.Problem) str!dcf.Err in region {
-  rules := try dcf.schema_with_loader(source, base_path, loader, problem)
-  starts := line_starts(source)
-  f := Formatter{
-    source: source,
-    starts: starts,
-    emitted_comments: #alloc([]bool, starts.len + 1),
-    close_lines: fmt_compute_close_lines(source, starts.len),
-    output: strings.make_builder(source.len + source.len / 8 + 64),
-  }
-  last_line: usize = 0
-  emitted := fmt_schema_table_items(&f, &rules.root, rules.aliases, rules.aliases, 0, true, &last_line)
-  if !emitted {
-    last := f.starts.len
-    for last >= 1 && fmt_line_text(&f, last).len == 0 {
-      last -= 1
+pub fn format_schema_with_loader(source: str, base_path: str, loader: *const dcf.SchemaLoader, problem: *dcf.Problem) str!dcf.Err in region out {
+  region scratch(from: &out) {
+    local_prob: dcf.Problem
+    rules := dcf.schema_with_loader(source, base_path, loader, &local_prob) catch err {
+      if problem != nil {
+        in out { fmt_clone_problem(problem, &local_prob) }
+      }
+      fail err
     }
-    if last >= 1 { fmt_emit_comments(&f, last + 1, 0, true, true, false) }
-  } else {
-    fmt_emit_trailing_comments(&f, last_line, true)
+    starts := line_starts(source)
+    f := Formatter{
+      source: source,
+      starts: starts,
+      emitted_comments: #alloc([]bool, starts.len + 1),
+      close_lines: fmt_compute_close_lines(source, starts.len),
+      output: strings.make_builder(source.len + source.len / 8 + 64),
+    }
+    last_line: usize = 0
+    emitted := fmt_schema_table_items(&f, &rules.root, rules.aliases, rules.aliases, 0, true, &last_line)
+    if !emitted {
+      last := f.starts.len
+      for last >= 1 && fmt_line_text(&f, last).len == 0 {
+        last -= 1
+      }
+      if last >= 1 { fmt_emit_comments(&f, last + 1, 0, true, true, false) }
+    } else {
+      fmt_emit_trailing_comments(&f, last_line, true)
+    }
+    in out { return #clone(strings.text(&f.output)) }
   }
-  return strings.text(&f.output)
 }

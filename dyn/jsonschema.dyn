@@ -194,41 +194,46 @@ fn rule_to_json_schema(rule: *const dcf.Rule, aliases: *const dcf.Alias, use_ref
   return obj
 }
 
-pub fn schema_to_json_schema(rules: *const dcf.Schema) str in region {
-  out := json.push_object()
-  json.add_member(out, "$schema", json.push_string("https://json-schema.org/draft/2020-12/schema"))
-  if rules.aliases != nil {
-    defs := json.push_object()
-    alias := rules.aliases
-    for alias != nil {
-      json.add_member(defs, alias.name, rule_to_json_schema(alias.rule, rules.aliases, false))
-      alias = alias.next
+pub fn schema_to_json_schema(rules: *const dcf.Schema) str in region out {
+  region scratch(from: &out) {
+    doc := json.push_object()
+    json.add_member(doc, "$schema", json.push_string("https://json-schema.org/draft/2020-12/schema"))
+    if rules.aliases != nil {
+      defs := json.push_object()
+      alias := rules.aliases
+      for alias != nil {
+        json.add_member(defs, alias.name, rule_to_json_schema(alias.rule, rules.aliases, false))
+        alias = alias.next
+      }
+      json.add_member(doc, "$defs", defs)
     }
-    json.add_member(out, "$defs", defs)
-  }
-  json.add_member(out, "type", json.push_string("object"))
-  props := json.push_object()
-  req := json.push_array()
-  req_count: usize = 0
-  field := rules.root.fields
-  for field != nil {
-    json.add_member(props, field.name, rule_to_json_schema(field, rules.aliases, true))
-    if field.required {
-      json.add(req, json.push_string(field.name))
-      req_count += 1
+    json.add_member(doc, "type", json.push_string("object"))
+    props := json.push_object()
+    req := json.push_array()
+    req_count: usize = 0
+    field := rules.root.fields
+    for field != nil {
+      json.add_member(props, field.name, rule_to_json_schema(field, rules.aliases, true))
+      if field.required {
+        json.add(req, json.push_string(field.name))
+        req_count += 1
+      }
+      field = field.next
     }
-    field = field.next
-  }
-  json.add_member(out, "properties", props)
-  if req_count > 0 { json.add_member(out, "required", req) }
-  if rules.root.rest != nil {
-    if rules.root.rest.accepts == dcf.Type.Any {
-      json.add_member(out, "additionalProperties", json.push_bool(true))
+    json.add_member(doc, "properties", props)
+    if req_count > 0 { json.add_member(doc, "required", req) }
+    if rules.root.rest != nil {
+      if rules.root.rest.accepts == dcf.Type.Any {
+        json.add_member(doc, "additionalProperties", json.push_bool(true))
+      } else {
+        json.add_member(doc, "additionalProperties", rule_to_json_schema(rules.root.rest, rules.aliases, true))
+      }
     } else {
-      json.add_member(out, "additionalProperties", rule_to_json_schema(rules.root.rest, rules.aliases, true))
+      json.add_member(doc, "additionalProperties", json.push_bool(false))
     }
-  } else {
-    json.add_member(out, "additionalProperties", json.push_bool(false))
+    encoded := json.encode_pretty(doc, 2)
+    in out {
+      return #clone(encoded)
+    }
   }
-  return json.encode_pretty(out, 2)
 }

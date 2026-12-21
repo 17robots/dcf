@@ -14,6 +14,10 @@ const LspMaxHeaderLine: usize = 8192
 const LspMaxHeaders: usize = 32
 const LspMaxBody: usize = 32 * 1024 * 1024
 const LspMaxLine: usize = 0xfffffffffffffffe
+const LspAppLimit: usize = 32 * 1024 * 1024
+const LspDocLimit: usize = 64 * 1024 * 1024
+const LspCacheLimit: usize = 64 * 1024 * 1024
+const LspReqLimit: usize = 128 * 1024 * 1024
 
 struct LspDoc {
   uri: str,
@@ -22,7 +26,7 @@ struct LspDoc {
   starts: []usize,
   version: u64,
   can_be_infer_parent: bool,
-  next: *LspDoc,
+  mem: region = region(label: "dcf.lsp.doc", limit: LspDocLimit),
 }
 
 struct LspFileStamp {
@@ -78,14 +82,13 @@ struct LspInferCacheEntry {
   next: *LspInferCacheEntry,
 }
 
-struct LspServer {
-  docs_mem: *region,
+nocopy struct LspServer {
+  app_mem: *region,
   schema_cache_mem: *region,
   data_cache_mem: *region,
   infer_cache_mem: *region,
-  roots_mem: *region,
-  docs: *LspDoc,
-  doc_churn: usize,
+  docs: [..]LspDoc,
+  roots: [..]str,
   schema_cache: *LspSchemaCacheEntry,
   schema_cache_count: usize,
   schema_cache_churn: usize,
@@ -97,8 +100,6 @@ struct LspServer {
   infer_cache_churn: usize,
   doc_seq: u64,
   prefix_gen: u64,
-  roots: [16]str,
-  root_count: usize,
   utf8_positions: bool,
   shutdown: bool,
 }
@@ -111,117 +112,67 @@ fn lsp_doc_can_be_infer_parent(uri: str, path: str, text: str) bool {
 }
 
 fn lsp_find_doc(server: *LspServer, uri: str) *LspDoc {
-  cur := server.docs
-  for cur != nil {
-    if cur.uri == uri { return cur }
-    cur = cur.next
+  for i in 0..server.docs.len {
+    if server.docs[i].uri == uri { return &server.docs[i] }
   }
   return nil
 }
 
 fn lsp_find_doc_by_path(server: *LspServer, path: str) *LspDoc {
-  cur := server.docs
-  for cur != nil {
-    if cur.path == path { return cur }
-    cur = cur.next
+  for i in 0..server.docs.len {
+    if server.docs[i].path == path { return &server.docs[i] }
   }
   return nil
 }
 
-fn lsp_doc_update_in_region(doc: *LspDoc, text: str, version: u64) in region {
-  doc.text = #clone(text)
-  doc.starts = line_starts(doc.text)
-  doc.can_be_infer_parent = lsp_doc_can_be_infer_parent(doc.uri, doc.path, doc.text)
-  doc.version = version
-}
-
-fn lsp_doc_prepend_in_region(server: *LspServer, uri: str, text: str, version: u64) in region {
-  uri_copy := #clone(uri)
-  path_copy := normalize_path(uri_to_path(uri_copy))
-  text_copy := #clone(text)
-  doc := #alloc(LspDoc)
-  doc.* = .{
-    uri: uri_copy,
-    path: path_copy,
-    text: text_copy,
-    starts: line_starts(text_copy),
+fn lsp_make_doc(uri: str, text: str, version: u64) LspDoc {
+  doc := LspDoc{
     version: version,
-    can_be_infer_parent: lsp_doc_can_be_infer_parent(uri_copy, path_copy, text_copy),
-    next: server.docs,
+    mem: region(label: "dcf.lsp.doc", limit: LspDocLimit),
   }
-  server.docs = doc
-}
-
-fn lsp_clone_docs_list(head: *const LspDoc) *LspDoc in region {
-  out_head: *LspDoc = nil
-  out_tail: *LspDoc = nil
-  cur := head
-  for cur != nil {
-    text_copy := #clone(cur.text)
-    doc := #alloc(LspDoc)
-    doc.* = .{
-      uri: #clone(cur.uri),
-      path: #clone(cur.path),
-      text: text_copy,
-      starts: line_starts(text_copy),
-      version: cur.version,
-      can_be_infer_parent: cur.can_be_infer_parent,
-    }
-    if out_tail == nil { out_head = doc } else { out_tail.next = doc }
-    out_tail = doc
-    cur = cur.next
+  in doc.mem {
+    doc.uri = #clone(uri)
+    doc.path = normalize_path(uri_to_path(doc.uri))
+    doc.text = #clone(text)
+    doc.starts = line_starts(doc.text)
+    doc.can_be_infer_parent = lsp_doc_can_be_infer_parent(doc.uri, doc.path, doc.text)
   }
-  return out_head
-}
-
-fn lsp_replace_docs_in_region(server: *LspServer) in region {
-  server.docs = lsp_clone_docs_list(server.docs)
+  return #take(&doc)
 }
 
 fn lsp_set_doc(server: *LspServer, uri: str, text: str) {
   server.doc_seq += 1
-  server.doc_churn += 1
-  existing := lsp_find_doc(server, uri)
-  if existing != nil {
-    in server.docs_mem {
-      lsp_doc_update_in_region(existing, text, server.doc_seq)
+  next := lsp_make_doc(uri, text, server.doc_seq)
+  for i in 0..server.docs.len {
+    if server.docs[i].uri == uri {
+      server.docs[i] = #take(&next)
+      return
     }
-    return
   }
-  in server.docs_mem {
-    lsp_doc_prepend_in_region(server, uri, text, server.doc_seq)
+  in server.app_mem {
+    #push(&server.docs, #take(&next))
   }
 }
 
 fn lsp_remove_doc(server: *LspServer, uri: str) {
   server.doc_seq += 1
-  server.doc_churn += 1
-  prev: *LspDoc = nil
-  cur := server.docs
-  for cur != nil {
-    if cur.uri == uri {
-      if prev == nil { server.docs = cur.next } else { prev.next = cur.next }
+  for i in 0..server.docs.len {
+    if server.docs[i].uri == uri {
+      #delete(&server.docs, i)
       return
     }
-    prev = cur
-    cur = cur.next
   }
-}
-
-fn lsp_add_root_in_region(server: *LspServer, raw_path: str) in region {
-  norm := normalize_path(raw_path)
-  if norm.len == 0 { return }
-  for i in 0..server.root_count {
-    if server.roots[i] == norm { return }
-  }
-  server.roots[server.root_count] = norm
-  server.root_count += 1
 }
 
 fn lsp_add_root(server: *LspServer, raw_path: str) {
-  if raw_path.len == 0 || server.root_count >= server.roots.len || server.roots_mem == nil { return }
-  in server.roots_mem {
-    lsp_add_root_in_region(server, raw_path)
+  if raw_path.len == 0 || server.app_mem == nil { return }
+  in server.app_mem {
+    norm := normalize_path(raw_path)
+    if norm.len == 0 { return }
+    for i in 0..server.roots.len {
+      if server.roots[i] == norm { return }
+    }
+    #push(&server.roots, norm)
   }
 }
 
@@ -232,7 +183,7 @@ fn lsp_path_within_schema_prefix(from_path: str, resolved: str) bool in region {
   n := collect_all_schema_prefixes(prefixes[..])
   for i in 0..n {
     hit := false
-    region scratch {
+    region scratch(label: "dcf.lsp.prefix_check") {
       base_norm := normalize_path(prefixes[i].dir)
       if base_norm.len > 0 && path_within_root_canonical(from_norm, base_norm) && path_within_root_canonical(resolved, base_norm) {
         hit = true
@@ -279,8 +230,8 @@ fn lsp_path_allowed(server: *const LspServer, from_path: str, raw_target: str, r
     if base.len == 0 { return false }
     return path_within_root_canonical(resolved, normalize_path(base))
   }
-  if server != nil && server.root_count > 0 {
-    for i in 0..server.root_count {
+  if server != nil && server.roots.len > 0 {
+    for i in 0..server.roots.len {
       if path_within_root_canonical(resolved, server.roots[i]) { return true }
     }
     return lsp_path_within_schema_prefix(from_path, resolved)
@@ -355,7 +306,7 @@ fn lsp_read_message(br: *bufio.Reader) str in region {
     }
   }
   if !has_len || content_len == 0 || content_len > LspMaxBody { return "" }
-  buf := #alloc([]u8, content_len)
+  buf := #try_alloc([]u8, content_len) catch { return "" }
   got := io.read_exact(bufio.reader_adapter(br), buf) catch 0
   if got < content_len { return "" }
   return #cast(str, buf)
@@ -544,7 +495,7 @@ fn lsp_schema_loader_fn(user: rawptr, from_path: str, import_path: str) dcf.Sche
     open_doc := lsp_find_doc_by_path(server, resolved)
     if open_doc != nil {
       return .{
-        source: open_doc.text,
+        source: #clone(open_doc.text),
         resolved_path: resolved,
         ok: true,
       }
@@ -670,7 +621,7 @@ fn lsp_find_use_fragment_in_parent(parent_path: str, text: str, target_path: str
         if rel.len > 0 && rel[0] != '=' && rel[0] != '{' && rel[0] != ':' {
           matched := false
           buf: [2048]u8
-          region scratch(buf[..]) {
+          region scratch(buf[..], label: "dcf.lsp.use_scan") {
             resolved := normalize_path(resolve_relative_path(parent_path, rel))
             matched = resolved == target_path
           }
@@ -746,9 +697,16 @@ fn lsp_tracked_add_stamp(tl: *LspTrackedLoader, st: LspFileStamp) in region {
     cur = cur.next
   }
   node := #alloc(LspFileStamp)
-  node.* = st
-  node.path = #clone(st.path)
-  node.next = tl.stamps
+  node.* = .{
+    path: #clone(st.path),
+    size: st.size,
+    inode: st.inode,
+    modified_seconds: st.modified_seconds,
+    modified_nanoseconds: st.modified_nanoseconds,
+    from_open_doc: st.from_open_doc,
+    doc_version: st.doc_version,
+    next: tl.stamps,
+  }
   tl.stamps = node
 }
 
@@ -1117,15 +1075,11 @@ fn lsp_load_explicit_schema(server: *LspServer, from_path: str, headers: []const
 fn lsp_infer_open_stamps_match(server: *LspServer, target_path: str, stamps: *const LspDocStamp) bool {
   // Check every open parent-candidate doc (except target_path) matches stamps in order.
   st := stamps
-  doc := server.docs
-  for doc != nil {
-    if doc.path == target_path || !doc.can_be_infer_parent {
-      doc = doc.next
-      continue
-    }
+  for i in 0..server.docs.len {
+    doc := &server.docs[i]
+    if doc.path == target_path || !doc.can_be_infer_parent { continue }
     if st == nil || doc.version != st.version || doc.path != st.path { return false }
     st = st.next
-    doc = doc.next
   }
   return st == nil
 }
@@ -1133,15 +1087,14 @@ fn lsp_infer_open_stamps_match(server: *LspServer, target_path: str, stamps: *co
 fn lsp_infer_capture_open_stamps(server: *LspServer, target_path: str) *LspDocStamp in region {
   head: *LspDocStamp = nil
   tail: *LspDocStamp = nil
-  doc := server.docs
-  for doc != nil {
+  for i in 0..server.docs.len {
+    doc := &server.docs[i]
     if doc.path != target_path && doc.can_be_infer_parent {
       node := #alloc(LspDocStamp)
       node.* = .{ path: #clone(doc.path), version: doc.version }
       if tail == nil { head = node } else { tail.next = node }
       tail = node
     }
-    doc = doc.next
   }
   return head
 }
@@ -1152,9 +1105,16 @@ fn lsp_clone_file_stamps(head: *const LspFileStamp) *LspFileStamp in region {
   cur := head
   for cur != nil {
     st := #alloc(LspFileStamp)
-    st.* = cur.*
-    st.path = #clone(cur.path)
-    st.next = nil
+    st.* = .{
+      path: #clone(cur.path),
+      size: cur.size,
+      inode: cur.inode,
+      modified_seconds: cur.modified_seconds,
+      modified_nanoseconds: cur.modified_nanoseconds,
+      from_open_doc: cur.from_open_doc,
+      doc_version: cur.doc_version,
+      next: nil,
+    }
     if out_tail == nil { out_head = st } else { out_tail.next = st }
     out_tail = st
     cur = cur.next
@@ -1261,9 +1221,16 @@ fn lsp_infer_store_entry_in_region(server: *LspServer, src: *const LspInferCache
     entry.parent_path = #clone(src.parent_path)
     entry.fragment = #clone(src.fragment)
     for hi in 0..src.hcount { entry.headers[hi] = lsp_clone_schema_header(src.headers[hi]) }
-    entry.parent_stamp = src.parent_stamp
-    entry.parent_stamp.path = entry.parent_path
-    entry.parent_stamp.next = nil
+    entry.parent_stamp = .{
+      path: entry.parent_path,
+      size: src.parent_stamp.size,
+      inode: src.parent_stamp.inode,
+      modified_seconds: src.parent_stamp.modified_seconds,
+      modified_nanoseconds: src.parent_stamp.modified_nanoseconds,
+      from_open_doc: src.parent_stamp.from_open_doc,
+      doc_version: src.parent_stamp.doc_version,
+      next: nil,
+    }
   } else {
     if src.dir0.len > 0 { entry.dir0 = #clone(src.dir0) }
     if src.dir1.len > 0 { entry.dir1 = #clone(src.dir1) }
@@ -1334,30 +1301,28 @@ fn lsp_infer_parent_fragment_schema(server: *LspServer, uri: str) *const dcf.Sch
 
   // 1. Check currently open LSP documents first (always freshest unsaved text).
   pheaders: [32]SchemaHeader
-  cur := server.docs
-  for cur != nil {
-    if !cur.can_be_infer_parent {
-      cur = cur.next
-      continue
-    }
+  for i in 0..server.docs.len {
+    if !server.docs[i].can_be_infer_parent { continue }
+    cand_path := #clone(server.docs[i].path)
+    cand_text := #clone(server.docs[i].text)
+    cand_ver := server.docs[i].version
     frag: str = ""
     pcount: usize = 0
-    inferred := lsp_try_parent_candidate_info(server, cur.path, cur.text, target_path, &frag, pheaders[..], &pcount)
+    inferred := lsp_try_parent_candidate_info(server, cand_path, cand_text, target_path, &frag, pheaders[..], &pcount)
     if inferred != nil {
       entry.found = true
-      entry.parent_path = cur.path
+      entry.parent_path = cand_path
       entry.fragment = frag
       entry.hcount = pcount
       for hi in 0..pcount { entry.headers[hi] = pheaders[hi] }
       entry.parent_stamp = .{
-        path: cur.path,
+        path: entry.parent_path,
         from_open_doc: true,
-        doc_version: cur.version,
+        doc_version: cand_ver,
       }
       lsp_infer_store_entry(server, &entry)
       return inferred
     }
-    cur = cur.next
   }
 
   // 2. Scan same directory and parent directory for `.dcf` files that `use` this fragment.
@@ -1366,9 +1331,9 @@ fn lsp_infer_parent_fragment_schema(server: *LspServer, uri: str) *const dcf.Sch
   if dir0.len > 1 {
     d1 := cli_path_dirname(dir0)
     if d1.len > 0 && d1 != dir0 {
-      allow_d1 := server == nil || server.root_count == 0
+      allow_d1 := server == nil || server.roots.len == 0
       if !allow_d1 {
-        for ri in 0..server.root_count {
+        for ri in 0..server.roots.len {
           if path_within_root_canonical(d1, server.roots[ri]) {
             allow_d1 = true
             break
@@ -1400,7 +1365,7 @@ fn lsp_infer_parent_fragment_schema(server: *LspServer, uri: str) *const dcf.Sch
   }
   for dir in dirs {
     if dir.len == 0 { continue }
-    region scratch {
+    region scratch(label: "dcf.lsp.infer_dir") {
       entries := fs.list(dir) catch { continue }
       for e in entries {
         if e.kind != .File || !strings.ends_with(e.name, ".dcf") || strings.ends_with(e.name, ".schema.dcf") { continue }
@@ -1856,13 +1821,15 @@ fn lsp_publish_diagnostics(server: *LspServer, uri: str, text: str) in region {
   lsp_write_message(notif)
 }
 
-fn lsp_republish_open_data_docs(server: *LspServer, changed_uri: str) in region {
-  cur := server.docs
-  for cur != nil {
-    if cur.uri != changed_uri {
-      lsp_publish_diagnostics(server, cur.uri, cur.text)
+fn lsp_republish_open_data_docs(server: *LspServer, changed_uri: str) {
+  for i in 0..server.docs.len {
+    if server.docs[i].uri != changed_uri {
+      region diag(label: "dcf.lsp.diag", limit: LspReqLimit, block: 64 * 1024) {
+        uri := #clone(server.docs[i].uri)
+        text := #clone(server.docs[i].text)
+        lsp_publish_diagnostics(server, uri, text)
+      }
     }
-    cur = cur.next
   }
 }
 
@@ -2657,7 +2624,7 @@ fn lsp_handle_hover(server: *LspServer, params: *const json.Value) *json.Value i
   if line0 >= LspMaxLine { return json.push_null() }
   doc := lsp_find_doc(server, uri)
   if doc == nil { return json.push_null() }
-  line := lsp_line_of(doc.text, doc.starts, line0)
+  line := #clone(lsp_line_of(doc.text, doc.starts, line0))
   col0 := lsp_char_to_byte(line, col_char, server.utf8_positions)
   md: str = ""
   if lsp_is_schema_uri(uri) {
@@ -2730,7 +2697,7 @@ fn lsp_handle_hover(server: *LspServer, params: *const json.Value) *json.Value i
     rules := lsp_load_schema_for(server, uri, doc.text)
     resolved_root := lsp_resolve_data_with_schema(tolerant_root, rules)
     // 1. Hovering on a `//@schema ...` line gives a glimpse of that schema + resolved composite.
-    trimmed := lsp_trim_ws(line)
+    trimmed := lsp_trim_ws(#clone(line))
     rel := parse_schema_directive_path(trimmed)
     if rel.len > 0 {
       hfrag: str = ""
@@ -2918,11 +2885,13 @@ fn lsp_apply_prefixes_object(obj: *const json.Value) {
   }
 }
 
-fn lsp_republish_all_docs(server: *LspServer) in region {
-  cur := server.docs
-  for cur != nil {
-    lsp_publish_diagnostics(server, cur.uri, cur.text)
-    cur = cur.next
+fn lsp_republish_all_docs(server: *LspServer) {
+  for i in 0..server.docs.len {
+    region diag(label: "dcf.lsp.diag", limit: LspReqLimit, block: 64 * 1024) {
+      uri := #clone(server.docs[i].uri)
+      text := #clone(server.docs[i].text)
+      lsp_publish_diagnostics(server, uri, text)
+    }
   }
 }
 
@@ -3055,6 +3024,7 @@ fn lsp_parse_schema_lenient(server: *LspServer, uri: str, text: str, line0: usiz
   if rules != nil { return rules }
   cleaned := lsp_blank_line0(text, line0)
   prob: dcf.Problem
+  _ = prob
   return lsp_parse_schema_doc(server, uri, cleaned, &prob) catch nil
 }
 
@@ -3340,11 +3310,15 @@ fn lsp_handle_completion(server: *LspServer, params: *const json.Value) *json.Va
   if line0 >= LspMaxLine { return items }
   doc := lsp_find_doc(server, uri)
   if doc == nil { return items }
-  line := lsp_line_of(doc.text, doc.starts, line0)
+  line := #clone(lsp_line_of(doc.text, doc.starts, line0))
   col0 := lsp_char_to_byte(line, col_char, server.utf8_positions)
   before := line[..col0]
   if lsp_complete_schema_directive(server, items, uri, before) { return items }
-  if lsp_is_schema_uri(uri) { return lsp_complete_schema_doc(server, uri, doc.text, line0, before) }
+  if lsp_is_schema_uri(uri) {
+    schema_text := #clone(doc.text)
+    schema_before := #clone(before)
+    return lsp_complete_schema_doc(server, uri, schema_text, line0, schema_before)
+  }
   if lsp_complete_use_or_extend(server, items, uri, before, false) { return items }
   rules := lsp_load_schema_for(server, uri, doc.text)
   data_root := lsp_parse_data_tolerant(server, uri, doc.text, line0)
@@ -3782,7 +3756,7 @@ fn lsp_handle_references(server: *LspServer, params: *const json.Value) *json.Va
   if line0 >= LspMaxLine { return locs }
   doc := lsp_find_doc(server, uri)
   if doc == nil || lsp_is_schema_uri(uri) { return locs }
-  line := lsp_line_of(doc.text, doc.starts, line0)
+  line := #clone(lsp_line_of(doc.text, doc.starts, line0))
   col0 := lsp_char_to_byte(line, col_char, server.utf8_positions)
   root := lsp_parse_data_tolerant(server, uri, doc.text, line0)
   sym := lsp_symbol_at(doc.text, doc.starts, line0, col0, root)
@@ -3811,7 +3785,7 @@ fn lsp_handle_rename(server: *LspServer, params: *const json.Value) *json.Value 
   if line0 >= LspMaxLine { return json.push_null() }
   doc := lsp_find_doc(server, uri)
   if doc == nil || lsp_is_schema_uri(uri) { return json.push_null() }
-  line := lsp_line_of(doc.text, doc.starts, line0)
+  line := #clone(lsp_line_of(doc.text, doc.starts, line0))
   col0 := lsp_char_to_byte(line, col_char, server.utf8_positions)
   root := lsp_parse_data_tolerant(server, uri, doc.text, line0)
   sym := lsp_symbol_at(doc.text, doc.starts, line0, col0, root)
@@ -3845,7 +3819,7 @@ fn lsp_handle_definition(server: *LspServer, params: *const json.Value) *json.Va
   if line0 >= LspMaxLine { return json.push_null() }
   doc := lsp_find_doc(server, uri)
   if doc == nil { return json.push_null() }
-  line := lsp_line_of(doc.text, doc.starts, line0)
+  line := #clone(lsp_line_of(doc.text, doc.starts, line0))
   col0 := lsp_char_to_byte(line, col_char, server.utf8_positions)
   if !lsp_is_schema_uri(uri) {
     // Clicking on a `//@schema ...` line jumps to that exact schema file.
@@ -4163,15 +4137,14 @@ fn lsp_push_quickfix(actions: *json.Value, uri: str, title: str, edit: *json.Val
 
 fn lsp_add_diag_code_action(
   server: *LspServer,
-  doc: *const LspDoc,
+  uri: str,
+  doc_text: str,
+  starts: []const usize,
   rules: *const dcf.Schema,
   data_root: *const dcf.Value,
   d: *const json.Value,
   actions: *json.Value,
 ) in region {
-  uri := doc.uri
-  doc_text := doc.text
-  starts := doc.starts
   msg := json.get<str>(d, "message") catch ""
   rng := json.object_get(d, "range")
   start := json.object_get(rng, "start")
@@ -4309,6 +4282,8 @@ fn lsp_handle_code_action(server: *LspServer, params: *const json.Value) *json.V
     }
   }
   if !json.is_array(diags) { return actions }
+  doc_text := #clone(doc.text)
+  doc_starts := #clone(doc.starts)
   tried_raw := false
   raw_root: *const dcf.Value = nil
   has_blanked := false
@@ -4334,12 +4309,12 @@ fn lsp_handle_code_action(server: *LspServer, params: *const json.Value) *json.V
         } else {
           has_blanked = true
           blanked_line0 = line0
-          blanked_root = lsp_parse_data_tolerant_with_raw(server, doc.uri, doc.text, line0, nil)
+          blanked_root = lsp_parse_data_tolerant_with_raw(server, uri, doc_text, line0, nil)
           data_root = blanked_root
         }
       }
     }
-    lsp_add_diag_code_action(server, doc, rules, data_root, d, actions)
+    lsp_add_diag_code_action(server, uri, doc_text, doc_starts, rules, data_root, d, actions)
     d = d.next
   }
   return actions
@@ -4377,211 +4352,201 @@ fn lsp_send_error(id: *const json.Value, code: str, message: str) in region {
 }
 
 pub fn run_lsp() i32 {
-  docs_mem: region
-  schema_cache_mem: region
-  data_cache_mem: region
-  infer_cache_mem: region
-  roots_mem: region
-  server := LspServer{
-    docs_mem: &docs_mem,
-    schema_cache_mem: &schema_cache_mem,
-    data_cache_mem: &data_cache_mem,
-    infer_cache_mem: &infer_cache_mem,
-    roots_mem: &roots_mem,
-  }
-  stdin_buf: [8192]u8
-  br := bufio.reader(console.stdin(), stdin_buf[..])
-  for {
-    if server.doc_churn >= 32 {
-      fresh: region
-      in fresh {
-        lsp_replace_docs_in_region(&server)
+  region app(label: "dcf.lsp.app", limit: LspAppLimit) {
+    schema_cache_mem := region(label: "dcf.lsp.schema_cache", limit: LspCacheLimit)
+    data_cache_mem := region(label: "dcf.lsp.data_cache", limit: LspCacheLimit)
+    infer_cache_mem := region(label: "dcf.lsp.infer_cache", limit: LspCacheLimit)
+    server := LspServer{
+      app_mem: &app,
+      schema_cache_mem: &schema_cache_mem,
+      data_cache_mem: &data_cache_mem,
+      infer_cache_mem: &infer_cache_mem,
+    }
+    stdin_buf: [8192]u8
+    br := bufio.reader(console.stdin(), stdin_buf[..])
+    for {
+      if server.schema_cache_count >= LspMaxCacheEntries || server.schema_cache_churn >= 32 {
+        server.schema_cache = nil
+        server.schema_cache_count = 0
+        server.schema_cache_churn = 0
+        #clear(&schema_cache_mem)
       }
-      server.doc_churn = 0
-      docs_mem = #take(&fresh)
-    }
-    if server.schema_cache_count >= LspMaxCacheEntries || server.schema_cache_churn >= 32 {
-      server.schema_cache = nil
-      server.schema_cache_count = 0
-      server.schema_cache_churn = 0
-      #clear(&schema_cache_mem)
-    }
-    if server.data_cache_count >= LspMaxCacheEntries || server.data_cache_churn >= 32 {
-      server.data_cache = nil
-      server.data_cache_count = 0
-      server.data_cache_churn = 0
-      #clear(&data_cache_mem)
-    }
-    if server.infer_cache_count >= LspMaxCacheEntries || server.infer_cache_churn >= 32 {
-      server.infer_cache = nil
-      server.infer_cache_count = 0
-      server.infer_cache_churn = 0
-      #clear(&infer_cache_mem)
-    }
-    region req(block: 64 * 1024) {
-      raw := lsp_read_message(&br)
-      if raw.len == 0 { return 0 }
-      msg := json.parse(raw) catch { continue }
-      method := json.get<str>(msg, "method") catch ""
-      id := json.object_get(msg, "id")
-      params := json.object_get(msg, "params")
-      case method {
-        "initialize" => {
-          // Collect workspace roots for import/completion confinement.
-          root_uri := json.get<str>(params, "rootUri") catch ""
-          if root_uri.len > 0 { lsp_add_root(&server, uri_to_path(root_uri)) }
-          root_path := json.get<str>(params, "rootPath") catch ""
-          if root_path.len > 0 { lsp_add_root(&server, root_path) }
-          ws_folders := json.object_get(params, "workspaceFolders")
-          if json.is_array(ws_folders) {
-            wf := ws_folders.first
-            for wf != nil {
-              wf_uri := json.get<str>(wf, "uri") catch ""
-              if wf_uri.len > 0 { lsp_add_root(&server, uri_to_path(wf_uri)) }
-              wf = wf.next
+      if server.data_cache_count >= LspMaxCacheEntries || server.data_cache_churn >= 32 {
+        server.data_cache = nil
+        server.data_cache_count = 0
+        server.data_cache_churn = 0
+        #clear(&data_cache_mem)
+      }
+      if server.infer_cache_count >= LspMaxCacheEntries || server.infer_cache_churn >= 32 {
+        server.infer_cache = nil
+        server.infer_cache_count = 0
+        server.infer_cache_churn = 0
+        #clear(&infer_cache_mem)
+      }
+      region req(label: "dcf.lsp.req", limit: LspReqLimit, block: 64 * 1024) {
+        raw := lsp_read_message(&br)
+        if raw.len == 0 { return 0 }
+        msg := json.parse_borrowed(raw) catch { continue }
+        method := json.get<str>(msg, "method") catch ""
+        id := json.object_get(msg, "id")
+        params := json.object_get(msg, "params")
+        case method {
+          "initialize" => {
+            // Collect workspace roots for import/completion confinement.
+            root_uri := json.get<str>(params, "rootUri") catch ""
+            if root_uri.len > 0 { lsp_add_root(&server, uri_to_path(root_uri)) }
+            root_path := json.get<str>(params, "rootPath") catch ""
+            if root_path.len > 0 { lsp_add_root(&server, root_path) }
+            ws_folders := json.object_get(params, "workspaceFolders")
+            if json.is_array(ws_folders) {
+              wf := ws_folders.first
+              for wf != nil {
+                wf_uri := json.get<str>(wf, "uri") catch ""
+                if wf_uri.len > 0 { lsp_add_root(&server, uri_to_path(wf_uri)) }
+                wf = wf.next
+              }
             }
-          }
-          // Negotiate positionEncoding: prefer utf-8 if client advertises support, else utf-16.
-          client_caps := json.object_get(params, "capabilities")
-          if json.is_object(client_caps) {
-            gen_caps := json.object_get(client_caps, "general")
-            if json.is_object(gen_caps) {
-              encs := json.object_get(gen_caps, "positionEncodings")
-              if json.is_array(encs) {
-                ec := encs.first
-                for ec != nil {
-                  if json.is_string(ec) && ec.text == "utf-8" {
-                    server.utf8_positions = true
-                    break
+            // Negotiate positionEncoding: prefer utf-8 if client advertises support, else utf-16.
+            client_caps := json.object_get(params, "capabilities")
+            if json.is_object(client_caps) {
+              gen_caps := json.object_get(client_caps, "general")
+              if json.is_object(gen_caps) {
+                encs := json.object_get(gen_caps, "positionEncodings")
+                if json.is_array(encs) {
+                  ec := encs.first
+                  for ec != nil {
+                    if json.is_string(ec) && ec.text == "utf-8" {
+                      server.utf8_positions = true
+                      break
+                    }
+                    ec = ec.next
                   }
-                  ec = ec.next
                 }
               }
             }
-          }
-          init_opts := json.object_get(params, "initializationOptions")
-          if json.is_object(init_opts) {
-            lsp_apply_prefixes_object(json.object_get(init_opts, "prefixes"))
-            lsp_apply_prefixes_object(json.object_get(init_opts, "schemaPrefixes"))
-            server.prefix_gen += 1
-          }
-          caps := json.push_object()
-          if server.utf8_positions {
-            json.add_member(caps, "positionEncoding", json.push_string("utf-8"))
-          } else {
-            json.add_member(caps, "positionEncoding", json.push_string("utf-16"))
-          }
-          json.add_member(caps, "textDocumentSync", json.push_number("1"))
-          json.add_member(caps, "hoverProvider", json.push_bool(true))
-          json.add_member(caps, "definitionProvider", json.push_bool(true))
-          json.add_member(caps, "referencesProvider", json.push_bool(true))
-          json.add_member(caps, "renameProvider", json.push_bool(true))
-          json.add_member(caps, "documentSymbolProvider", json.push_bool(true))
-          json.add_member(caps, "documentFormattingProvider", json.push_bool(true))
-          json.add_member(caps, "codeActionProvider", json.push_bool(true))
-          comp := json.push_object()
-          triggers := json.push_array()
-          json.add(triggers, json.push_string(" "))
-          json.add(triggers, json.push_string("="))
-          json.add(triggers, json.push_string(":"))
-          json.add(triggers, json.push_string("."))
-          json.add(triggers, json.push_string("$"))
-          json.add(triggers, json.push_string("/"))
-          json.add(triggers, json.push_string("@"))
-          json.add(triggers, json.push_string("|"))
-          json.add(triggers, json.push_string("["))
-          json.add(triggers, json.push_string("\""))
-          json.add_member(comp, "triggerCharacters", triggers)
-          json.add_member(caps, "completionProvider", comp)
-          info := json.push_object()
-          json.add_member(info, "name", json.push_string("dcf-lsp"))
-          json.add_member(info, "version", json.push_string(Version))
-          res := json.push_object()
-          json.add_member(res, "capabilities", caps)
-          json.add_member(res, "serverInfo", info)
-          lsp_send_result(id, res)
-        }
-        "workspace/didChangeConfiguration" => {
-          settings := json.object_get(params, "settings")
-          if json.is_object(settings) {
-            lsp_apply_prefixes_object(json.object_get(settings, "prefixes"))
-            lsp_apply_prefixes_object(json.object_get(settings, "schemaPrefixes"))
-            dcf_sec := json.object_get(settings, "dcf")
-            if json.is_object(dcf_sec) {
-              lsp_apply_prefixes_object(json.object_get(dcf_sec, "prefixes"))
-              lsp_apply_prefixes_object(json.object_get(dcf_sec, "schemaPrefixes"))
+            init_opts := json.object_get(params, "initializationOptions")
+            if json.is_object(init_opts) {
+              lsp_apply_prefixes_object(json.object_get(init_opts, "prefixes"))
+              lsp_apply_prefixes_object(json.object_get(init_opts, "schemaPrefixes"))
+              server.prefix_gen += 1
             }
-            server.prefix_gen += 1
-            lsp_republish_all_docs(&server)
+            caps := json.push_object()
+            if server.utf8_positions {
+              json.add_member(caps, "positionEncoding", json.push_string("utf-8"))
+            } else {
+              json.add_member(caps, "positionEncoding", json.push_string("utf-16"))
+            }
+            json.add_member(caps, "textDocumentSync", json.push_number("1"))
+            json.add_member(caps, "hoverProvider", json.push_bool(true))
+            json.add_member(caps, "definitionProvider", json.push_bool(true))
+            json.add_member(caps, "referencesProvider", json.push_bool(true))
+            json.add_member(caps, "renameProvider", json.push_bool(true))
+            json.add_member(caps, "documentSymbolProvider", json.push_bool(true))
+            json.add_member(caps, "documentFormattingProvider", json.push_bool(true))
+            json.add_member(caps, "codeActionProvider", json.push_bool(true))
+            comp := json.push_object()
+            triggers := json.push_array()
+            json.add(triggers, json.push_string(" "))
+            json.add(triggers, json.push_string("="))
+            json.add(triggers, json.push_string(":"))
+            json.add(triggers, json.push_string("."))
+            json.add(triggers, json.push_string("$"))
+            json.add(triggers, json.push_string("/"))
+            json.add(triggers, json.push_string("@"))
+            json.add(triggers, json.push_string("|"))
+            json.add(triggers, json.push_string("["))
+            json.add(triggers, json.push_string("\""))
+            json.add_member(comp, "triggerCharacters", triggers)
+            json.add_member(caps, "completionProvider", comp)
+            info := json.push_object()
+            json.add_member(info, "name", json.push_string("dcf-lsp"))
+            json.add_member(info, "version", json.push_string(Version))
+            res := json.push_object()
+            json.add_member(res, "capabilities", caps)
+            json.add_member(res, "serverInfo", info)
+            lsp_send_result(id, res)
           }
-        }
-        "shutdown" => {
-          server.shutdown = true
-          lsp_send_result(id, json.push_null())
-        }
-        "exit" => {
-          return if server.shutdown { 0 } else { 1 }
-        }
-        "textDocument/didOpen" => {
-          td := json.object_get(params, "textDocument")
-          uri := json.get<str>(td, "uri") catch ""
-          text := json.get<str>(td, "text") catch ""
-          if uri.len > 0 {
-            lsp_set_doc(&server, uri, text)
-            lsp_publish_diagnostics(&server, uri, text)
+          "workspace/didChangeConfiguration" => {
+            settings := json.object_get(params, "settings")
+            if json.is_object(settings) {
+              lsp_apply_prefixes_object(json.object_get(settings, "prefixes"))
+              lsp_apply_prefixes_object(json.object_get(settings, "schemaPrefixes"))
+              dcf_sec := json.object_get(settings, "dcf")
+              if json.is_object(dcf_sec) {
+                lsp_apply_prefixes_object(json.object_get(dcf_sec, "prefixes"))
+                lsp_apply_prefixes_object(json.object_get(dcf_sec, "schemaPrefixes"))
+              }
+              server.prefix_gen += 1
+              lsp_republish_all_docs(&server)
+            }
           }
-        }
-        "textDocument/didChange" => {
-          td := json.object_get(params, "textDocument")
-          uri := json.get<str>(td, "uri") catch ""
-          changes := json.object_get(params, "contentChanges")
-          if uri.len > 0 && json.is_array(changes) && json.count(changes) > 0 {
-            last := json.at(changes, json.count(changes) - 1)
-            text := json.get<str>(last, "text") catch ""
-            lsp_set_doc(&server, uri, text)
-            lsp_publish_diagnostics(&server, uri, text)
-            if lsp_is_schema_uri(uri) { lsp_republish_open_data_docs(&server, uri) }
+          "shutdown" => {
+            server.shutdown = true
+            lsp_send_result(id, json.push_null())
           }
-        }
-        "textDocument/didSave" => {
-          td := json.object_get(params, "textDocument")
-          uri := json.get<str>(td, "uri") catch ""
-          doc := lsp_find_doc(&server, uri)
-          if doc != nil {
-            lsp_publish_diagnostics(&server, uri, doc.text)
-            if lsp_is_schema_uri(uri) { lsp_republish_open_data_docs(&server, uri) }
+          "exit" => {
+            return if server.shutdown { 0 } else { 1 }
           }
-        }
-        "textDocument/didClose" => {
-          td := json.object_get(params, "textDocument")
-          uri := json.get<str>(td, "uri") catch ""
-          if uri.len > 0 {
-            lsp_remove_doc(&server, uri)
-            notif := json.push_object()
-            json.add_member(notif, "jsonrpc", json.push_string("2.0"))
-            json.add_member(notif, "method", json.push_string("textDocument/publishDiagnostics"))
-            np := json.push_object()
-            json.add_member(np, "uri", json.push_string(uri))
-            json.add_member(np, "diagnostics", json.push_array())
-            json.add_member(notif, "params", np)
-            lsp_write_message(notif)
+          "textDocument/didOpen" => {
+            td := json.object_get(params, "textDocument")
+            uri := json.get<str>(td, "uri") catch ""
+            text := json.get<str>(td, "text") catch ""
+            if uri.len > 0 {
+              lsp_set_doc(&server, uri, text)
+              lsp_publish_diagnostics(&server, uri, text)
+            }
           }
-        }
-        "textDocument/hover" => { lsp_send_result(id, lsp_handle_hover(&server, params)) }
-        "textDocument/completion" => { lsp_send_result(id, lsp_handle_completion(&server, params)) }
-        "textDocument/definition" => { lsp_send_result(id, lsp_handle_definition(&server, params)) }
-        "textDocument/references" => { lsp_send_result(id, lsp_handle_references(&server, params)) }
-        "textDocument/rename" => { lsp_send_result(id, lsp_handle_rename(&server, params)) }
-        "textDocument/documentSymbol" => { lsp_send_result(id, lsp_handle_document_symbol(&server, params)) }
-        "textDocument/formatting" => { lsp_send_result(id, lsp_handle_formatting(&server, params)) }
-        "textDocument/codeAction" => { lsp_send_result(id, lsp_handle_code_action(&server, params)) }
-        _ => {
-          if !json.is_missing(id) {
-            lsp_send_error(id, "-32601", strings.format("Method not found: {}", method))
+          "textDocument/didChange" => {
+            td := json.object_get(params, "textDocument")
+            uri := json.get<str>(td, "uri") catch ""
+            changes := json.object_get(params, "contentChanges")
+            if uri.len > 0 && json.is_array(changes) && json.count(changes) > 0 {
+              last := json.at(changes, json.count(changes) - 1)
+              text := json.get<str>(last, "text") catch ""
+              lsp_set_doc(&server, uri, text)
+              lsp_publish_diagnostics(&server, uri, text)
+              if lsp_is_schema_uri(uri) { lsp_republish_open_data_docs(&server, uri) }
+            }
+          }
+          "textDocument/didSave" => {
+            td := json.object_get(params, "textDocument")
+            uri := json.get<str>(td, "uri") catch ""
+            doc := lsp_find_doc(&server, uri)
+            if doc != nil {
+              lsp_publish_diagnostics(&server, uri, doc.text)
+              if lsp_is_schema_uri(uri) { lsp_republish_open_data_docs(&server, uri) }
+            }
+          }
+          "textDocument/didClose" => {
+            td := json.object_get(params, "textDocument")
+            uri := json.get<str>(td, "uri") catch ""
+            if uri.len > 0 {
+              lsp_remove_doc(&server, uri)
+              notif := json.push_object()
+              json.add_member(notif, "jsonrpc", json.push_string("2.0"))
+              json.add_member(notif, "method", json.push_string("textDocument/publishDiagnostics"))
+              np := json.push_object()
+              json.add_member(np, "uri", json.push_string(uri))
+              json.add_member(np, "diagnostics", json.push_array())
+              json.add_member(notif, "params", np)
+              lsp_write_message(notif)
+            }
+          }
+          "textDocument/hover" => { lsp_send_result(id, lsp_handle_hover(&server, params)) }
+          "textDocument/completion" => { lsp_send_result(id, lsp_handle_completion(&server, params)) }
+          "textDocument/definition" => { lsp_send_result(id, lsp_handle_definition(&server, params)) }
+          "textDocument/references" => { lsp_send_result(id, lsp_handle_references(&server, params)) }
+          "textDocument/rename" => { lsp_send_result(id, lsp_handle_rename(&server, params)) }
+          "textDocument/documentSymbol" => { lsp_send_result(id, lsp_handle_document_symbol(&server, params)) }
+          "textDocument/formatting" => { lsp_send_result(id, lsp_handle_formatting(&server, params)) }
+          "textDocument/codeAction" => { lsp_send_result(id, lsp_handle_code_action(&server, params)) }
+          _ => {
+            if !json.is_missing(id) {
+              lsp_send_error(id, "-32601", strings.format("Method not found: {}", method))
+            }
           }
         }
       }
     }
   }
-  return 0
 }

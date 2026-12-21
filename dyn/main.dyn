@@ -17,7 +17,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: str = "0.18.8"
+const Version: str = "0.18.9"
 const MaxFile: usize = 64 * 1024 * 1024
 
 const MaxSchemaPrefixes: usize = 64
@@ -71,67 +71,73 @@ fn path_within_root(path: str, root: str) bool {
   return path.len > root.len && path[root.len] == '/'
 }
 
-fn canonical_path(path: str) str in region {
+fn canonical_path(path: str) str in region out {
   if path.len == 0 { return "" }
-  cur_path := normalize_path(path)
-  hops: usize = 0
-  for {
-    if cur_path.len == 0 { return "" }
-    prefix: str = ""
-    rest := cur_path
-    if cur_path.len >= 3 && cur_path[1] == ':' && (cur_path[2] == '/' || cur_path[2] == '\\') {
-      prefix = cur_path[..3]
-      rest = cur_path[3..]
-    } else if cur_path[0] == '/' {
-      prefix = "/"
-      rest = cur_path[1..]
-    }
-    if rest.len == 0 { return cur_path }
-    restarted := false
-    built: strings.Builder
-    strings.push(&built, prefix)
-    i: usize = 0
-    for i < rest.len {
-      for i < rest.len && rest[i] == '/' { i += 1 }
-      if i >= rest.len { break }
-      start := i
-      for i < rest.len && rest[i] != '/' { i += 1 }
-      comp := rest[start..i]
-      parent_str := strings.text(&built)
-      if parent_str.len > 0 && parent_str[parent_str.len - 1] != '/' {
-        strings.push_byte(&built, '/')
+  region scratch(from: &out) {
+    cur_path := normalize_path(path)
+    hops: usize = 0
+    for {
+      if cur_path.len == 0 { return "" }
+      prefix: str = ""
+      rest := cur_path
+      if cur_path.len >= 3 && cur_path[1] == ':' && (cur_path[2] == '/' || cur_path[2] == '\\') {
+        prefix = cur_path[..3]
+        rest = cur_path[3..]
+      } else if cur_path[0] == '/' {
+        prefix = "/"
+        rest = cur_path[1..]
       }
-      strings.push(&built, comp)
-      cand := strings.text(&built)
-      md := fs.link_metadata(cand) catch {
-        if i < rest.len { strings.push(&built, rest[i..]) }
-        return normalize_path(strings.text(&built))
+      if rest.len == 0 {
+        in out { return #clone(cur_path) }
       }
-      if fs.is_symbolic_link(md) {
-        hops += 1
-        if hops > 40 { return "" }
-        target := fs.read_link(cand) catch { return "" }
-        tail := rest[i..]
-        next_raw: str = ""
-        if is_abs_path(target) {
-          next_raw = strings.format("{}{}", target, tail)
-        } else {
-          pdir := cli_path_dirname(cand)
-          if pdir.len == 0 || pdir == "." {
-            next_raw = strings.format("{}{}", target, tail)
-          } else if pdir == "/" {
-            next_raw = strings.format("/{}{}", target, tail)
-          } else {
-            next_raw = strings.format("{}/{}{}", pdir, target, tail)
-          }
+      restarted := false
+      built: strings.Builder
+      strings.push(&built, prefix)
+      i: usize = 0
+      for i < rest.len {
+        for i < rest.len && rest[i] == '/' { i += 1 }
+        if i >= rest.len { break }
+        start := i
+        for i < rest.len && rest[i] != '/' { i += 1 }
+        comp := rest[start..i]
+        parent_str := strings.text(&built)
+        if parent_str.len > 0 && parent_str[parent_str.len - 1] != '/' {
+          strings.push_byte(&built, '/')
         }
-        cur_path = normalize_path(next_raw)
-        restarted = true
-        break
+        strings.push(&built, comp)
+        cand := strings.text(&built)
+        md := fs.link_metadata(cand) catch {
+          if i < rest.len { strings.push(&built, rest[i..]) }
+          res := normalize_path(strings.text(&built))
+          in out { return #clone(res) }
+        }
+        if fs.is_symbolic_link(md) {
+          hops += 1
+          if hops > 40 { return "" }
+          target := fs.read_link(cand) catch { return "" }
+          tail := rest[i..]
+          next_raw: str = ""
+          if is_abs_path(target) {
+            next_raw = strings.format("{}{}", target, tail)
+          } else {
+            pdir := cli_path_dirname(cand)
+            if pdir.len == 0 || pdir == "." {
+              next_raw = strings.format("{}{}", target, tail)
+            } else if pdir == "/" {
+              next_raw = strings.format("/{}{}", target, tail)
+            } else {
+              next_raw = strings.format("{}/{}{}", pdir, target, tail)
+            }
+          }
+          cur_path = normalize_path(next_raw)
+          restarted = true
+          break
+        }
       }
-    }
-    if !restarted {
-      return normalize_path(strings.text(&built))
+      if !restarted {
+        res := normalize_path(strings.text(&built))
+        in out { return #clone(res) }
+      }
     }
   }
 }
@@ -249,7 +255,7 @@ fn ensure_prefix_registry_cache() bool in region {
   }
   read_ok := true
   count: usize = 0
-  region scratch {
+  region scratch(label: "dcf.prefix_registry", limit: 16 * 1024 * 1024) {
     src := read_regular_file(reg, MaxFile) catch {
       read_ok = false
       break ""
@@ -1812,7 +1818,8 @@ fn parse_schema_prefix_arg(spec: str) bool {
 }
 
 fn main() i32 {
-  region (block: 4 * 1024 * 1024) {
+  is_lsp := false
+  region boot(label: "dcf.boot", limit: 4 * 1024 * 1024) {
     args := process.arguments() catch { return usage() }
     if args.len < 2 { return usage() }
     command := args[1]
@@ -1842,24 +1849,31 @@ fn main() i32 {
       ai += 1
     }
     rest := filtered[..fcount]
-    return case command {
-      "check" => check_or_json(rest, false)
-      "resolve" => cmd_resolve(rest)
-      "schema" => check_schema(rest)
-      "init" => cmd_init(rest)
-      "gen" => cmd_gen(rest)
-      "json" => check_or_json(rest, true)
-      "fmt" => cmd_fmt(rest)
-      "json-schema" => cmd_json_schema(rest)
-      "lsp" => run_lsp()
-      "prefixes" => cmd_prefixes(rest)
-      "migrate-schema" => migrate(rest)
-      "version", "--version", "-V" => {
-        console.println("dcf {}", Version)
-        break 0
+    if command == "lsp" {
+      is_lsp = true
+    } else if command == "version" || command == "--version" || command == "-V" {
+      console.println("dcf {}", Version)
+      return 0
+    } else if command == "help" || command == "--help" || command == "-h" {
+      return print_help()
+    } else {
+      region cmd(label: "dcf.cmd", limit: 512 * 1024 * 1024, block: 64 * 1024) {
+        return case command {
+          "check" => check_or_json(rest, false)
+          "resolve" => cmd_resolve(rest)
+          "schema" => check_schema(rest)
+          "init" => cmd_init(rest)
+          "gen" => cmd_gen(rest)
+          "json" => check_or_json(rest, true)
+          "fmt" => cmd_fmt(rest)
+          "json-schema" => cmd_json_schema(rest)
+          "prefixes" => cmd_prefixes(rest)
+          "migrate-schema" => migrate(rest)
+          _ => usage()
+        }
       }
-      "help", "--help", "-h" => print_help()
-      _ => usage()
     }
   }
+  if is_lsp { return run_lsp() }
+  return 0
 }

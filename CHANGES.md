@@ -1,5 +1,12 @@
 # Changes
 
+## 0.18.9
+
+- **Region architecture modernization (`dyn/lsp.dyn`, `dyn/format.dyn`, `dyn/main.dyn`, `dyn/dcf/encode.dyn`, `dyn/gen.dyn`, `dyn/jsonschema.dyn`, `dyn/migrate.dyn`, `site/main.dyn`):**
+  - Replace LSP stop-the-world document compaction with per-open-document T2 `mem: region` ownership (`#take`/`#delete`), split T0 boot from T1 LSP, use `#try_alloc` at `Content-Length` boundaries and `json.parse_borrowed` per request, and separate scratch from output across formatter, codegen, JSON Schema, and migration paths.
+  - Replace hand-rolled `OutBuf` doubling in `dyn/dcf/encode.dyn` with `strings.Builder`, and clear all `dyn vet` warnings across `dyn` and `site`.
+- **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.89` and `kit v0.11.9`.
+
 ## 0.18.8
 
 - **LSP, formatter & C SDK performance (`dyn/lsp.dyn`, `dyn/format.dyn`, `dyn/main.dyn`, `c/dcf.h`):** stat-cache `prefixes.dcf`, precompute O(1) line offsets and single-pass enclosing/data walks, add stamp-validated `data_cache` and 32-line capped preview formatting, check import caches before disk reads via `SchemaLoader.resolve`, scope `infer_cache` invalidation, eliminate O(D×N)/O(N²) block rescanning in `dcf fmt`, and add seeded alias hashing, O(1) incremental UTF-8 columns, import caches, and `longjmp` leak fixes to `c/dcf.h`.

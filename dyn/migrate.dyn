@@ -74,9 +74,7 @@ fn looks_like_v02(source: str) bool {
     if word == "use" || word == "extend" {
       ch := source[at]
       if ch != '=' && ch != '{' && ch != ':' && ch != '\n' && ch != '\r' {
-        if !(ch == '/' && at + 1 < source.len && source[at + 1] == '/') {
-          return true
-        }
+        if !(ch == '/' && at + 1 < source.len && source[at + 1] == '/') { return true }
       }
     }
   }
@@ -84,22 +82,49 @@ fn looks_like_v02(source: str) bool {
 }
 
 // The 0.3 text of the 0.1 or 0.2 schema in source.
-pub fn migrate_schema(source: str, problem: *dcf.Problem) str!dcf.Err in region {
-  text := if looks_like_v02(source) {
-    try migrate_v02_to_v03(source, problem)
-  } else {
-    try migrate_v01_to_v03(source, problem)
+pub fn migrate_schema(source: str, problem: *dcf.Problem) str!dcf.Err in region out {
+  region scratch(from: &out) {
+    local_prob: dcf.Problem
+    text := if looks_like_v02(source) {
+      migrate_v02_to_v03(source, &local_prob) catch err {
+        in out {
+          problem.* = .{
+            line: local_prob.line,
+            column: local_prob.column,
+            path: if local_prob.path.len > 0 { #clone(local_prob.path) } else { "" },
+            message: if local_prob.message.len > 0 { #clone(local_prob.message) } else { "" },
+          }
+        }
+        fail err
+      }
+    } else {
+      migrate_v01_to_v03(source, &local_prob) catch err {
+        in out {
+          problem.* = .{
+            line: local_prob.line,
+            column: local_prob.column,
+            path: if local_prob.path.len > 0 { #clone(local_prob.path) } else { "" },
+            message: if local_prob.message.len > 0 { #clone(local_prob.message) } else { "" },
+          }
+        }
+        fail err
+      }
+    }
+    check: dcf.Problem
+    _ = dcf.schema(text, &check) catch {
+      in out {
+        problem.line = 1
+        problem.column = 1
+        problem.path = ""
+        problem.message = strings.format("the converted schema does not read back, at its line {}:{}: {}", check.line, check.column,
+          check.message)
+      }
+      fail .Schema
+    }
+    in out {
+      return #clone(text)
+    }
   }
-  check: dcf.Problem
-  _ = dcf.schema(text, &check) catch {
-    problem.line = 1
-    problem.column = 1
-    problem.path = ""
-    problem.message = strings.format("the converted schema does not read back, at its line {}:{}: {}", check.line, check.column,
-      check.message)
-    fail .Schema
-  }
-  return text
 }
 
 fn migrate_v01_to_v03(source: str, problem: *dcf.Problem) str!dcf.Err in region {

@@ -1,8 +1,8 @@
 // Pure-Dyn static documentation site generator for DCF, powered by kit/site.
 // Usage: dcf-site ROOT OUTPUT
 
-use "heap/path"
-use "heap/strings"
+use "core/path"
+use "core/strings"
 use "std/fs"
 use "std/process"
 use kitsite "../deps/kit/site"
@@ -39,12 +39,12 @@ const PathOverrides: [2]kitsite.PathRule = [
 fn read_dcf_version(root: str) str in region out {
   region scratch(from: &out) {
     raw := fs.read_text(path.join(root, "dyn/main.dyn")) catch {
-      return "0.18.9"
+      return "0.18.10"
     }
     needle := "const Version: str = \""
-    at := strings.find(raw, needle) catch { return "0.18.9" }
+    at := strings.find(raw, needle) catch { return "0.18.10" }
     rest := raw[at + needle.len..]
-    close := strings.find_byte(rest, '"') catch { return "0.18.9" }
+    close := strings.find_byte(rest, '"') catch { return "0.18.10" }
     in out {
       return #clone(rest[..close])
     }
@@ -116,7 +116,8 @@ fn render_home(o: *kitsite.Out, site: *const kitsite.Site) in region {
 fn main() i32 {
   region site(label: "dcf.site", limit: 256 * 1024 * 1024, block: 64 * 1024) {
     args := process.arguments() catch []
-    root := if args.len >= 2 { args[1] } else { "." }
+    root := "."
+    if args.len >= 2 { root = args[1] }
     ver := read_dcf_version(root)
     cfg: kitsite.Config = .{
       tool: "dcf",

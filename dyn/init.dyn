@@ -1,6 +1,6 @@
 // dcf init: generates a starter .dcf configuration file from a DCF schema.
 use "dcf"
-use "heap/strings"
+use "core/strings"
 
 pub enum OptionalMode {
   Commented,
@@ -175,12 +175,14 @@ fn sc_pad_host_labels(host: str, need: usize) str in region {
   if need == 0 { return host }
   first_len: usize = 0
   for first_len < host.len && host[first_len] != '.' { first_len += 1 }
-  room: usize = if first_len < 63 { 63 - first_len } else { 0 }
+  room: usize = 0
+  if first_len < 63 { room = 63 - first_len }
   b: strings.Builder
   rem := need
   for rem > room {
     if rem == 1 { break }
-    lbl: usize = if rem - 1 > 63 { 63 } else { rem - 1 }
+    lbl: usize = rem - 1
+    if lbl > 63 { lbl = 63 }
     if rem - lbl - 1 == 1 && room == 0 && lbl > 1 {
       lbl -= 1
     }
@@ -188,7 +190,8 @@ fn sc_pad_host_labels(host: str, need: usize) str in region {
     strings.push_byte(&b, '.')
     rem -= lbl + 1
   }
-  pad := if rem > room { room } else { rem }
+  pad := rem
+  if pad > room { pad = room }
   for _ in 0..pad { strings.push_byte(&b, 'a') }
   strings.push(&b, host)
   return strings.text(&b)
@@ -229,17 +232,19 @@ fn sc_fit_format_bounds(fmt: dcf.Format, base: str, min_len: usize, has_max: boo
       for _ in 0..need { strings.push(&b, "a") }
       out_val = strings.text(&b)
     } else if fmt == dcf.Format.Email {
-      cap_need := if out_val.len < 254 {
-        if need > 254 - out_val.len { 254 - out_val.len } else { need }
-      } else {
-        0
+      cap_need: usize = 0
+      if out_val.len < 254 {
+        cap_need = need
+        if cap_need > 254 - out_val.len { cap_need = 254 - out_val.len }
       }
       at_pos := strings.find_byte(out_val, '@') catch out_val.len
       if at_pos < out_val.len {
         local := out_val[..at_pos]
         domain := out_val[at_pos + 1..]
-        local_room: usize = if local.len < 64 { 64 - local.len } else { 0 }
-        local_pad := if cap_need > local_room { local_room } else { cap_need }
+        local_room: usize = 0
+        if local.len < 64 { local_room = 64 - local.len }
+        local_pad := cap_need
+        if local_pad > local_room { local_pad = local_room }
         rem := cap_need - local_pad
         padded_domain := sc_pad_host_labels(domain, rem)
         b: strings.Builder
@@ -250,10 +255,10 @@ fn sc_fit_format_bounds(fmt: dcf.Format, base: str, min_len: usize, has_max: boo
         out_val = strings.text(&b)
       }
     } else if fmt == dcf.Format.Host {
-      cap_need := if out_val.len < 253 {
-        if need > 253 - out_val.len { 253 - out_val.len } else { need }
-      } else {
-        0
+      cap_need: usize = 0
+      if out_val.len < 253 {
+        cap_need = need
+        if cap_need > 253 - out_val.len { cap_need = 253 - out_val.len }
       }
       out_val = sc_pad_host_labels(out_val, cap_need)
     } else if fmt == dcf.Format.Semver {
@@ -270,19 +275,20 @@ fn sc_fit_format_bounds(fmt: dcf.Format, base: str, min_len: usize, has_max: boo
 }
 
 fn sc_string_placeholder(rule: *const dcf.Rule, hint_name: str, idx: usize) str in region {
-  min_len: usize = if rule.min != nil && !rule.min.negative { sc_capped_u64(rule.min.magnitude, MaxInitStringLen) } else { 0 }
+  min_len: usize = 0
+  if rule.min != nil && !rule.min.negative { min_len = sc_capped_u64(rule.min.magnitude, MaxInitStringLen) }
   has_max := rule.max != nil && !rule.max.negative
-  max_len: usize = if has_max { sc_capped_u64(rule.max.magnitude, MaxInitStringLen) } else { 0 }
+  max_len: usize = 0
+  if has_max { max_len = sc_capped_u64(rule.max.magnitude, MaxInitStringLen) }
   if rule.format != dcf.Format.None {
     ex := sc_format_example(rule.format, idx)
     return sc_fit_format_bounds(rule.format, ex, min_len, has_max, max_len, idx)
   }
-  base := if hint_name.len > 0 {
-    strings.format("<{}>", hint_name)
+  base := "example"
+  if hint_name.len > 0 {
+    base = strings.format("<{}>", hint_name)
   } else if idx > 0 {
-    strings.format("item_{}", idx + 1)
-  } else {
-    "example"
+    base = strings.format("item_{}", idx + 1)
   }
   if has_max && max_len == 0 { return "" }
   cp_len := sc_utf8_codepoint_len(base)
@@ -312,14 +318,17 @@ fn sc_map_key_placeholder(key_rule: *const dcf.Rule, idx: usize) str in region {
       }
       if choice != nil { return choice.text }
     }
-    min_len: usize = if key_rule.min != nil && !key_rule.min.negative { sc_capped_u64(key_rule.min.magnitude, MaxInitStringLen) } else { 0 }
+    min_len: usize = 0
+    if key_rule.min != nil && !key_rule.min.negative { min_len = sc_capped_u64(key_rule.min.magnitude, MaxInitStringLen) }
     has_max := key_rule.max != nil && !key_rule.max.negative
-    max_len: usize = if has_max { sc_capped_u64(key_rule.max.magnitude, MaxInitStringLen) } else { 0 }
+    max_len: usize = 0
+    if has_max { max_len = sc_capped_u64(key_rule.max.magnitude, MaxInitStringLen) }
     if key_rule.format != dcf.Format.None {
-      ex := if key_rule.format == dcf.Format.Host {
-        strings.format("host{}.example.com", idx + 1)
+      ex: str = ""
+      if key_rule.format == dcf.Format.Host {
+        ex = strings.format("host{}.example.com", idx + 1)
       } else {
-        sc_format_example(key_rule.format, idx)
+        ex = sc_format_example(key_rule.format, idx)
       }
       return sc_fit_format_bounds(key_rule.format, ex, min_len, has_max, max_len, idx)
     }
@@ -358,10 +367,16 @@ fn sc_map_key_placeholder(key_rule: *const dcf.Rule, idx: usize) str in region {
 }
 
 fn sc_scalar_text(v: *const dcf.Value) str in region {
-  return case v.kind {
-    dcf.Kind.String => if bareable(v.text) { v.text } else { quote(v.text) }
-    dcf.Kind.Bool => if v.boolean { "true" } else { "false" }
-    _ => v.text
+  case v.kind {
+    dcf.Kind.String => {
+      if bareable(v.text) { return v.text }
+      return quote(v.text)
+    }
+    dcf.Kind.Bool => {
+      if v.boolean { return "true" }
+      return "false"
+    }
+    _ => return v.text
   }
 }
 
@@ -404,7 +419,11 @@ fn sc_push_scalar(s: *Scaffold, v: *const dcf.Value) in region {
       }
     }
     dcf.Kind.Bool => {
-      sc_put(s, if v.boolean { "true" } else { "false" })
+      if v.boolean {
+        sc_put(s, "true")
+      } else {
+        sc_put(s, "false")
+      }
     }
     _ => { sc_put(s, v.text) }
   }
@@ -531,7 +550,8 @@ fn sc_emit_value(s: *Scaffold, rule: *const dcf.Rule, hint_name: str, idx: usize
     dcf.Type.Size => { sc_put(s, sc_size_placeholder(rule)) }
     dcf.Type.Any => { sc_put(s, "{}") }
     dcf.Type.List => {
-      need: usize = if rule.min != nil && !rule.min.negative { sc_capped_u64(rule.min.magnitude, MaxInitItems) } else { 0 }
+      need: usize = 0
+      if rule.min != nil && !rule.min.negative { need = sc_capped_u64(rule.min.magnitude, MaxInitItems) }
       if need == 0 || rule.item == nil {
         sc_put(s, "[]")
         return
@@ -547,7 +567,8 @@ fn sc_emit_value(s: *Scaffold, rule: *const dcf.Rule, hint_name: str, idx: usize
       sc_put(s, "]")
     }
     dcf.Type.Map => {
-      need: usize = if rule.min != nil && !rule.min.negative { sc_capped_u64(rule.min.magnitude, MaxInitItems) } else { 0 }
+      need: usize = 0
+      if rule.min != nil && !rule.min.negative { need = sc_capped_u64(rule.min.magnitude, MaxInitItems) }
       if need == 0 || rule.value == nil {
         sc_put(s, "{}")
         return
@@ -675,7 +696,11 @@ fn sc_emit_union_alternatives(s: *Scaffold, field: *const dcf.Rule, indent: usiz
     }
     sc_prefix(s, indent, true)
     sc_put_key(s, field.name)
-    sc_put(s, if alt_block { " " } else { " = " })
+    if alt_block {
+      sc_put(s, " ")
+    } else {
+      sc_put(s, " = ")
+    }
     sc_emit_value(s, alt, field.name, 0, indent, true)
     sc_put(s, "\n")
     alt = alt.next
@@ -702,7 +727,11 @@ fn sc_emit_table_fields(s: *Scaffold, table_rule: *const dcf.Rule, indent: usize
     }
     sc_prefix(s, indent, is_commented)
     sc_put_key(s, field.name)
-    sc_put(s, if is_block { " " } else { " = " })
+    if is_block {
+      sc_put(s, " ")
+    } else {
+      sc_put(s, " = ")
+    }
     sc_emit_value(s, field, field.name, 0, indent, is_commented)
     sc_put(s, "\n")
     if field.accepts == dcf.Type.Union {
@@ -722,14 +751,19 @@ pub fn generate_field_snippet(field: *const dcf.Rule, indent: usize) str in regi
   is_block := sc_is_block_rule(field)
   sc_prefix(&s, indent, false)
   sc_put_key(&s, field.name)
-  sc_put(&s, if is_block { " " } else { " = " })
+  if is_block {
+    sc_put(&s, " ")
+  } else {
+    sc_put(&s, " = ")
+  }
   sc_emit_value(&s, field, field.name, 0, indent, false)
   sc_put(&s, "\n")
   return strings.text(&s.output)
 }
 
 fn sc_estimate_rule_size(r: *const dcf.Rule, comments: bool) usize {
-  total: usize = r.name.len + 24 + (if comments { r.doc.len + 40 } else { 0 })
+  total: usize = r.name.len + 24
+  if comments { total += r.doc.len + 40 }
   if r.accepts == dcf.Type.Table {
     f := r.fields
     for f != nil {

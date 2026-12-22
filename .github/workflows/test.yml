@@ -23,7 +23,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     env:
-      DYN_VERSION: 0.1.0-preview.90
+      DYN_VERSION: 0.1.0-preview.91
     steps:
       - uses: actions/checkout@v4
 

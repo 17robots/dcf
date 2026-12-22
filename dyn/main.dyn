@@ -12,12 +12,12 @@
 use "dcf"
 use "core/io"
 use "std/console"
-use "heap/strings"
+use "core/strings"
 use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: str = "0.18.9"
+const Version: str = "0.18.10"
 const MaxFile: usize = 64 * 1024 * 1024
 
 const MaxSchemaPrefixes: usize = 64
@@ -233,12 +233,8 @@ fn ensure_prefix_registry_cache() bool in region {
   if reg.len == 0 || reg.len > MaxPrefixDir { return false }
   cached_path := #cast(str, g_reg_cache.path_buf[..g_reg_cache.path_len])
   same_path := g_reg_cache.loaded && cached_path == reg
-  md_ok := true
-  md := fs.metadata(reg) catch {
-    md_ok = false
-    break fs.Metadata{}
-  }
-  if !md_ok || !fs.is_file(md) || md.size > MaxFile {
+  md := fs.metadata(reg) catch fs.Metadata{}
+  if !fs.is_file(md) || md.size > MaxFile {
     if same_path && !g_reg_cache.exists { return false }
     for k in 0..reg.len { g_reg_cache.path_buf[k] = reg[k] }
     g_reg_cache.path_len = reg.len
@@ -253,14 +249,13 @@ fn ensure_prefix_registry_cache() bool in region {
     md.changed_seconds == g_reg_cache.changed_seconds && md.changed_nanoseconds == g_reg_cache.changed_nanoseconds {
     return g_reg_cache.count > 0
   }
-  read_ok := true
   count: usize = 0
   region scratch(label: "dcf.prefix_registry", limit: 16 * 1024 * 1024) {
     src := read_regular_file(reg, MaxFile) catch {
-      read_ok = false
-      break ""
+      g_reg_cache.loaded = false
+      return false
     }
-    if read_ok && src.len > 0 {
+    if src.len > 0 {
       problem: dcf.Problem
       _ = problem
       tree := dcf.parse_tree(src, &problem) catch nil
@@ -279,10 +274,6 @@ fn ensure_prefix_registry_cache() bool in region {
         }
       }
     }
-  }
-  if !read_ok {
-    g_reg_cache.loaded = false
-    return false
   }
   for k in 0..reg.len { g_reg_cache.path_buf[k] = reg[k] }
   g_reg_cache.path_len = reg.len
@@ -812,7 +803,8 @@ fn collect_schema_headers_recursive(loader: *const dcf.SchemaLoader, file_path: 
       if rel.len > 0 {
         res := loader.load(loader.user, file_path, rel)
         if res.ok {
-          next_path := if res.resolved_path.len > 0 { res.resolved_path } else { resolve_relative_path(file_path, rel) }
+          next_path := res.resolved_path
+          if next_path.len == 0 { next_path = resolve_relative_path(file_path, rel) }
           collect_schema_headers_recursive(loader, next_path, res.source, out, out_count, disabled, depth + 1, visited, visited_count)
         }
       }
@@ -939,7 +931,8 @@ fn load_schema_file(raw_path: str, problem: *dcf.Problem) *const dcf.Schema in r
     return nil
   }
   loader := make_fs_schema_loader()
-  base := if path != "-" { normalize_path(path) } else { "" }
+  base: str = ""
+  if path != "-" { base = normalize_path(path) }
   rules := dcf.schema_with_loader(schema_source, base, &loader, problem) catch {
     _ = report(path, problem)
     return nil
@@ -1018,21 +1011,27 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
       return 1
     }
     if idx == 0 { first_source = source }
-    base := if path != "-" { normalize_path(path) } else { "" }
+    base: str = ""
+    if path != "-" { base = normalize_path(path) }
     layer := dcf.parse_tree_with_loader(source, base, &data_loader, &problem) catch { return report(path, &problem) }
-    root = if root == nil { layer } else { dcf.merge(root, layer) }
+    if root == nil {
+      root = layer
+    } else {
+      root = dcf.merge(root, layer)
+    }
   }
   if schema_count == 0 && !no_schema && !is_json {
     headers: [32]SchemaHeader
     schema_disabled := false
-    base0 := if files[0] != "-" { normalize_path(files[0]) } else { "" }
+    base0: str = ""
+    if files[0] != "-" { base0 = normalize_path(files[0]) }
     hcount := extract_schema_headers_with_extend(&data_loader, base0, first_source, headers[..], &schema_disabled)
     if !schema_disabled {
       for hi in 0..hcount {
-        schema_paths[schema_count] = if headers[hi].fragment.len > 0 {
-          strings.format("{}#{}", headers[hi].resolved_path, headers[hi].fragment)
+        if headers[hi].fragment.len > 0 {
+          schema_paths[schema_count] = strings.format("{}#{}", headers[hi].resolved_path, headers[hi].fragment)
         } else {
-          headers[hi].resolved_path
+          schema_paths[schema_count] = headers[hi].resolved_path
         }
         schema_count += 1
       }
@@ -1065,11 +1064,11 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
     }
   }
   if is_json {
-    console.println("{}", if pretty {
-      dcf.to_json_pretty(root, typed, safe_numbers)
+    if pretty {
+      console.println("{}", dcf.to_json_pretty(root, typed, safe_numbers))
     } else {
-      dcf.to_json_options(root, typed, safe_numbers)
-    })
+      console.println("{}", dcf.to_json_options(root, typed, safe_numbers))
+    }
   }
   return 0
 }
@@ -1158,7 +1157,11 @@ fn resolve_append_type(b: *ResolveBuf, rule: *const dcf.Rule, aliases: *const dc
           push_quoted(&b.out, c.text)
         }
       } else if c.kind == dcf.Kind.Bool {
-        strings.push(&b.out, if c.boolean { "true" } else { "false" })
+        if c.boolean {
+          strings.push(&b.out, "true")
+        } else {
+          strings.push(&b.out, "false")
+        }
       } else {
         strings.push(&b.out, c.text)
       }
@@ -1271,8 +1274,10 @@ fn resolve_append_field(b: *ResolveBuf, f: *const dcf.Rule, aliases: *const dcf.
 }
 
 fn format_resolved_schema_capped(rules: *const dcf.Schema, max_lines: usize) str in region {
+  cap: usize = 4096
+  if max_lines > 0 { cap = 2048 }
   b := ResolveBuf{
-    out: strings.make_builder(if max_lines > 0 { 2048 } else { 4096 }),
+    out: strings.make_builder(cap),
     max_lines: max_lines,
   }
   a := rules.aliases
@@ -1388,21 +1393,27 @@ fn cmd_resolve(arguments: []str) i32 in region {
       return 1
     }
     if idx == 0 { first_source = source }
-    base := if path != "-" { normalize_path(path) } else { "" }
+    base: str = ""
+    if path != "-" { base = normalize_path(path) }
     layer := dcf.parse_tree_with_loader(source, base, &data_loader, &problem) catch { return report(path, &problem) }
-    root = if root == nil { layer } else { dcf.merge(root, layer) }
+    if root == nil {
+      root = layer
+    } else {
+      root = dcf.merge(root, layer)
+    }
   }
   if schema_count == 0 && !no_schema {
     headers: [32]SchemaHeader
     schema_disabled := false
-    base0 := if files[0] != "-" { normalize_path(files[0]) } else { "" }
+    base0: str = ""
+    if files[0] != "-" { base0 = normalize_path(files[0]) }
     hcount := extract_schema_headers_with_extend(&data_loader, base0, first_source, headers[..], &schema_disabled)
     if !schema_disabled && hcount > 0 {
       for hi in 0..hcount {
-        schema_paths[schema_count] = if headers[hi].fragment.len > 0 {
-          strings.format("{}#{}", headers[hi].resolved_path, headers[hi].fragment)
+        if headers[hi].fragment.len > 0 {
+          schema_paths[schema_count] = strings.format("{}#{}", headers[hi].resolved_path, headers[hi].fragment)
         } else {
-          headers[hi].resolved_path
+          schema_paths[schema_count] = headers[hi].resolved_path
         }
         schema_count += 1
       }
@@ -1510,12 +1521,12 @@ fn cmd_init(arguments: []str) i32 in region {
   rules := load_schema_file(schema_path, &problem)
   if rules == nil { return 1 }
   if !no_header {
-    opts.schema_header = if custom_header.len > 0 {
-      custom_header
+    if custom_header.len > 0 {
+      opts.schema_header = custom_header
     } else if output_path.len > 0 {
-      relative_schema_path(output_path, schema_path)
+      opts.schema_header = relative_schema_path(output_path, schema_path)
     } else {
-      schema_path
+      opts.schema_header = schema_path
     }
   }
   generated := generate_from_schema(rules, opts)
@@ -1564,15 +1575,18 @@ fn cmd_fmt(arguments: []str) i32 in region {
     console.eprintln("dcf: {}: {}", path, err)
     return 1
   }
-  label := if path == "-" { "<stdin>" } else { path }
+  label := path
+  if path == "-" { label = "<stdin>" }
   is_schema := force_schema || strings.ends_with(path, ".schema.dcf")
   problem: dcf.Problem
   loader := make_fs_schema_loader()
-  base := if path != "-" { normalize_path(path) } else { "" }
-  formatted := if is_schema {
-    format_schema_with_loader(source, base, &loader, &problem) catch { return report(label, &problem) }
+  base: str = ""
+  if path != "-" { base = normalize_path(path) }
+  formatted: str = ""
+  if is_schema {
+    formatted = format_schema_with_loader(source, base, &loader, &problem) catch { return report(label, &problem) }
   } else {
-    format_data_with_loader(source, base, &loader, &problem) catch { return report(label, &problem) }
+    formatted = format_data_with_loader(source, base, &loader, &problem) catch { return report(label, &problem) }
   }
   if check_only {
     if formatted != source { return 1 }
@@ -1642,10 +1656,11 @@ fn cmd_gen(arguments: []str) i32 in region {
   _ = problem
   rules := load_schema_file(schema_path, &problem)
   if rules == nil { return 1 }
-  generated := if lang == "dyn" {
-    generate_dyn(rules, root_name, dcf_import)
+  generated: str = ""
+  if lang == "dyn" {
+    generated = generate_dyn(rules, root_name, dcf_import)
   } else {
-    generate_c(rules, prefix, root_name)
+    generated = generate_c(rules, prefix, root_name)
   }
   if out_path.len > 0 {
     fs.write_text(out_path, generated) catch err {
@@ -1858,18 +1873,18 @@ fn main() i32 {
       return print_help()
     } else {
       region cmd(label: "dcf.cmd", limit: 512 * 1024 * 1024, block: 64 * 1024) {
-        return case command {
-          "check" => check_or_json(rest, false)
-          "resolve" => cmd_resolve(rest)
-          "schema" => check_schema(rest)
-          "init" => cmd_init(rest)
-          "gen" => cmd_gen(rest)
-          "json" => check_or_json(rest, true)
-          "fmt" => cmd_fmt(rest)
-          "json-schema" => cmd_json_schema(rest)
-          "prefixes" => cmd_prefixes(rest)
-          "migrate-schema" => migrate(rest)
-          _ => usage()
+        case command {
+          "check" => return check_or_json(rest, false)
+          "resolve" => return cmd_resolve(rest)
+          "schema" => return check_schema(rest)
+          "init" => return cmd_init(rest)
+          "gen" => return cmd_gen(rest)
+          "json" => return check_or_json(rest, true)
+          "fmt" => return cmd_fmt(rest)
+          "json-schema" => return cmd_json_schema(rest)
+          "prefixes" => return cmd_prefixes(rest)
+          "migrate-schema" => return migrate(rest)
+          _ => return usage()
         }
       }
     }

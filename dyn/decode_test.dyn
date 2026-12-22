@@ -1,5 +1,5 @@
 use "dcf"
-use "heap/strings"
+use "core/strings"
 use "std/testing"
 
 enum Level { Debug, Info, Warn }
@@ -324,43 +324,43 @@ fn mem_schema_loader(user: rawptr, from_path: str, import_path: str) dcf.SchemaL
   _ = user
   _ = from_path
   resolved := #clone(import_path)
-  return case import_path {
-    "types.schema.dcf" => .{
+  case import_path {
+    "types.schema.dcf" => return .{
       source: "type Port = u16 min 1\n",
       resolved_path: resolved,
       ok: true,
     }
-    "base.schema.dcf" => .{
+    "base.schema.dcf" => return .{
       source: "use types.schema.dcf\nname: string\n",
       resolved_path: resolved,
       ok: true,
     }
-    "app.schema.dcf" => .{
+    "app.schema.dcf" => return .{
       source: "use types.schema.dcf\nhost: string = localhost\nport: Port = 8080\n",
       resolved_path: resolved,
       ok: true,
     }
-    "local.schema.dcf" => .{
+    "local.schema.dcf" => return .{
       source: "kind: \"local\"\npath: string\n",
       resolved_path: resolved,
       ok: true,
     }
-    "s3.schema.dcf" => .{
+    "s3.schema.dcf" => return .{
       source: "kind: \"s3\"\nbucket: string\n",
       resolved_path: resolved,
       ok: true,
     }
-    "cycle_a.schema.dcf" => .{
+    "cycle_a.schema.dcf" => return .{
       source: "use cycle_b.schema.dcf\na: int\n",
       resolved_path: "cycle_a.schema.dcf",
       ok: true,
     }
-    "cycle_b.schema.dcf" => .{
+    "cycle_b.schema.dcf" => return .{
       source: "use cycle_a.schema.dcf\nb: int\n",
       resolved_path: "cycle_b.schema.dcf",
       ok: true,
     }
-    _ => .{ ok: false, error_message: "missing test schema" }
+    _ => return .{ ok: false, error_message: "missing test schema" }
   }
 }
 
@@ -463,20 +463,20 @@ fn mem_data_loader(user: rawptr, from_path: str, import_path: str) dcf.SchemaLoa
   _ = user
   _ = from_path
   resolved := #clone(import_path)
-  return case import_path {
-    "base.dcf" => .{
+  case import_path {
+    "base.dcf" => return .{
       source: "name = base_app\nport = 8080\ndatabase { host = localhost, path = base.db }\n",
       resolved_path: resolved,
       ok: true,
     }
-    "db.dcf" => .{
+    "db.dcf" => return .{
       source: "host = db.internal\npath = prod.db\n",
       resolved_path: resolved,
       ok: true,
     }
-    "cyc_a.dcf" => .{ source: "use cyc_b.dcf\n", resolved_path: resolved, ok: true }
-    "cyc_b.dcf" => .{ source: "use cyc_a.dcf\n", resolved_path: resolved, ok: true }
-    _ => .{ ok: false, error_message: "missing test data file" }
+    "cyc_a.dcf" => return .{ source: "use cyc_b.dcf\n", resolved_path: resolved, ok: true }
+    "cyc_b.dcf" => return .{ source: "use cyc_a.dcf\n", resolved_path: resolved, ok: true }
+    _ => return .{ ok: false, error_message: "missing test data file" }
   }
 }
 

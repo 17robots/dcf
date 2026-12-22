@@ -1,7 +1,7 @@
 // dcf json-schema: exports a DCF 0.3 schema to JSON Schema (draft 2020-12).
 use "dcf"
-use "heap/encoding/json"
-use "heap/strings"
+use "core/encoding/json"
+use "core/strings"
 
 fn dcf_value_to_json(v: *const dcf.Value) *json.Value in region {
   case v.kind {
@@ -32,41 +32,41 @@ fn dcf_value_to_json(v: *const dcf.Value) *json.Value in region {
 }
 
 fn int_min_text(t: dcf.Type) str {
-  return case t {
-    dcf.Type.I8 => "-128"
-    dcf.Type.I16 => "-32768"
-    dcf.Type.I32 => "-2147483648"
-    dcf.Type.I64 => "-9223372036854775808"
-    dcf.Type.U8, dcf.Type.U16, dcf.Type.U32, dcf.Type.U64, dcf.Type.Duration, dcf.Type.Size => "0"
-    _ => ""
+  case t {
+    dcf.Type.I8 => return "-128"
+    dcf.Type.I16 => return "-32768"
+    dcf.Type.I32 => return "-2147483648"
+    dcf.Type.I64 => return "-9223372036854775808"
+    dcf.Type.U8, dcf.Type.U16, dcf.Type.U32, dcf.Type.U64, dcf.Type.Duration, dcf.Type.Size => return "0"
+    _ => return ""
   }
 }
 
 fn int_max_text(t: dcf.Type) str {
-  return case t {
-    dcf.Type.I8 => "127"
-    dcf.Type.I16 => "32767"
-    dcf.Type.I32 => "2147483647"
-    dcf.Type.I64 => "9223372036854775807"
-    dcf.Type.U8 => "255"
-    dcf.Type.U16 => "65535"
-    dcf.Type.U32 => "4294967295"
-    dcf.Type.U64, dcf.Type.Duration, dcf.Type.Size => "18446744073709551615"
-    _ => ""
+  case t {
+    dcf.Type.I8 => return "127"
+    dcf.Type.I16 => return "32767"
+    dcf.Type.I32 => return "2147483647"
+    dcf.Type.I64 => return "9223372036854775807"
+    dcf.Type.U8 => return "255"
+    dcf.Type.U16 => return "65535"
+    dcf.Type.U32 => return "4294967295"
+    dcf.Type.U64, dcf.Type.Duration, dcf.Type.Size => return "18446744073709551615"
+    _ => return ""
   }
 }
 
 fn json_schema_format(fmt: dcf.Format) str {
-  return case fmt {
-    dcf.Format.Url => "uri"
-    dcf.Format.Email => "email"
-    dcf.Format.Ipv4 => "ipv4"
-    dcf.Format.Ipv6 => "ipv6"
-    dcf.Format.Host => "hostname"
-    dcf.Format.Date => "date"
-    dcf.Format.Rfc3339 => "date-time"
-    dcf.Format.Uuid => "uuid"
-    _ => ""
+  case fmt {
+    dcf.Format.Url => return "uri"
+    dcf.Format.Email => return "email"
+    dcf.Format.Ipv4 => return "ipv4"
+    dcf.Format.Ipv6 => return "ipv6"
+    dcf.Format.Host => return "hostname"
+    dcf.Format.Date => return "date"
+    dcf.Format.Rfc3339 => return "date-time"
+    dcf.Format.Uuid => return "uuid"
+    _ => return ""
   }
 }
 

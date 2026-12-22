@@ -1,6 +1,6 @@
 // dcf fmt: canonical formatter for DCF data files and DCF 0.3 schemas.
 use "dcf"
-use "heap/strings"
+use "core/strings"
 
 nocopy struct Formatter {
   source: str,
@@ -27,7 +27,8 @@ fn fmt_indent(f: *Formatter, indent: usize) in region {
 
 fn fmt_line_text(f: *const Formatter, number: usize) str {
   start := f.starts[number - 1]
-  end := if number < f.starts.len { f.starts[number] - 1 } else { f.source.len }
+  end := f.source.len
+  if number < f.starts.len { end = f.starts[number] - 1 }
   text := f.source[start..end]
   if text.len > 0 && text[text.len - 1] == '\r' { text = text[..text.len - 1] }
   if number == 1 && strings.starts_with(text, "\xef\xbb\xbf") { text = text[3..] }
@@ -411,11 +412,15 @@ fn fmt_table_has_own(table: *const dcf.Value) bool {
 }
 
 fn fmt_clone_problem(dst: *dcf.Problem, src: *const dcf.Problem) in region {
+  p_path: str = ""
+  if src.path.len > 0 { p_path = #clone(src.path) }
+  p_msg: str = ""
+  if src.message.len > 0 { p_msg = #clone(src.message) }
   dst.* = .{
     line: src.line,
     column: src.column,
-    path: if src.path.len > 0 { #clone(src.path) } else { "" },
-    message: if src.message.len > 0 { #clone(src.message) } else { "" },
+    path: p_path,
+    message: p_msg,
   }
 }
 
@@ -454,7 +459,11 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize, out_last: *usize
       }
     }
     dcf.Kind.Bool => {
-      fmt_put(f, if v.boolean { "true" } else { "false" })
+      if v.boolean {
+        fmt_put(f, "true")
+      } else {
+        fmt_put(f, "false")
+      }
     }
     dcf.Kind.List => {
       if v.count == 0 {
@@ -565,7 +574,12 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
     return
   }
   small_items: [32]FmtDataItem
-  items := if count <= small_items.len { small_items[..count] } else { #alloc([]FmtDataItem, count) }
+  items: []FmtDataItem
+  if count <= small_items.len {
+    items = small_items[..count]
+  } else {
+    items = #alloc([]FmtDataItem, count)
+  }
   idx: usize = 0
   u = dcf.value_uses(table)
   for u != nil {
@@ -600,7 +614,11 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
       if ud.line > best { best = ud.line }
       fmt_emit_comments(f, ud.line, indent, first, top, false)
       fmt_indent(f, indent)
-      fmt_put(f, if ud.is_extend { "extend " } else { "use " })
+      if ud.is_extend {
+        fmt_put(f, "extend ")
+      } else {
+        fmt_put(f, "use ")
+      }
       fmt_use_path(f, ud.path)
       ic := fmt_inline_comment(f, ud.line)
       if ic.len > 0 {
@@ -742,7 +760,11 @@ fn fmt_use_path(f: *Formatter, path: str) in region {
 fn fmt_use_decl(f: *Formatter, u: *const dcf.UseDecl, indent: usize, first: bool, top: bool) in region {
   fmt_emit_comments(f, u.line, indent, first, top, true)
   fmt_indent(f, indent)
-  fmt_put(f, if u.is_extend { "extend " } else { "use " })
+  if u.is_extend {
+    fmt_put(f, "extend ")
+  } else {
+    fmt_put(f, "use ")
+  }
   fmt_use_path(f, u.path)
   ic := fmt_inline_comment(f, u.line)
   if ic.len > 0 {
@@ -796,7 +818,11 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
           push_quoted(&f.output, choice.text)
         }
       } else if choice.kind == dcf.Kind.Bool {
-        fmt_put(f, if choice.boolean { "true" } else { "false" })
+        if choice.boolean {
+          fmt_put(f, "true")
+        } else {
+          fmt_put(f, "false")
+        }
       } else {
         fmt_put(f, choice.text)
       }
@@ -968,7 +994,12 @@ fn fmt_schema_table_items(f: *Formatter, table: *const dcf.Rule, own_aliases: *c
   if count == 0 { return false }
 
   small_items: [32]FmtSchemaItem
-  items := if count <= small_items.len { small_items[..count] } else { #alloc([]FmtSchemaItem, count) }
+  items: []FmtSchemaItem
+  if count <= small_items.len {
+    items = small_items[..count]
+  } else {
+    items = #alloc([]FmtSchemaItem, count)
+  }
   idx: usize = 0
   u = dcf.rule_uses(table)
   for u != nil {

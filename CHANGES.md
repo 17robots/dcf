@@ -1,5 +1,9 @@
 # Changes
 
+## 0.18.10
+
+- **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.91` (`core/*` imports, statement-only `if`/`case`, removed `break value`, packed multi-register `T!E` return ABI) and `kit v0.11.10`.
+
 ## 0.18.9
 
 - **Region architecture modernization (`dyn/lsp.dyn`, `dyn/format.dyn`, `dyn/main.dyn`, `dyn/dcf/encode.dyn`, `dyn/gen.dyn`, `dyn/jsonschema.dyn`, `dyn/migrate.dyn`, `site/main.dyn`):**

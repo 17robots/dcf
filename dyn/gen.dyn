@@ -1,7 +1,7 @@
 // dcf gen: generates typed Dyn modules and C99 headers from a DCF schema.
 use cfmt "core/fmt"
 use "dcf"
-use "heap/strings"
+use "core/strings"
 
 // ------------------------------------------------------------ name helpers
 
@@ -281,7 +281,11 @@ fn gen_emit_schema_val(out: *strings.Builder, v: *const dcf.Value) in region {
       }
     }
     dcf.Kind.Bool => {
-      strings.push(out, if v.boolean { "true" } else { "false" })
+      if v.boolean {
+        strings.push(out, "true")
+      } else {
+        strings.push(out, "false")
+      }
     }
     dcf.Kind.Integer => {
       if v.negative {
@@ -568,7 +572,8 @@ fn gen_alias_put(head: **GenAliasEntry, alias_name: str, emitted_name: str) in r
 
 fn gen_choice_label(it: *const dcf.Value) str in region {
   if it.kind == dcf.Kind.Bool {
-    return if it.boolean { "true" } else { "false" }
+    if it.boolean { return "true" }
+    return "false"
   }
   if it.kind == dcf.Kind.Integer && it.negative { return strings.format("neg_{}", it.magnitude) }
   return it.text
@@ -593,7 +598,8 @@ fn gen_union_variant_tag(variant: *const dcf.Rule, tag_key: str) str {
   f := gen_union_variant_tag_rule(variant, tag_key)
   if f != nil {
     if f.one_of.first.kind == dcf.Kind.Bool {
-      return if f.one_of.first.boolean { "true" } else { "false" }
+      if f.one_of.first.boolean { return "true" }
+      return "false"
     }
     return f.one_of.first.text
   }
@@ -660,34 +666,34 @@ fn dyn_gen_needs_region(r: *const dcf.Rule, skip_key: str) bool {
 
 fn dyn_gen_type_for_rule(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
   if r.one_of != nil { return dyn_gen_choice_enum(g, r, hint) }
-  return case r.accepts {
-    dcf.Type.String => "str"
-    dcf.Type.Bool => "bool"
-    dcf.Type.I8 => "i8"
-    dcf.Type.I16 => "i16"
-    dcf.Type.I32 => "i32"
-    dcf.Type.I64 => "i64"
-    dcf.Type.U8 => "u8"
-    dcf.Type.U16 => "u16"
-    dcf.Type.U32 => "u32"
-    dcf.Type.U64 => "u64"
-    dcf.Type.F32 => "f32"
-    dcf.Type.F64 => "f64"
-    dcf.Type.Duration => "dcf.Duration"
-    dcf.Type.Size => "dcf.Size"
-    dcf.Type.Any => "*const dcf.Value"
+  case r.accepts {
+    dcf.Type.String => return "str"
+    dcf.Type.Bool => return "bool"
+    dcf.Type.I8 => return "i8"
+    dcf.Type.I16 => return "i16"
+    dcf.Type.I32 => return "i32"
+    dcf.Type.I64 => return "i64"
+    dcf.Type.U8 => return "u8"
+    dcf.Type.U16 => return "u16"
+    dcf.Type.U32 => return "u32"
+    dcf.Type.U64 => return "u64"
+    dcf.Type.F32 => return "f32"
+    dcf.Type.F64 => return "f64"
+    dcf.Type.Duration => return "dcf.Duration"
+    dcf.Type.Size => return "dcf.Size"
+    dcf.Type.Any => return "*const dcf.Value"
     dcf.Type.List => {
       item_hint := strings.format("{}Item", hint)
       item_t := dyn_gen_type_for_rule(g, r.item, item_hint)
-      break strings.format("[]{}", item_t)
+      return strings.format("[]{}", item_t)
     }
     dcf.Type.Map => {
       val_hint := strings.format("{}Value", hint)
       val_t := dyn_gen_type_for_rule(g, r.value, val_hint)
-      break strings.format("[]dcf.MapEntry<{}>", val_t)
+      return strings.format("[]dcf.MapEntry<{}>", val_t)
     }
-    dcf.Type.Table => dyn_gen_table_struct(g, r, hint, "")
-    dcf.Type.Union => dyn_gen_union_enum(g, r, hint)
+    dcf.Type.Table => return dyn_gen_table_struct(g, r, hint, "")
+    dcf.Type.Union => return dyn_gen_union_enum(g, r, hint)
   }
 }
 
@@ -697,8 +703,10 @@ fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region 
     cached := gen_alias_find(g.aliases, aname)
     if cached.len > 0 { return cached }
   }
-  first_kind := if r.one_of != nil && r.one_of.first != nil { r.one_of.first.kind } else { dcf.Kind.String }
-  base := if aname.len > 0 { gen_pascal(aname) } else { hint }
+  first_kind := dcf.Kind.String
+  if r.one_of != nil && r.one_of.first != nil { first_kind = r.one_of.first.kind }
+  base := hint
+  if aname.len > 0 { base = gen_pascal(aname) }
   enum_name := gen_alloc_name(&g.names, base)
   if aname.len > 0 { gen_alias_put(&g.aliases, aname, enum_name) }
 
@@ -853,7 +861,8 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
     cached := gen_alias_find(g.aliases, aname)
     if cached.len > 0 { return cached }
   }
-  base := if aname.len > 0 { gen_pascal(aname) } else { hint }
+  base := hint
+  if aname.len > 0 { base = gen_pascal(aname) }
   enum_name := gen_alloc_name(&g.names, base)
   if aname.len > 0 { gen_alias_put(&g.aliases, aname, enum_name) }
 
@@ -865,7 +874,8 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
   fn_name := strings.format("decode_union_{}", gen_snake(enum_name))
   fn_body := strings.make_builder(512)
   tkey := dcf.rule_tag_key(r)
-  region_clause := if dyn_gen_needs_region(r, "") { " in region" } else { "" }
+  region_clause: str = ""
+  if dyn_gen_needs_region(r, "") { region_clause = " in region" }
   strings.push_format(&fn_body, "fn {}(v: *const dcf.Value) {}{} {{\n", fn_name, enum_name, region_clause)
 
   if tkey.len == 0 {
@@ -886,7 +896,8 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
     vidx: usize = 0
     for v != nil {
       vaname := dcf.rule_alias_name(v)
-      raw_vname := if vaname.len > 0 { vaname } else { dcf.type_name(v.accepts) }
+      raw_vname := vaname
+      if raw_vname.len == 0 { raw_vname = dcf.type_name(v.accepts) }
       vname := gen_alloc_name(&vnames, gen_pascal(raw_vname))
       vhint := strings.format("{}{}", enum_name, vname)
       vtype := dyn_gen_type_for_rule(g, v, vhint)
@@ -954,7 +965,8 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
   for v != nil {
     if v.accepts != dcf.Type.Table {
       vaname := dcf.rule_alias_name(v)
-      raw_vname := if vaname.len > 0 { vaname } else { dcf.type_name(v.accepts) }
+      raw_vname := vaname
+      if raw_vname.len == 0 { raw_vname = dcf.type_name(v.accepts) }
       vname := gen_alloc_name(&vnames, gen_pascal(raw_vname))
       vhint := strings.format("{}{}", enum_name, vname)
       vtype := dyn_gen_type_for_rule(g, v, vhint)
@@ -978,12 +990,11 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
     }
     tag_rule := gen_union_variant_tag_rule(v, tkey)
     tag_val := gen_union_variant_tag(v, tkey)
-    raw_vname := if tag_val.len > 0 {
-      tag_val
+    raw_vname := "other"
+    if tag_val.len > 0 {
+      raw_vname = tag_val
     } else if dcf.rule_alias_name(v).len > 0 {
-      dcf.rule_alias_name(v)
-    } else {
-      "other"
+      raw_vname = dcf.rule_alias_name(v)
     }
     vname := gen_alloc_name(&vnames, gen_pascal(raw_vname))
     if gen_variant_has_payload(v, tkey) {
@@ -1109,7 +1120,8 @@ fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: str, skip_key: str
     cached := gen_alias_find(g.aliases, aname)
     if cached.len > 0 { return cached }
   }
-  base := if skip_key.len == 0 && aname.len > 0 { gen_pascal(aname) } else { hint }
+  base := hint
+  if skip_key.len == 0 && aname.len > 0 { base = gen_pascal(aname) }
   struct_name := gen_alloc_name(&g.names, base)
   if skip_key.len == 0 && aname.len > 0 { gen_alias_put(&g.aliases, aname, struct_name) }
 
@@ -1126,7 +1138,8 @@ fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: str, skip_key: str
 
   fn_body := strings.make_builder(fcount * 224 + 256)
   fn_name := strings.format("decode_struct_{}", gen_snake(struct_name))
-  region_clause := if dyn_gen_needs_region(r, skip_key) { " in region" } else { "" }
+  region_clause: str = ""
+  if dyn_gen_needs_region(r, skip_key) { region_clause = " in region" }
   strings.push_format(&fn_body, "fn {}(v: *const dcf.Value) {}{} {{\n", fn_name, struct_name, region_clause)
   strings.push(&fn_body, "  _ = v\n")
   strings.push_format(&fn_body, "  out := {}{{}}\n", struct_name)
@@ -1144,7 +1157,8 @@ fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: str, skip_key: str
     }
     fname := gen_alloc_name(&fnames, gen_dyn_ident(f.name))
     needs_hint := f.one_of != nil || f.accepts == dcf.Type.List || f.accepts == dcf.Type.Map || f.accepts == dcf.Type.Table || f.accepts == dcf.Type.Union
-    fhint := if needs_hint { strings.format("{}{}", struct_name, gen_pascal(f.name)) } else { "" }
+    fhint: str = ""
+    if needs_hint { fhint = strings.format("{}{}", struct_name, gen_pascal(f.name)) }
     ftype := dyn_gen_type_for_rule(g, f, fhint)
     gen_doc_lines_dyn(&struct_def, f.doc, "  ")
     is_opt_ptr := f.optional && f.accepts != dcf.Type.Any
@@ -1180,13 +1194,14 @@ fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: str, skip_key: str
       dyn_gen_value_expr(g, f, ftype, fv, &fn_body, "    ", tgt, fidx * 16)
       strings.push_format(&fn_body, "    out.{} = {}\n", fname, slot)
     } else {
-      tgt := if fname.len + 4 <= tgt_storage.len {
+      tgt: str = ""
+      if fname.len + 4 <= tgt_storage.len {
         tb := cfmt.buffer(tgt_storage[..])
         cfmt.write_str(&tb, "out.")
         cfmt.write_str(&tb, fname)
-        break cfmt.text(&tb)
+        tgt = cfmt.text(&tb)
       } else {
-        strings.format("out.{}", fname)
+        tgt = strings.format("out.{}", fname)
       }
       dyn_gen_value_expr(g, f, ftype, fv, &fn_body, "    ", tgt, fidx * 16)
     }
@@ -1269,26 +1284,26 @@ nocopy struct CGen {
 
 fn c_gen_type_for_rule(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
   if r.one_of != nil { return c_gen_choice_enum(g, r, hint) }
-  return case r.accepts {
-    dcf.Type.String => "const char *"
-    dcf.Type.Bool => "int"
-    dcf.Type.I8 => "int8_t"
-    dcf.Type.I16 => "int16_t"
-    dcf.Type.I32 => "int32_t"
-    dcf.Type.I64 => "int64_t"
-    dcf.Type.U8 => "uint8_t"
-    dcf.Type.U16 => "uint16_t"
-    dcf.Type.U32 => "uint32_t"
-    dcf.Type.U64 => "uint64_t"
-    dcf.Type.F32 => "float"
-    dcf.Type.F64 => "double"
-    dcf.Type.Duration => "uint64_t"
-    dcf.Type.Size => "uint64_t"
-    dcf.Type.Any => "const dcf_value *"
-    dcf.Type.List => c_gen_list_type(g, r, hint)
-    dcf.Type.Map => c_gen_map_type(g, r, hint)
-    dcf.Type.Table => c_gen_table_struct(g, r, hint, "", false)
-    dcf.Type.Union => c_gen_union_struct(g, r, hint)
+  case r.accepts {
+    dcf.Type.String => return "const char *"
+    dcf.Type.Bool => return "int"
+    dcf.Type.I8 => return "int8_t"
+    dcf.Type.I16 => return "int16_t"
+    dcf.Type.I32 => return "int32_t"
+    dcf.Type.I64 => return "int64_t"
+    dcf.Type.U8 => return "uint8_t"
+    dcf.Type.U16 => return "uint16_t"
+    dcf.Type.U32 => return "uint32_t"
+    dcf.Type.U64 => return "uint64_t"
+    dcf.Type.F32 => return "float"
+    dcf.Type.F64 => return "double"
+    dcf.Type.Duration => return "uint64_t"
+    dcf.Type.Size => return "uint64_t"
+    dcf.Type.Any => return "const dcf_value *"
+    dcf.Type.List => return c_gen_list_type(g, r, hint)
+    dcf.Type.Map => return c_gen_map_type(g, r, hint)
+    dcf.Type.Table => return c_gen_table_struct(g, r, hint, "", false)
+    dcf.Type.Union => return c_gen_union_struct(g, r, hint)
   }
 }
 
@@ -1328,8 +1343,11 @@ fn c_gen_choice_enum(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
     cached := gen_alias_find(g.aliases, aname)
     if cached.len > 0 { return cached }
   }
-  first_kind := if r.one_of != nil && r.one_of.first != nil { r.one_of.first.kind } else { dcf.Kind.String }
-  base := strings.format("{}_{}", g.prefix, if aname.len > 0 { gen_snake(aname) } else { hint })
+  first_kind := dcf.Kind.String
+  if r.one_of != nil && r.one_of.first != nil { first_kind = r.one_of.first.kind }
+  suffix := hint
+  if aname.len > 0 { suffix = gen_snake(aname) }
+  base := strings.format("{}_{}", g.prefix, suffix)
   enum_name := gen_alloc_name(&g.names, base)
   if aname.len > 0 { gen_alias_put(&g.aliases, aname, enum_name) }
   enum_upper := gen_upper_snake(enum_name)
@@ -1450,7 +1468,12 @@ fn c_gen_list_type(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
   }
   item_hint := strings.format("{}_item", hint)
   elem_t := c_gen_type_for_rule(g, r.item, item_hint)
-  base := if aname.len > 0 { strings.format("{}_{}", g.prefix, gen_snake(aname)) } else { strings.format("{}_{}_list", g.prefix, hint) }
+  base: str = ""
+  if aname.len > 0 {
+    base = strings.format("{}_{}", g.prefix, gen_snake(aname))
+  } else {
+    base = strings.format("{}_{}_list", g.prefix, hint)
+  }
   list_name := gen_alloc_name(&g.names, base)
   if aname.len > 0 { gen_alias_put(&g.aliases, aname, list_name) }
 
@@ -1491,7 +1514,12 @@ fn c_gen_map_type(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
   }
   val_hint := strings.format("{}_value", hint)
   val_t := c_gen_type_for_rule(g, r.value, val_hint)
-  base := if aname.len > 0 { strings.format("{}_{}", g.prefix, gen_snake(aname)) } else { strings.format("{}_{}_map", g.prefix, hint) }
+  base: str = ""
+  if aname.len > 0 {
+    base = strings.format("{}_{}", g.prefix, gen_snake(aname))
+  } else {
+    base = strings.format("{}_{}_map", g.prefix, hint)
+  }
   entry_name := gen_alloc_name(&g.names, strings.format("{}_entry", base))
   map_name := gen_alloc_name(&g.names, base)
   if aname.len > 0 { gen_alias_put(&g.aliases, aname, map_name) }
@@ -1599,7 +1627,9 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
     cached := gen_alias_find(g.aliases, aname)
     if cached.len > 0 { return cached }
   }
-  base := strings.format("{}_{}", g.prefix, if aname.len > 0 { gen_snake(aname) } else { hint })
+  suffix := hint
+  if aname.len > 0 { suffix = gen_snake(aname) }
+  base := strings.format("{}_{}", g.prefix, suffix)
   uname := gen_alloc_name(&g.names, base)
   if aname.len > 0 { gen_alias_put(&g.aliases, aname, uname) }
   tag_enum := strings.format("{}_tag", uname)
@@ -1637,7 +1667,8 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
     idx: usize = 0
     for v != nil {
       vaname := dcf.rule_alias_name(v)
-      raw_vfield := if vaname.len > 0 { vaname } else { dcf.type_name(v.accepts) }
+      raw_vfield := vaname
+      if raw_vfield.len == 0 { raw_vfield = dcf.type_name(v.accepts) }
       vfield := gen_alloc_name(&vnames, gen_c_ident(raw_vfield))
       tconst := strings.format("{}_{}", upper, gen_upper_snake(vfield))
       strings.push_format(&tdef, "  {} = {},\n", tconst, idx)
@@ -1701,7 +1732,8 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
   for v != nil {
     if v.accepts != dcf.Type.Table {
       vaname := dcf.rule_alias_name(v)
-      raw_vfield := if vaname.len > 0 { vaname } else { dcf.type_name(v.accepts) }
+      raw_vfield := vaname
+      if raw_vfield.len == 0 { raw_vfield = dcf.type_name(v.accepts) }
       vfield := gen_alloc_name(&vnames, gen_c_ident(raw_vfield))
       tconst := strings.format("{}_{}", upper, gen_upper_snake(vfield))
       strings.push_format(&tdef, "  {} = {},\n", tconst, idx)
@@ -1728,12 +1760,11 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
     }
     tag_rule := gen_union_variant_tag_rule(v, tkey)
     tag_val := gen_union_variant_tag(v, tkey)
-    raw_vfield := if tag_val.len > 0 {
-      tag_val
+    raw_vfield := "other"
+    if tag_val.len > 0 {
+      raw_vfield = tag_val
     } else if dcf.rule_alias_name(v).len > 0 {
-      dcf.rule_alias_name(v)
-    } else {
-      "other"
+      raw_vfield = dcf.rule_alias_name(v)
     }
     vfield := gen_alloc_name(&vnames, gen_c_ident(raw_vfield))
     tconst := strings.format("{}_{}", upper, gen_upper_snake(vfield))
@@ -1797,7 +1828,9 @@ fn c_gen_table_struct(g: *CGen, r: *const dcf.Rule, hint: str, skip_key: str, is
     cached := gen_alias_find(g.aliases, aname)
     if cached.len > 0 { return cached }
   }
-  base := strings.format("{}_{}", g.prefix, if !is_root && skip_key.len == 0 && aname.len > 0 { gen_snake(aname) } else { hint })
+  suffix := hint
+  if !is_root && skip_key.len == 0 && aname.len > 0 { suffix = gen_snake(aname) }
+  base := strings.format("{}_{}", g.prefix, suffix)
   sname := gen_alloc_name(&g.names, base)
   if !is_root && skip_key.len == 0 && aname.len > 0 {
     gen_alias_put(&g.aliases, aname, sname)
@@ -1847,7 +1880,8 @@ fn c_gen_table_struct(g: *CGen, r: *const dcf.Rule, hint: str, skip_key: str, is
       continue
     }
     fname := primary_names[field_count]
-    has_fname := if f.optional { gen_alloc_name(&fnames, strings.format("has_{}", fname)) } else { "" }
+    has_fname: str = ""
+    if f.optional { has_fname = gen_alloc_name(&fnames, strings.format("has_{}", fname)) }
     ctype := c_gen_type_for_rule(g, f, strings.format("{}_{}", hint, fname))
     gen_doc_lines_c(&sdef, f.doc, "  ")
     if f.optional {
@@ -1903,11 +1937,8 @@ fn c_emit_embedded_schema(out: *strings.Builder, prefix: str, schema_text: str) 
       return
     }
     pieces := strings.splitter(schema_text, "\n")
-    first := true
     for strings.next(&pieces) {
       line := pieces.item
-      if !first && line.len == 0 && pieces.inner.ended { break }
-      if first { first = false }
       if line.len == 0 { continue }
       strings.push(out, "  ")
       strings.push(out, gen_escape_c_string(strings.format("{}\n", line)))
@@ -1925,7 +1956,11 @@ fn c_emit_embedded_schema(out: *strings.Builder, prefix: str, schema_text: str) 
         strings.push(out, "(char)0x")
         strings.push_bytes(out, [digits[b >> 4], digits[b & 15], ','])
       }
-      strings.push(out, if (i + 1) % 16 == 0 { "\n  " } else { " " })
+      if (i + 1) % 16 == 0 {
+        strings.push(out, "\n  ")
+      } else {
+        strings.push(out, " ")
+      }
     }
     strings.push(out, "0\n};\n\n")
   }
@@ -1952,7 +1987,8 @@ pub fn generate_c(rules: *const dcf.Schema, prefix_raw: str, root_raw: str) str 
     root_struct := c_gen_table_struct(&g, &rules.root, root_hint, "", true)
     embedded_schema := gen_serialize_resolved_schema(rules)
 
-    schema_est := if embedded_schema.len <= 3500 { embedded_schema.len + 512 } else { embedded_schema.len * 5 + 128 }
+    schema_est := embedded_schema.len * 5 + 128
+    if embedded_schema.len <= 3500 { schema_est = embedded_schema.len + 512 }
     buf := strings.make_builder(schema_est + strings.len(&g.types_out) + strings.len(&g.frees_out) + strings.len(&g.funcs_out) + 2048)
     strings.push(&buf, "/* Generated by `dcf gen c` — do not edit by hand. */\n")
     strings.push_format(&buf, "#ifndef {}\n#define {}\n\n", guard, guard)

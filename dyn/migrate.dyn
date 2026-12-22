@@ -2,7 +2,7 @@
 // schema (optional-by-default type lines, map [...]) to DCF 0.3.
 use "dcf"
 use "core/bytes"
-use "heap/strings"
+use "core/strings"
 
 const MaxMigrateDepth: usize = 128
 
@@ -85,26 +85,35 @@ fn looks_like_v02(source: str) bool {
 pub fn migrate_schema(source: str, problem: *dcf.Problem) str!dcf.Err in region out {
   region scratch(from: &out) {
     local_prob: dcf.Problem
-    text := if looks_like_v02(source) {
-      migrate_v02_to_v03(source, &local_prob) catch err {
+    text: str = ""
+    if looks_like_v02(source) {
+      text = migrate_v02_to_v03(source, &local_prob) catch err {
         in out {
+          p_path: str = ""
+          if local_prob.path.len > 0 { p_path = #clone(local_prob.path) }
+          p_msg: str = ""
+          if local_prob.message.len > 0 { p_msg = #clone(local_prob.message) }
           problem.* = .{
             line: local_prob.line,
             column: local_prob.column,
-            path: if local_prob.path.len > 0 { #clone(local_prob.path) } else { "" },
-            message: if local_prob.message.len > 0 { #clone(local_prob.message) } else { "" },
+            path: p_path,
+            message: p_msg,
           }
         }
         fail err
       }
     } else {
-      migrate_v01_to_v03(source, &local_prob) catch err {
+      text = migrate_v01_to_v03(source, &local_prob) catch err {
         in out {
+          p_path: str = ""
+          if local_prob.path.len > 0 { p_path = #clone(local_prob.path) }
+          p_msg: str = ""
+          if local_prob.message.len > 0 { p_msg = #clone(local_prob.message) }
           problem.* = .{
             line: local_prob.line,
             column: local_prob.column,
-            path: if local_prob.path.len > 0 { #clone(local_prob.path) } else { "" },
-            message: if local_prob.message.len > 0 { #clone(local_prob.message) } else { "" },
+            path: p_path,
+            message: p_msg,
           }
         }
         fail err
@@ -272,7 +281,8 @@ fn v02_copy_value(s: *V02, out: *strings.Builder) !dcf.Err in region {
     return
   }
   if c == '[' || c == '{' {
-    close: u8 = if c == '{' { '}' } else { ']' }
+    close: u8 = ']'
+    if c == '{' { close = '}' }
     strings.push(out, s.source[s.at..s.at + 1])
     s.at += 1
     depth: usize = 1
@@ -347,7 +357,8 @@ fn v02_copy_type(s: *V02, out: *strings.Builder) !dcf.Err in region {
         s.depth += 1
         defer s.depth -= 1
         open := s.source[scan]
-        close: u8 = if open == '{' { '}' } else { ']' }
+        close: u8 = ']'
+        if open == '{' { close = '}' }
         strings.push(out, "map {")
         s.at = scan + 1
         if v02_peek(s) != ' ' && v02_peek(s) != '\t' && v02_peek(s) != '\n' && v02_peek(s) != '\r' {
@@ -596,7 +607,8 @@ fn line_starts(source: str) []usize in region {
 
 fn line_text(migration: *const Migration, number: usize) str {
   start := migration.starts[number - 1]
-  end := if number < migration.starts.len { migration.starts[number] - 1 } else { migration.source.len }
+  end := migration.source.len
+  if number < migration.starts.len { end = migration.starts[number] - 1 }
   text := migration.source[start..end]
   if text.len > 0 && text[text.len - 1] == '\r' { text = text[..text.len - 1] }
   if number == 1 && strings.starts_with(text, "\xef\xbb\xbf") { text = text[3..] }
@@ -830,12 +842,13 @@ fn emit_choice(migration: *Migration, one_of: *const dcf.Value, name: str, path:
   if one_of.count == 0 { try complain(migration, one_of.line, one_of.column, path, "one_of is empty") }
   choice := one_of.first
   for choice != nil {
-    fits := if name == "string" {
-      choice.kind == dcf.Kind.String
+    fits := false
+    if name == "string" {
+      fits = choice.kind == dcf.Kind.String
     } else if is_float_type(name) {
-      is_number(choice)
+      fits = is_number(choice)
     } else {
-      choice.kind == dcf.Kind.Integer
+      fits = choice.kind == dcf.Kind.Integer
     }
     if !fits {
       try complain(migration, choice.line, choice.column, path, strings.format("the one_of item does not fit {}", name))
@@ -932,7 +945,11 @@ pub fn push_value_text(output: *strings.Builder, value: *const dcf.Value) in reg
       }
     }
     dcf.Kind.Bool => {
-      strings.push(output, if value.boolean { "true" } else { "false" })
+      if value.boolean {
+        strings.push(output, "true")
+      } else {
+        strings.push(output, "false")
+      }
     }
     dcf.Kind.List => {
       strings.push_byte(output, '[')
@@ -953,7 +970,11 @@ pub fn push_value_text(output: *strings.Builder, value: *const dcf.Value) in reg
       member := value.first
       for member != nil {
         push_key_text(output, member.key)
-        strings.push(output, if member.kind == dcf.Kind.Table { " " } else { " = " })
+        if member.kind == dcf.Kind.Table {
+          strings.push(output, " ")
+        } else {
+          strings.push(output, " = ")
+        }
         push_value_text(output, member)
         if member.next != nil { strings.push(output, ", ") }
         member = member.next
@@ -982,7 +1003,8 @@ pub fn value_text(value: *const dcf.Value) str in region {
       return quote(value.text)
     }
     dcf.Kind.Bool => {
-      return if value.boolean { "true" } else { "false" }
+      if value.boolean { return "true" }
+      return "false"
     }
     dcf.Kind.List => {
       output := strings.make_builder(value.count * 16 + 4)

@@ -590,17 +590,22 @@ fn migrate_v02_to_v03(source: str, problem: *dcf.Problem) str!dcf.Err in region 
 
 fn line_starts(source: str) []usize in region {
   count: usize = 1
-  for i in 0..source.len {
-    if source[i] == '\n' { count += 1 }
+  scan: usize = 0
+  for scan < source.len {
+    off := bytes.find_byte(source[scan..], '\n') catch { break }
+    count += 1
+    scan += off + 1
   }
   starts := #alloc([]usize, count)
   starts[0] = 0
   line: usize = 1
-  for i in 0..source.len {
-    if source[i] == '\n' {
-      starts[line] = i + 1
-      line += 1
-    }
+  pos: usize = 0
+  for pos < source.len {
+    off := bytes.find_byte(source[pos..], '\n') catch { break }
+    nl := pos + off
+    starts[line] = nl + 1
+    line += 1
+    pos = nl + 1
   }
   return starts
 }

@@ -477,13 +477,11 @@ fn lsp_path_to_uri(path: str) str in region {
   return strings.text(&out)
 }
 
-fn lsp_schema_resolve_fn(user: rawptr, from_path: str, import_path: str) str in region {
-  server := #cast(*LspServer, user)
+fn lsp_schema_resolve_fn(server: *LspServer, from_path: str, import_path: str) str in region {
   return lsp_resolve_safe_path(server, from_path, import_path)
 }
 
-fn lsp_schema_loader_fn(user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult in region {
-  server := #cast(*LspServer, user)
+fn lsp_schema_loader_fn(server: *LspServer, from_path: str, import_path: str) dcf.SchemaLoadResult in region {
   resolved := lsp_resolve_safe_path(server, from_path, import_path)
   if resolved.len == 0 {
     return .{
@@ -517,7 +515,7 @@ fn lsp_schema_loader_fn(user: rawptr, from_path: str, import_path: str) dcf.Sche
 }
 
 fn lsp_make_schema_loader(server: *LspServer) dcf.SchemaLoader {
-  return .{ load: lsp_schema_loader_fn, user: #cast(rawptr, server), resolve: lsp_schema_resolve_fn }
+  return dcf.schema_loader(server, lsp_schema_loader_fn, lsp_schema_resolve_fn)
 }
 
 fn lsp_parse_schema_doc(server: *LspServer, uri: str, text: str, prob: *dcf.Problem) *const dcf.Schema!dcf.Err in region {
@@ -711,13 +709,11 @@ fn lsp_tracked_add_stamp(tl: *LspTrackedLoader, st: LspFileStamp) in region {
   tl.stamps = node
 }
 
-fn lsp_tracked_schema_resolve_fn(user: rawptr, from_path: str, import_path: str) str in region {
-  tl := #cast(*LspTrackedLoader, user)
+fn lsp_tracked_schema_resolve_fn(tl: *LspTrackedLoader, from_path: str, import_path: str) str in region {
   return lsp_resolve_safe_path(tl.server, from_path, import_path)
 }
 
-fn lsp_tracked_schema_loader_fn(user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult in region {
-  tl := #cast(*LspTrackedLoader, user)
+fn lsp_tracked_schema_loader_fn(tl: *LspTrackedLoader, from_path: str, import_path: str) dcf.SchemaLoadResult in region {
   resolved := lsp_resolve_safe_path(tl.server, from_path, import_path)
   if resolved.len == 0 {
     return .{
@@ -876,7 +872,7 @@ fn lsp_cache_data_into(server: *LspServer, path: str, out_prob: *dcf.Problem, re
     }
   }
   tl := LspTrackedLoader{ server: server, stamps: root_stamp }
-  loader := dcf.SchemaLoader{ load: lsp_tracked_schema_loader_fn, user: #cast(rawptr, &tl), resolve: lsp_tracked_schema_resolve_fn }
+  loader := dcf.schema_loader(&tl, lsp_tracked_schema_loader_fn, lsp_tracked_schema_resolve_fn)
   prob: dcf.Problem
   parsed := dcf.parse_tree_with_loader(data_text, norm_path, &loader, &prob) catch {
     if out_prob != nil {
@@ -970,7 +966,7 @@ fn lsp_cache_schema_into(server: *LspServer, h: SchemaHeader, diags: *json.Value
     }
   }
   tl := LspTrackedLoader{ server: server, stamps: root_stamp }
-  loader := dcf.SchemaLoader{ load: lsp_tracked_schema_loader_fn, user: #cast(rawptr, &tl), resolve: lsp_tracked_schema_resolve_fn }
+  loader := dcf.schema_loader(&tl, lsp_tracked_schema_loader_fn, lsp_tracked_schema_resolve_fn)
   prob: dcf.Problem
   parsed := dcf.schema_with_loader(schema_text, norm_path, &loader, &prob) catch {
     if diags != nil && h.line > 0 {

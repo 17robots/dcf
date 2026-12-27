@@ -1,5 +1,9 @@
 # Changes
 
+## 0.18.11
+
+- **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.94` (isolated `#raw` reflection helpers in `dyn/dcf/reflect_raw.dyn`, type-safe `dcf.schema_loader` constructor, comptime lookup tables in parser/formats/JSON encoder, `bytes.find_byte` line scanning in `migrate.dyn`) and `kit v0.11.12`.
+
 ## 0.18.10
 
 - **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.91` (`core/*` imports, statement-only `if`/`case`, removed `break value`, packed multi-register `T!E` return ABI) and `kit v0.11.10`.

@@ -738,9 +738,8 @@ struct WideStruct {
   f19: bool,
 }
 
-fn diamond_test_load(user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult in region {
+fn diamond_test_load(cnt: *usize, from_path: str, import_path: str) dcf.SchemaLoadResult in region {
   _ = from_path
-  cnt := #cast(*usize, user)
   cnt.* += 1
   resolved := strings.format("/mem/{}", import_path)
   if import_path == "shared.schema.dcf" {
@@ -755,8 +754,7 @@ fn diamond_test_load(user: rawptr, from_path: str, import_path: str) dcf.SchemaL
   return .{ ok: false, error_message: "missing" }
 }
 
-fn diamond_test_resolve(user: rawptr, from_path: str, import_path: str) str in region {
-  _ = user
+fn diamond_test_resolve(_cnt: *usize, from_path: str, import_path: str) str in region {
   _ = from_path
   return strings.format("/mem/{}", import_path)
 }
@@ -842,11 +840,7 @@ fn test_perf_and_layout_invariants() {
 
     // SchemaLoader.resolve short-circuits load on diamond imports (1 load instead of 2).
     load_count: usize = 0
-    cnt_loader := dcf.SchemaLoader{
-      load: diamond_test_load,
-      user: #cast(rawptr, &load_count),
-      resolve: diamond_test_resolve,
-    }
+    cnt_loader := dcf.schema_loader(&load_count, diamond_test_load, diamond_test_resolve)
     diamond_sch := dcf.schema_with_loader("use a.schema.dcf\nuse b.schema.dcf\n", "/mem/root.schema.dcf", &cnt_loader, &prob) catch {
       testing.expect(false, dcf.describe(&prob))
       return

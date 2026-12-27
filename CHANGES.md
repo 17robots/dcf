@@ -1,5 +1,9 @@
 # Changes
 
+## 0.18.12
+
+- **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.95` and `kit v0.11.13`.
+
 ## 0.18.11
 
 - **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.94` (isolated `#raw` reflection helpers in `dyn/dcf/reflect_raw.dyn`, type-safe `dcf.schema_loader` constructor, comptime lookup tables in parser/formats/JSON encoder, `bytes.find_byte` line scanning in `migrate.dyn`) and `kit v0.11.12`.

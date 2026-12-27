@@ -2391,6 +2391,147 @@ fn mismatch_union(checker: *Checker, value: *const Value, rule: *const Rule) !Er
     strings.format("expected {}, found {}", strings.text(&expected), kind_name(value.kind)))
 }
 
+fn ascii_lower(b: u8) u8 {
+  if b >= 'A' && b <= 'Z' { return b + 32 }
+  return b
+}
+
+fn edit_distance_ci(a: str, b: str, max_dist: usize) usize {
+  la := a.len
+  lb := b.len
+  if la > 64 || lb > 64 { return max_dist + 1 }
+  diff: usize = 0
+  if la >= lb { diff = la - lb } else { diff = lb - la }
+  if diff > max_dist { return max_dist + 1 }
+  if la == 0 { return lb }
+  if lb == 0 { return la }
+  prev2: [65]usize
+  prev1: [65]usize
+  curr: [65]usize
+  for j in 0..lb + 1 { prev1[j] = j }
+  for i in 1..la + 1 {
+    curr[0] = i
+    ai := ascii_lower(a[i - 1])
+    row_min := curr[0]
+    for j in 1..lb + 1 {
+      bj := ascii_lower(b[j - 1])
+      cost: usize = 1
+      if ai == bj { cost = 0 }
+      del_c := prev1[j] + 1
+      ins_c := curr[j - 1] + 1
+      sub_c := prev1[j - 1] + cost
+      best := del_c
+      if ins_c < best { best = ins_c }
+      if sub_c < best { best = sub_c }
+      if i > 1 && j > 1 && ai == ascii_lower(b[j - 2]) && ascii_lower(a[i - 2]) == bj {
+        trans := prev2[j - 2] + 1
+        if trans < best { best = trans }
+      }
+      curr[j] = best
+      if best < row_min { row_min = best }
+    }
+    if row_min > max_dist { return max_dist + 1 }
+    for j in 0..lb + 1 {
+      prev2[j] = prev1[j]
+      prev1[j] = curr[j]
+    }
+  }
+  return prev1[lb]
+}
+
+fn max_suggest_distance(a_len: usize, b_len: usize) usize {
+  longest := a_len
+  if b_len > longest { longest = b_len }
+  if longest <= 1 { return 0 }
+  if longest <= 3 { return 1 }
+  if longest <= 6 { return 2 }
+  return 3
+}
+
+fn suggest_closest_key(fields: *const Rule, target: str) str {
+  best_name: str = ""
+  best_dist: usize = 4
+  f := fields
+  for f != nil {
+    if f.name.len > 0 {
+      limit := max_suggest_distance(target.len, f.name.len)
+      if limit > 0 {
+        cap := limit
+        if best_dist < cap { cap = best_dist }
+        d := edit_distance_ci(target, f.name, cap)
+        if d <= limit && d < best_dist {
+          best_dist = d
+          best_name = f.name
+        }
+      }
+    }
+    f = f.next
+  }
+  return best_name
+}
+
+fn suggest_closest_choice(one_of: *const Value, target: str) str {
+  best_name: str = ""
+  best_dist: usize = 4
+  c := one_of.first
+  for c != nil {
+    if c.kind == Kind.String && c.text.len > 0 {
+      limit := max_suggest_distance(target.len, c.text.len)
+      if limit > 0 {
+        cap := limit
+        if best_dist < cap { cap = best_dist }
+        d := edit_distance_ci(target, c.text, cap)
+        if d <= limit && d < best_dist {
+          best_dist = d
+          best_name = c.text
+        }
+      }
+    }
+    c = c.next
+  }
+  return best_name
+}
+
+fn suggest_closest_union_tag(rule: *const Rule, tkey: str, target: str) str {
+  best_name: str = ""
+  best_dist: usize = 4
+  v := rule.variants
+  for v != nil {
+    if v.accepts == Type.Table {
+      tf := find_rule(v, tkey)
+      if tf != nil && tf.one_of != nil {
+        c := tf.one_of.first
+        for c != nil {
+          if c.kind == Kind.String && c.text.len > 0 {
+            limit := max_suggest_distance(target.len, c.text.len)
+            if limit > 0 {
+              cap := limit
+              if best_dist < cap { cap = best_dist }
+              d := edit_distance_ci(target, c.text, cap)
+              if d <= limit && d < best_dist {
+                best_dist = d
+                best_name = c.text
+              }
+            }
+          }
+          c = c.next
+        }
+      }
+    }
+    v = v.next
+  }
+  return best_name
+}
+
+fn format_value_literal(v: *const Value) str in region {
+  if v.kind == Kind.String { return strings.format("\"{}\"", v.text) }
+  if v.kind == Kind.Bool {
+    if v.boolean { return "true" }
+    return "false"
+  }
+  return v.text
+}
+
 fn check_union(checker: *Checker, table: *const Value, rule: *const Rule) !Err in region {
   tkey := rule_tag_key(rule)
   tag := get(table, tkey)
@@ -2437,8 +2578,19 @@ fn check_union(checker: *Checker, table: *const Value, rule: *const Rule) !Err i
     }
     v = v.next
   }
+  got := format_value_literal(tag)
+  hint: str = ""
+  if tag.kind == Kind.String {
+    hint = suggest_closest_union_tag(rule, tkey, tag.text)
+  }
   push_segment(checker, tkey, 0, false)
-  try complain(checker, tag.line, tag.column, strings.format("expected one of {}", strings.text(&allowed)))
+  if hint.len > 0 {
+    try complain(checker, tag.line, tag.column,
+      strings.format("expected one of {}, got {} — did you mean \"{}\"?", strings.text(&allowed), got, hint))
+  } else {
+    try complain(checker, tag.line, tag.column,
+      strings.format("expected one of {}, got {}", strings.text(&allowed), got))
+  }
   pop_segment(checker)
 }
 
@@ -2487,6 +2639,7 @@ fn check_value(checker: *Checker, value: *const Value, rule: *const Rule) !Err i
         narrow := #cast(f32, float64(value))
         if narrow - narrow != 0.0 {
           try complain(checker, value.line, value.column, "the value is out of range for f32")
+          return
         }
       }
       try check_limits(checker, value, rule, value, "the value")
@@ -2561,6 +2714,7 @@ fn check_value(checker: *Checker, value: *const Value, rule: *const Rule) !Err i
       if !integer_fits(value, rule.accepts) {
         try complain(checker, value.line, value.column,
           strings.format("{} is out of range for {}", value.text, type_name(rule.accepts)))
+        return
       }
       try check_limits(checker, value, rule, value, "the value")
     }
@@ -2588,7 +2742,18 @@ fn check_value(checker: *Checker, value: *const Value, rule: *const Rule) !Err i
       if choice.next != nil { strings.push(&allowed, ", ") }
       choice = choice.next
     }
-    try complain(checker, value.line, value.column, strings.format("expected one of {}", strings.text(&allowed)))
+    got := format_value_literal(value)
+    hint: str = ""
+    if value.kind == Kind.String {
+      hint = suggest_closest_choice(rule.one_of, value.text)
+    }
+    if hint.len > 0 {
+      try complain(checker, value.line, value.column,
+        strings.format("expected one of {}, got {} — did you mean \"{}\"?", strings.text(&allowed), got, hint))
+    } else {
+      try complain(checker, value.line, value.column,
+        strings.format("expected one of {}, got {}", strings.text(&allowed), got))
+    }
   }
 }
 
@@ -2611,7 +2776,14 @@ fn check_table(checker: *Checker, table: *const Value, rule: *const Rule) !Err i
       if rule.rest != nil {
         try check_value(checker, member, rule.rest)
       } else {
-        try complain(checker, member.key_line, member.key_column, strings.format("no rule for key \"{}\"", member.key))
+        hint := suggest_closest_key(rule.fields, member.key)
+        if hint.len > 0 {
+          try complain(checker, member.key_line, member.key_column,
+            strings.format("no rule for key \"{}\" — did you mean \"{}\"?", member.key, hint))
+        } else {
+          try complain(checker, member.key_line, member.key_column,
+            strings.format("no rule for key \"{}\"", member.key))
+        }
       }
       pop_segment(checker)
       member = member.next

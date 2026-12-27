@@ -3,6 +3,7 @@
 
 usage: tests/tools.py build/dcf build/dcf-c"""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -194,7 +195,7 @@ def test_multi_error_and_safe_numbers():
         for tool in (DCF, DCF_C):
             r = run(tool, "check", str(data), "--schema", str(schema))
             assert r.returncode == 1
-            lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
+            lines = [ln for ln in r.stderr.splitlines() if ln.startswith(f"{data}:")]
             assert len(lines) == 4, f"{tool} expected 4 errors, got {len(lines)}:\n{r.stderr}"
 
         big = d / "big.dcf"
@@ -2797,6 +2798,214 @@ def test_security_and_bug_regressions():
     print("PASS security, correctness, and LSP regressions")
 
 
+def test_ux_diagnostics_and_diff():
+    with tempfile.TemporaryDirectory(prefix="dcf-ux-") as tmp:
+        d = Path(tmp)
+        schema = d / "app.schema.dcf"
+        data = d / "bad.dcf"
+        good = d / "good.dcf"
+        schema.write_text(
+            'type Port = u16 min 1 max 65535\n'
+            'host: string\n'
+            'port: Port = 8080\n'
+            'mode: dev | staging | prod = dev\n'
+            'storage?: { kind: "local", path: string } | { kind: "s3", bucket: string }\n',
+            encoding="utf-8",
+        )
+        data.write_text(
+            "hrot = localhost\n"
+            "port = 99999\n"
+            "mode = prdo\n"
+            "storage { kind = s4, bucket = logs }\n"
+            "zzz_unrelated = 1\n",
+            encoding="utf-8",
+        )
+        good.write_text("host = localhost\nport = 8080\nmode = prod\n", encoding="utf-8")
+
+        # 1. Source snippets + carets + Levenshtein suggestions + offending enum echo + overflow dedup
+        r = run(DCF, "check", str(data), "--schema", str(schema))
+        assert r.returncode == 1
+        assert "\x1b[" not in r.stderr, f"unexpected ANSI color on non-TTY stderr:\n{r.stderr}"
+        assert 'no rule for key "hrot" — did you mean "host"?' in r.stderr, r.stderr
+        assert 'no rule for key "zzz_unrelated"' in r.stderr and 'zzz_unrelated" — did you mean' not in r.stderr, r.stderr
+        assert '99999 is out of range for u16' in r.stderr, r.stderr
+        assert "above the maximum" not in r.stderr, f"overflow + max should be deduplicated:\n{r.stderr}"
+        assert 'expected one of "dev", "staging", "prod", got "prdo" — did you mean "prod"?' in r.stderr, r.stderr
+        assert 'expected one of "local", "s3", got "s4" — did you mean "s3"?' in r.stderr, r.stderr
+        assert " 2 | port = 99999" in r.stderr and "^~~~~" in r.stderr, f"missing source snippet/caret:\n{r.stderr}"
+        # Both dcf and dcf-c must emit only 1 error for port overflow (not 2)
+        ovf = d / "ovf.dcf"
+        ovf.write_text("host = ok\nport = 99999\n", encoding="utf-8")
+        for tool in (DCF, DCF_C):
+            ro = run(tool, "check", str(ovf), "--schema", str(schema))
+            assert ro.returncode == 1
+            hdrs = [ln for ln in ro.stderr.splitlines() if ln.startswith(f"{ovf}:")]
+            assert len(hdrs) == 1, f"{tool} emitted duplicate overflow+max errors:\n{ro.stderr}"
+
+        # 2. TTY-aware ANSI color gating (CLICOLOR_FORCE vs NO_COLOR)
+        env_force = dict(os.environ, CLICOLOR_FORCE="1")
+        env_force.pop("NO_COLOR", None)
+        rc = subprocess.run([DCF, "check", str(ovf), "--schema", str(schema)], capture_output=True, text=True, env=env_force, timeout=15)
+        assert rc.returncode == 1 and "\x1b[" in rc.stderr, f"CLICOLOR_FORCE did not enable ANSI color:\n{rc.stderr}"
+        env_nocolor = dict(os.environ, CLICOLOR_FORCE="1", NO_COLOR="1")
+        rnc = subprocess.run([DCF, "check", str(ovf), "--schema", str(schema)], capture_output=True, text=True, env=env_nocolor, timeout=15)
+        assert rnc.returncode == 1 and "\x1b[" not in rnc.stderr, f"NO_COLOR did not suppress ANSI color:\n{rnc.stderr}"
+
+        # 3. `dcf check --json` and `--diagnostics json` / `--diagnostics=json`
+        for flag_args in (["--json"], ["--diagnostics", "json"], ["--diagnostics=json"]):
+            rj = run(DCF, "check", str(data), "--schema", str(schema), *flag_args)
+            assert rj.returncode == 1 and rj.stderr == "", f"unexpected stderr in json mode {flag_args}:\n{rj.stderr}"
+            diags = json.loads(rj.stdout)
+            assert isinstance(diags, list) and len(diags) == 6, diags
+            for item in diags:
+                assert set(item.keys()) == {"file", "line", "col", "path", "message", "severity"}, item
+                assert item["file"] == str(data) and item["severity"] == "error", item
+            assert any(item["path"] == "port" and "out of range" in item["message"] for item in diags), diags
+            assert any(item["path"] == "hrot" and 'did you mean "host"' in item["message"] for item in diags), diags
+
+            rj_ok = run(DCF, "check", str(good), "--schema", str(schema), *flag_args)
+            assert rj_ok.returncode == 0 and json.loads(rj_ok.stdout) == [] and rj_ok.stderr == "", (rj_ok.stdout, rj_ok.stderr)
+
+        # Syntax error in --json mode
+        syn_bad = d / "syn_bad.dcf"
+        syn_bad.write_text('host = "unterminated\n', encoding="utf-8")
+        rsyn = run(DCF, "check", str(syn_bad), "--json")
+        assert rsyn.returncode == 1 and rsyn.stderr == ""
+        syn_diags = json.loads(rsyn.stdout)
+        assert len(syn_diags) == 1 and syn_diags[0]["file"] == str(syn_bad) and syn_diags[0]["line"] == 1
+
+        # 4. `dcf fmt --diff`
+        messy = d / "messy.dcf"
+        orig_messy = "name=chirp\ndb = { host = localhost }\n"
+        messy.write_text(orig_messy, encoding="utf-8")
+        rd = run(DCF, "fmt", "--diff", str(messy))
+        assert rd.returncode == 1, f"expected exit 1 when diff needed, got {rd.returncode}"
+        assert f"--- {messy}\n+++ {messy}\n" in rd.stdout, rd.stdout
+        assert "@@ " in rd.stdout and "-name=chirp\n" in rd.stdout and "+name = chirp\n" in rd.stdout, rd.stdout
+        assert messy.read_text(encoding="utf-8") == orig_messy, "--diff must not modify file"
+
+        clean = d / "clean.dcf"
+        clean.write_text("name = chirp\ndb {\n  host = localhost\n}\n", encoding="utf-8")
+        rd_ok = run(DCF, "fmt", "--diff", str(clean))
+        assert rd_ok.returncode == 0 and rd_ok.stdout == "", (rd_ok.returncode, rd_ok.stdout)
+
+        # --diff --write rejected cleanly
+        rd_conflict = run(DCF, "fmt", "--diff", "--write", str(messy))
+        assert rd_conflict.returncode == 2
+
+    print("PASS UX diagnostics (snippets, carets, colors, Levenshtein, dedup, --json, fmt --diff)")
+
+
+def test_lsp_inlay_hints():
+    with tempfile.TemporaryDirectory(prefix="dcf-inlay-") as tmp:
+        d = Path(tmp)
+        schema_path = d / "app.schema.dcf"
+        data_path = d / "app.dcf"
+        schema_text = (
+            "type Port = u16 min 1\n"
+            "defaults: {\n"
+            "  host: string = localhost\n"
+            "  port: Port = 5432\n"
+            "}\n"
+            "endpoint: string format url\n"
+            "host: string\n"
+            "port: Port = 8080\n"
+            "url: string\n"
+        )
+        data_text = (
+            "//@schema app.schema.dcf\n"
+            "defaults {\n"
+            "  host = db.internal\n"
+            "}\n"
+            "endpoint = \"https://api.example.com\"\n"
+            "host = $defaults.host\n"
+            "port = 9000\n"
+            "url = \"http://${defaults.host}:9000\"\n"
+        )
+        schema_path.write_text(schema_text, encoding="utf-8")
+        data_path.write_text(data_text, encoding="utf-8")
+        data_uri = data_path.as_uri()
+        schema_uri = schema_path.as_uri()
+
+        proc = subprocess.Popen([DCF, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": d.as_uri()}})
+            init_resp = recv_lsp(proc)
+            assert init_resp["result"]["capabilities"].get("inlayHintProvider") is True, init_resp
+
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": data_uri, "languageId": "dcf", "version": 1, "text": data_text}},
+            })
+            pub = recv_lsp(proc)
+            assert pub["params"]["diagnostics"] == [], f"unexpected data diags: {pub}"
+
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "textDocument/inlayHint",
+                "params": {
+                    "textDocument": {"uri": data_uri},
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 20, "character": 0}},
+                },
+            })
+            hints = recv_lsp(proc)["result"]
+            labels = [(h["position"]["line"], h["label"]) for h in hints]
+            # 1. defaults block on line 1 shows omitted schema default `port = 5432`
+            assert any(ln == 1 and "defaults:" in lbl and "port = 5432" in lbl for ln, lbl in labels), labels
+            # 2. endpoint on line 4 shows format hint `: url`
+            assert any(ln == 4 and lbl == ": url" for ln, lbl in labels), labels
+            # 3. $defaults.host on line 5 shows resolved value `= db.internal`
+            assert any(ln == 5 and lbl == "= db.internal" for ln, lbl in labels), labels
+            # 4. port on line 6 shows alias hint `: Port`
+            assert any(ln == 6 and lbl == ": Port" for ln, lbl in labels), labels
+            # 5. ${defaults.host} on line 7 shows resolved value `= db.internal`
+            assert any(ln == 7 and lbl == "= db.internal" for ln, lbl in labels), labels
+
+            # Range filtering: asking only for lines 5..5 must exclude line 1 and line 7
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "textDocument/inlayHint",
+                "params": {
+                    "textDocument": {"uri": data_uri},
+                    "range": {"start": {"line": 5, "character": 0}, "end": {"line": 5, "character": 50}},
+                },
+            })
+            narrow = recv_lsp(proc)["result"]
+            assert all(h["position"]["line"] == 5 for h in narrow) and len(narrow) >= 1, narrow
+
+            # Schema file inlay hints: Port alias usage expands to `= u16 min 1`
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": schema_uri, "languageId": "dcf", "version": 1, "text": schema_text}},
+            })
+            _ = recv_lsp(proc)
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "textDocument/inlayHint",
+                "params": {
+                    "textDocument": {"uri": schema_uri},
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 12, "character": 0}},
+                },
+            })
+            sch_hints = recv_lsp(proc)["result"]
+            assert any(h["label"] == "= u16 min 1" for h in sch_hints), sch_hints
+
+            send_lsp(proc, {"jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": None})
+            assert recv_lsp(proc)["id"] == 5
+            send_lsp(proc, {"jsonrpc": "2.0", "method": "exit", "params": None})
+            assert proc.wait(timeout=5) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    print("PASS lsp inlayHintProvider ($ref, schema aliases/formats/defaults, range filter)")
+
+
 test_merge_and_resolve()
 test_fmt()
 test_init()
@@ -2813,3 +3022,5 @@ test_general_unions_and_open_tables()
 test_fallback_union_and_lsp_narrowing()
 test_fragment_schemas_and_reverse_use_lsp()
 test_security_and_bug_regressions()
+test_ux_diagnostics_and_diff()
+test_lsp_inlay_hints()

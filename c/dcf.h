@@ -2636,8 +2636,10 @@ static void dcf_check_value_inner(dcf_checker *c, const dcf_value *v, const dcf_
     case DCF_T_F32:
     case DCF_T_F64:
       if (v->kind != DCF_INTEGER && v->kind != DCF_FLOAT) { dcf_mismatch(c, v, r); return; }
-      if (r->type == DCF_T_F32 && isinf((float)dcf_float64(v)))
+      if (r->type == DCF_T_F32 && isinf((float)dcf_float64(v))) {
         dcf_complain(c, v->line, v->column, "the value is out of range for f32");
+        return;
+      }
       dcf_limits(c, v, r, v, "the value");
       break;
     case DCF_T_LIST: {
@@ -2687,8 +2689,10 @@ static void dcf_check_value_inner(dcf_checker *c, const dcf_value *v, const dcf_
       break;
     default:
       if (v->kind != DCF_INTEGER) { dcf_mismatch(c, v, r); return; }
-      if (!dcf_fits(v, r->type))
+      if (!dcf_fits(v, r->type)) {
         dcf_complain(c, v->line, v->column, "%s is out of range for %s", v->text, dcf_type_names[r->type]);
+        return;
+      }
       dcf_limits(c, v, r, v, "the value");
       break;
   }

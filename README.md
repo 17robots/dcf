@@ -40,7 +40,9 @@ If the second route said `method = PUT`, the check would report:
 
 ```sh
 $ dcf check app.dcf --schema app.schema.dcf
-app.dcf:8:14: routes[1].method: expected one of "GET", "POST"
+app.dcf:8:14: routes[1].method: expected one of "GET", "POST", got "PUT"
+ 8 |   { method = PUT, path = /login }
+   |              ^~~
 ```
 
 Strings with spaces, escapes or other punctuation are quoted
@@ -48,13 +50,14 @@ Strings with spaces, escapes or other punctuation are quoted
 table can also be written as a block, `database { path = data/chirp.sqlite3 }`
 (or `database = { ... }`, which `dcf fmt` normalizes to `database { ... }`).
 
-The format and schema rules are in [SPEC.md](SPEC.md). Version 0.5 builds on
-0.4 (`dcf init`, tagged table unions, 11 string `format` validators, constrained
-map keys, multi-error checking, lossless `dcf fmt`) with unified `use` (strict)
-and `extend` (overlay/override) imports across data and schema files, `any`
-freeform subtrees, bidirectional Dyn SDK helpers (`dcf.parse<T>`, `dcf.encode<T>`,
-`dcf.schema_of<T>`), `dcf gen dyn`/`dcf gen c` codegen, and live LSP hover
-previews.
+The format and schema rules are in [SPEC.md](SPEC.md). Version 0.6 builds on
+0.4–0.5 (`dcf init`, tagged table unions, 11 string `format` validators,
+constrained map keys, multi-error checking, lossless `dcf fmt`, unified `use`
+strict and `extend` overlay imports across data and schema files, `any` freeform
+subtrees) with general type unions, open tables (`...: TYPE`), `$path`
+references, fragment schemas (`//@schema path#subpath`), bidirectional Dyn SDK
+helpers (`dcf.parse<T>`, `dcf.encode<T>`, `dcf.schema_of<T>`), `dcf gen dyn` /
+`dcf gen c` codegen, and live LSP hover previews and inlay hints.
 
 ## What is here
 
@@ -76,10 +79,10 @@ are published on [GitHub Releases](https://github.com/17robots/dcf/releases),
 or install via [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g github:17robots/dcf@0.12.1
+mise use -g github:17robots/dcf@0.18.13
 ```
 
-Or build from source with Dyn (`0.1.0-preview.90+`) and a C99 compiler:
+Or build from source with Dyn (`0.1.0-preview.95+`) and a C99 compiler:
 
 ```sh
 just build   # builds build/dcf and build/dcf-c
@@ -88,15 +91,16 @@ just build   # builds build/dcf and build/dcf-c
 ## The `dcf` tool
 
 ```sh
-dcf check FILE [OVERLAY...] [--schema SCHEMA] [--no-schema]
+dcf check FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--json | --diagnostics json]
 dcf resolve FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--defaults] [--schema-file]
 dcf schema SCHEMA
 dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH]
 dcf gen <dyn|c> SCHEMA [-o FILE] [--root NAME] [--prefix NAME] [--dcf-import PATH]
-dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] [--safe-numbers] [--pretty]
-dcf fmt [FILE|-] [--check] [--write] [--schema]
+dcf json FILE [OVERLAY...] [--schema SCHEMA]... [--resolve] [--typed] [--safe-numbers] [--pretty]
+dcf fmt [FILE|-] [--check] [--diff] [--write] [--schema]
 dcf json-schema SCHEMA
-dcf lsp
+dcf lsp [--schema-prefix NAME=DIR]...
+dcf prefixes [list | set NAME DIR | rm NAME]
 dcf migrate-schema SCHEMA
 dcf version
 dcf help
@@ -132,46 +136,70 @@ data; a schema adds required keys, defaults and limits:
 ```dyn
 use "dcf"
 use "std/console"
-use "heap/mem"
 use "std/fs"
 
-struct Database { path: []const u8 }
-struct Route { method: []const u8, path: []const u8 }
-struct Settings { name: []const u8, port: u16, database: Database, routes: []Route }
+enum Method { GET, POST }
+struct Database { host: str = "localhost", path: str }
+struct Route { method: Method, path: str }
+
+struct Settings {
+  name: str,
+  port: u16 = 8080,
+  timeout: dcf.Duration,
+  database: Database,
+  routes: []Route,
+}
 
 fn main() i32 {
-  arena := mem.arena_alloc(0)
-  defer mem.arena_release(arena)
-  problem: dcf.Problem
-  text := fs.read_all(arena, "app.dcf", mem.MiB) catch err {
-    console.eprintln("app.dcf: {}", err)
-    return 1
+  region {
+    text := fs.read_text("app.dcf") catch err {
+      console.eprintln("app.dcf: {}", err)
+      return 1
+    }
+    rules_text := fs.read_text("app.schema.dcf") catch err {
+      console.eprintln("app.schema.dcf: {}", err)
+      return 1
+    }
+    rules := dcf.parse_schema(rules_text) catch err {
+      console.eprintln("app.schema.dcf:{}", dcf.format_error(err))
+      return 1
+    }
+    settings := dcf.parse_with_schema<Settings>(text, rules) catch err {
+      console.eprintln("app.dcf:{}", dcf.format_error(err))
+      return 1
+    }
+    console.println("{} on port {}, {} routes", settings.name, settings.port, settings.routes.len)
+
+    // Struct-first parsing (no schema), encoding back to DCF, or deriving a schema:
+    quick := dcf.parse<Settings>(text) catch err {
+      console.eprintln("app.dcf:{}", dcf.format_error(err))
+      return 1
+    }
+    encoded := dcf.encode<Settings>(quick) catch err {
+      console.eprintln("encode: {}", dcf.format_error(err))
+      return 1
+    }
+    schema_text := dcf.schema_of<Settings>() catch err {
+      console.eprintln("schema_of: {}", dcf.format_error(err))
+      return 1
+    }
+    _ = encoded
+    _ = schema_text
+    return 0
   }
-  rules_text := fs.read_all(arena, "app.schema.dcf", mem.MiB) catch err {
-    console.eprintln("app.schema.dcf: {}", err)
-    return 1
-  }
-  rules := dcf.schema(arena, rules_text, &problem) catch {
-    console.eprintln("app.schema.dcf:{}", dcf.describe(arena, &problem))
-    return 1
-  }
-  settings := Settings{}
-  dcf.read(arena, text, rules, &settings, &problem) catch {
-    console.eprintln("app.dcf:{}", dcf.describe(arena, &problem))
-    return 1
-  }
-  console.println("{} on port {}, {} routes", settings.name, settings.port, settings.routes.len)
-  return 0
 }
 ```
 
-`dcf.read` parses, checks against the schema (pass `nil` for none) and fills
-the struct by field name. Absent keys keep the struct's value or take the
-schema's default; a key with no field is an error, so typos are caught.
-Fields may be `bool`, any integer or float type, `[]const u8`, payload-free
-enums (from the variant name as a string), structs, and slices or arrays of
-these. `dcf.parse`, `dcf.get`, `dcf.at` and the value accessors read the tree
-directly. Everything lives in the arena you pass.
+`dcf.parse<T>` parses directly into a Dyn struct (keeping struct field defaults
+for absent keys), while `dcf.parse_with_schema<T>` also validates against a
+`.schema.dcf` and applies schema defaults; a key with no matching field is an
+error, so typos are caught. `dcf.encode<T>` writes any struct back as canonical
+DCF, and `dcf.schema_of<T>` derives a `.schema.dcf` directly from your struct.
+Fields may be `bool`, any integer or float type, `str` / `[]const u8`,
+`dcf.Duration`, `dcf.Size`, payload-free enums (from the variant name as a
+string), optional pointers (`*T` / `*const T`), maps (`[]dcf.MapEntry<T>`),
+freeform `*const dcf.Value`, nested structs, and slices or arrays of these.
+Everything allocates cleanly into the active `region`.
 
 ## C SDK
 
@@ -208,11 +236,11 @@ tools give the same output or fail at the same place.
 
 ## Dyn versions
 
-The Dyn SDK and the `dcf` tool build with Dyn `0.1.0-preview.90` (using
-`std/console`, `core/io`, `heap/strings`, and fallible `bytes.find`). Every
-field type, including `dcf.Duration`, `dcf.Size`, optional pointers, maps
-(`[]dcf.MapEntry<T>`), and slices of structs such as `routes: []Route`,
-decodes natively.
+The Dyn SDK and the `dcf` tool build with Dyn `0.1.0-preview.95+` (using
+region-based allocation, `std/console`, `std/fs`, `core/io`, and
+`core/strings`). Every field type, including `dcf.Duration`, `dcf.Size`,
+optional pointers, maps (`[]dcf.MapEntry<T>`), and slices of structs such as
+`routes: []Route`, decodes natively.
 
 ## Editor & IDE Extensions
 

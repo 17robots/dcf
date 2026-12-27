@@ -6,13 +6,13 @@ The `dcf` binary (and its C99 reference twin `dcf-c`) provides validation, scaff
 
 | Command | Purpose |
 | --- | --- |
-| `dcf check FILE [OVERLAY...] [--schema S]... [--no-schema]` | Validate data files (and overlays) against schemas; reports all errors in one pass |
+| `dcf check FILE [OVERLAY...] [--schema S]... [--no-schema] [--json \| --diagnostics json]` | Validate data files (and overlays) against schemas; reports all errors in one pass with source snippets and suggestions |
 | `dcf resolve FILE [OVERLAY...] [--schema S]... [--no-schema] [--defaults] [--schema-file]` | Expand all `use` / `extend` imports (and optional schema defaults) into flattened canonical DCF |
 | `dcf schema SCHEMA` | Validate a `.schema.dcf` file (including `use` / `extend` imports) |
 | `dcf init SCHEMA [OPTIONS]` | Generate a schema-valid starter `.dcf` file from a schema |
 | `dcf gen <dyn\|c> SCHEMA [OPTIONS]` | Generate typed Dyn modules or C99 headers (with embedded schema) from a `.schema.dcf` |
 | `dcf json FILE [OVERLAY...] [OPTIONS]` | Convert DCF data to JSON (with optional overlay merge, defaults, pretty print, safe numbers) |
-| `dcf fmt [FILE|-] [--check] [--write] [--schema]` | Format DCF data or schema files while preserving comments |
+| `dcf fmt [FILE|-] [--check] [--diff] [--write] [--schema]` | Format DCF data or schema files while preserving comments |
 | `dcf json-schema SCHEMA` | Export a `.schema.dcf` file as a JSON Schema Draft 2020-12 document |
 | `dcf lsp` | Run the stdio Language Server Protocol server |
 | `dcf migrate-schema SCHEMA` | Migrate a legacy DCF 0.2 schema to current DCF syntax |
@@ -25,6 +25,7 @@ dcf check app.dcf                                 # syntax-only if no //@schema;
 dcf check base.dcf prod.dcf --schema app.schema.dcf
 dcf check app.dcf --schema base.schema.dcf --schema extra.schema.dcf
 dcf check raw.dcf --no-schema                     # syntax check only, ignore //@schema
+dcf check app.dcf --json                          # structured JSON diagnostics on stdout (also --diagnostics json)
 ```
 
 A data file can also declare `//@schema off` (or `//@schema none`) at the top to stay freeform unless an explicit `--schema` flag is passed on the command line.
@@ -83,6 +84,7 @@ Canonical, idempotent formatter that preserves inline comments, block-tail comme
 dcf fmt app.dcf                 # print formatted output to stdout
 dcf fmt --write app.dcf         # format in place
 dcf fmt --check app.dcf         # exit non-zero in CI if unformatted
+dcf fmt --diff app.dcf          # print unified diff without modifying file (exit non-zero if changes needed)
 dcf fmt --schema app.schema.dcf # format a .schema.dcf file
 cat app.dcf | dcf fmt -         # format from stdin (for editor integration)
 ```

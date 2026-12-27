@@ -1,5 +1,13 @@
 # Changes
 
+## 0.18.13
+
+- **Diagnostics, CLI & LSP (`dyn/diag.dyn`, `dyn/main.dyn`, `dyn/dcf/schema.dyn`, `dyn/lsp.dyn`):**
+  - Richer `dcf check` diagnostics with source snippets, ANSI colors, and "did you mean?" typo suggestions, plus `--json` structured output and `dcf fmt --diff`.
+  - Added LSP inlay hints for schema types and defaults.
+- **Docs & site playground (`site/main.dyn`, `site/assets/playground.js`, `README.md`, `docs/*`):** added an interactive DCF playground on the docs site and refreshed CLI/SDK documentation.
+- **Toolchain & deps:** upgraded `kit` to `v0.11.14`.
+
 ## 0.18.12
 
 - **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.95` and `kit v0.11.13`.

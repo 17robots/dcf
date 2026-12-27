@@ -1,0 +1,90 @@
+/* Interactive DCF browser playground (appended to base.css by kit/site). */
+.play-pane {
+  padding: 0.75rem;
+  background: var(--code-bg);
+}
+.play-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+}
+.play-modes {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+.play-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--fg-soft);
+  font: 500 0.74rem/1 var(--sans);
+  padding: 0.34rem 0.62rem;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.play-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--fg);
+}
+.play-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.play-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.55rem;
+}
+@media (max-width: 44rem) {
+  .play-split { grid-template-columns: 1fr; }
+}
+.play-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+.play-label {
+  font: 600 0.68rem/1 var(--mono);
+  letter-spacing: 0.03em;
+  color: var(--fg-faint);
+}
+.play-ed {
+  width: 100%;
+  min-height: 11.5rem;
+  resize: vertical;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--fg);
+  font: 0.78rem/1.48 var(--mono);
+  padding: 0.55rem 0.65rem;
+  tab-size: 2;
+}
+.play-ed:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.play-out {
+  margin: 0.55rem 0 0;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--fg);
+  font: 0.76rem/1.45 var(--mono);
+  max-height: 9.5rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.play-out.ok {
+  border-color: var(--accent);
+}
+.play-out.err {
+  border-color: #dc2626;
+}

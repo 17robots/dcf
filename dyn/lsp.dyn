@@ -4396,6 +4396,440 @@ fn lsp_handle_code_action(server: *LspServer, params: *const json.Value) *json.V
   return actions
 }
 
+const LspMaxInlayHints: usize = 200
+
+fn lsp_inlay_truncate(s: str, max_len: usize) str in region {
+  if s.len <= max_len { return s }
+  if max_len <= 3 { return s[..max_len] }
+  cut := max_len - 3
+  for cut > 0 && (s[cut] & 0xc0) == 0x80 { cut -= 1 }
+  return strings.format("{}...", s[..cut])
+}
+
+fn lsp_inlay_push(hints: *json.Value, count: *usize, line0: usize, col0: usize, label: str, kind: usize, pad_left: bool, tooltip: str) in region {
+  if count.* >= LspMaxInlayHints || label.len == 0 { return }
+  h := json.push_object()
+  pos := json.push_object()
+  json.add_member(pos, "line", json.push_number(strings.format("{}", line0)))
+  json.add_member(pos, "character", json.push_number(strings.format("{}", col0)))
+  json.add_member(h, "position", pos)
+  json.add_member(h, "label", json.push_string(label))
+  if kind > 0 {
+    json.add_member(h, "kind", json.push_number(strings.format("{}", kind)))
+  }
+  if pad_left {
+    json.add_member(h, "paddingLeft", json.push_bool(true))
+  }
+  if tooltip.len > 0 {
+    json.add_member(h, "tooltip", json.push_string(tooltip))
+  }
+  json.add(hints, h)
+  count.* += 1
+}
+
+fn lsp_inlay_collect_refs(
+  text: str,
+  starts: []const usize,
+  utf8_mode: bool,
+  start_line: usize,
+  end_line: usize,
+  resolved_root: *const dcf.Value,
+  hints: *json.Value,
+  count: *usize,
+) in region {
+  if resolved_root == nil || starts.len == 0 { return }
+  in_block := false
+  for line0 in 0..starts.len {
+    if count.* >= LspMaxInlayHints || line0 > end_line { break }
+    line := lsp_line_of(text, starts, line0)
+    trimmed := lsp_trim_ws(line)
+    if in_block {
+      if trimmed == "\"\"\"" { in_block = false }
+      continue
+    }
+    in_q := false
+    in_raw := false
+    i: usize = 0
+    for i < line.len && count.* < LspMaxInlayHints {
+      ch := line[i]
+      if in_raw {
+        if ch == '`' { in_raw = false }
+        i += 1
+        continue
+      }
+      if in_q {
+        if ch == '\\' && i + 1 < line.len {
+          i += 2
+          continue
+        }
+        if ch == '"' {
+          in_q = false
+          i += 1
+          continue
+        }
+        if line0 >= start_line && ch == '$' && i + 1 < line.len && line[i + 1] == '{' {
+          close := i + 2
+          for close < line.len && line[close] != '}' && line[close] != '"' { close += 1 }
+          if close < line.len && line[close] == '}' {
+            expr := lsp_trim_ws(line[i + 2..close])
+            if expr.len > 0 {
+              target := lsp_resolve_ref_expr(expr, resolved_root)
+              if target != nil && target.kind != dcf.Kind.Missing {
+                brief := lsp_inlay_truncate(lsp_value_brief(target), 40)
+                if brief.len > 0 {
+                  col := lsp_byte_to_char(line, close + 1, utf8_mode)
+                  lsp_inlay_push(hints, count, line0, col, strings.format("= {}", brief), 0, true,
+                    strings.format("Resolved ${{{}}} = {}", expr, brief))
+                }
+              }
+            }
+            i = close + 1
+            continue
+          }
+        }
+        i += 1
+        continue
+      }
+      if ch == '/' && i + 1 < line.len && line[i + 1] == '/' { break }
+      if ch == '"' && i + 2 < line.len && line[i + 1] == '"' && line[i + 2] == '"' {
+        in_block = true
+        break
+      }
+      if ch == '"' {
+        in_q = true
+        i += 1
+        continue
+      }
+      if ch == '`' {
+        in_raw = true
+        i += 1
+        continue
+      }
+      if line0 >= start_line && ch == '$' && i + 1 < line.len {
+        if line[i + 1] == '"' {
+          close := i + 2
+          for close < line.len && line[close] != '"' {
+            if line[close] == '\\' && close + 1 < line.len {
+              close += 2
+              continue
+            }
+            close += 1
+          }
+          if close < line.len && line[close] == '"' {
+            expr := line[i + 2..close]
+            if expr.len > 0 {
+              target := lsp_resolve_ref_expr(expr, resolved_root)
+              if target != nil && target.kind != dcf.Kind.Missing {
+                brief := lsp_inlay_truncate(lsp_value_brief(target), 40)
+                if brief.len > 0 {
+                  col := lsp_byte_to_char(line, close + 1, utf8_mode)
+                  lsp_inlay_push(hints, count, line0, col, strings.format("= {}", brief), 0, true,
+                    strings.format("Resolved $\"{}\" = {}", expr, brief))
+                }
+              }
+            }
+            i = close + 1
+            continue
+          }
+        } else if lsp_is_ref_char(line[i + 1]) {
+          end := i + 1
+          for end < line.len && lsp_is_ref_char(line[end]) { end += 1 }
+          expr := line[i + 1..end]
+          target := lsp_resolve_ref_expr(expr, resolved_root)
+          if target != nil && target.kind != dcf.Kind.Missing {
+            brief := lsp_inlay_truncate(lsp_value_brief(target), 40)
+            if brief.len > 0 {
+              col := lsp_byte_to_char(line, end, utf8_mode)
+              lsp_inlay_push(hints, count, line0, col, strings.format("= {}", brief), 0, true,
+                strings.format("Resolved ${} = {}", expr, brief))
+            }
+          }
+          i = end
+          continue
+        }
+      }
+      i += 1
+    }
+  }
+}
+
+fn lsp_inlay_rule_hint_label(field: *const dcf.Rule) str in region {
+  aname := dcf.rule_alias_name(field)
+  if aname.len > 0 { return strings.format(": {}", aname) }
+  if field.format != dcf.Format.None {
+    return strings.format(": {}", dcf.format_name(field.format))
+  }
+  if field.accepts == dcf.Type.Duration { return ": duration" }
+  if field.accepts == dcf.Type.Size { return ": size" }
+  if (field.min != nil || field.max != nil) &&
+    field.accepts != dcf.Type.String && field.accepts != dcf.Type.List &&
+    field.accepts != dcf.Type.Map && field.accepts != dcf.Type.Table {
+    if field.min != nil && field.max != nil {
+      return strings.format(": {} [{}..{}]", dcf.type_name(field.accepts), field.min.text, field.max.text)
+    }
+    if field.min != nil {
+      return strings.format(": {} (>= {})", dcf.type_name(field.accepts), field.min.text)
+    }
+    return strings.format(": {} (<= {})", dcf.type_name(field.accepts), field.max.text)
+  }
+  return ""
+}
+
+fn lsp_inlay_rule_tooltip(field: *const dcf.Rule, aliases: *const dcf.Alias) str in region {
+  out: strings.Builder
+  strings.push(&out, field.name)
+  if field.optional { strings.push_byte(&out, '?') }
+  strings.push(&out, ": ")
+  lsp_append_rule_type(&out, field)
+  aname := dcf.rule_alias_name(field)
+  if aname.len > 0 {
+    alias := find_schema_alias(aliases, aname)
+    if alias != nil && alias.rule != nil {
+      strings.push(&out, " (")
+      strings.push(&out, dcf.type_name(alias.rule.accepts))
+      if alias.rule.min != nil {
+        strings.push(&out, " min ")
+        strings.push(&out, alias.rule.min.text)
+      }
+      if alias.rule.max != nil {
+        strings.push(&out, " max ")
+        strings.push(&out, alias.rule.max.text)
+      }
+      if alias.rule.format != dcf.Format.None {
+        strings.push(&out, " format ")
+        strings.push(&out, dcf.format_name(alias.rule.format))
+      }
+      strings.push_byte(&out, ')')
+    }
+  }
+  if field.default != nil {
+    strings.push(&out, " = ")
+    strings.push(&out, lsp_value_brief(field.default))
+  }
+  if field.doc.len > 0 {
+    strings.push(&out, "\n")
+    strings.push(&out, field.doc)
+  }
+  return strings.text(&out)
+}
+
+fn lsp_inlay_table_defaults_hint(
+  text: str,
+  starts: []const usize,
+  utf8_mode: bool,
+  start_line: usize,
+  end_line: usize,
+  table: *const dcf.Value,
+  rule: *const dcf.Rule,
+  hints: *json.Value,
+  count: *usize,
+) in region {
+  if count.* >= LspMaxInlayHints || table == nil || rule == nil || table.line == 0 { return }
+  line0 := #cast(usize, table.line) - 1
+  if line0 < start_line || line0 > end_line || line0 >= starts.len { return }
+  line := lsp_line_of(text, starts, line0)
+  // Only attach block defaults hint to lines that open a `{` block.
+  has_brace := false
+  for b in line {
+    if b == '{' {
+      has_brace = true
+      break
+    }
+  }
+  if !has_brace { return }
+  summary: strings.Builder
+  full: strings.Builder
+  shown: usize = 0
+  total: usize = 0
+  f := rule.fields
+  for f != nil {
+    if f.default != nil && dcf.get(table, f.name).kind == dcf.Kind.Missing {
+      val_txt := lsp_inlay_truncate(lsp_value_brief(f.default), 24)
+      if total > 0 { strings.push(&full, ", ") }
+      strings.push_format(&full, "{} = {}", f.name, val_txt)
+      if shown < 3 {
+        if shown > 0 { strings.push(&summary, ", ") }
+        strings.push_format(&summary, "{} = {}", f.name, val_txt)
+        shown += 1
+      }
+      total += 1
+    }
+    f = f.next
+  }
+  if total == 0 { return }
+  if total > shown {
+    strings.push_format(&summary, ", +{} more", total - shown)
+  }
+  col := lsp_byte_to_char(line, line.len, utf8_mode)
+  lsp_inlay_push(hints, count, line0, col,
+    strings.format("defaults: {}", strings.text(&summary)), 0, true,
+    strings.format("Effective schema defaults: {}", strings.text(&full)))
+}
+
+fn lsp_inlay_collect_data_schema(
+  text: str,
+  starts: []const usize,
+  utf8_mode: bool,
+  start_line: usize,
+  end_line: usize,
+  node: *const dcf.Value,
+  rule: *const dcf.Rule,
+  aliases: *const dcf.Alias,
+  is_root: bool,
+  hints: *json.Value,
+  count: *usize,
+) in region {
+  if count.* >= LspMaxInlayHints || node == nil || rule == nil { return }
+  eff := rule
+  if eff.accepts == dcf.Type.Union && node.kind == dcf.Kind.Table && dcf.rule_tag_key(eff).len > 0 {
+    matched := dcf.match_union_variant(node, eff)
+    if matched != nil { eff = matched }
+  }
+  if eff.accepts == dcf.Type.Table && node.kind == dcf.Kind.Table {
+    if !is_root && !dcf.value_from_use(node) && !dcf.value_dotted(node) {
+      lsp_inlay_table_defaults_hint(text, starts, utf8_mode, start_line, end_line, node, eff, hints, count)
+    }
+    m := node.first
+    for m != nil && count.* < LspMaxInlayHints {
+      field := lsp_find_field(eff, m.key)
+      if field == nil { field = eff.rest }
+      if field != nil {
+        if !dcf.value_from_use(m) && m.key_line > 0 {
+          line0 := #cast(usize, m.key_line) - 1
+          if line0 >= start_line && line0 <= end_line && line0 < starts.len {
+            label := lsp_inlay_rule_hint_label(field)
+            if label.len > 0 {
+              line := lsp_line_of(text, starts, line0)
+              hint_b := lsp_cp_col_to_byte(line, m.key_column)
+              key_start := lsp_find_token_near(line, m.key, hint_b)
+              key_end := key_start + m.key.len
+              if key_end <= line.len {
+                col := lsp_byte_to_char(line, key_end, utf8_mode)
+                lsp_inlay_push(hints, count, line0, col, label, 1, false, lsp_inlay_rule_tooltip(field, aliases))
+              }
+            }
+          }
+        }
+        lsp_inlay_collect_data_schema(text, starts, utf8_mode, start_line, end_line, m, field, aliases, false, hints, count)
+      }
+      m = m.next
+    }
+    return
+  }
+  if eff.accepts == dcf.Type.List && node.kind == dcf.Kind.List && eff.item != nil {
+    item := node.first
+    for item != nil && count.* < LspMaxInlayHints {
+      lsp_inlay_collect_data_schema(text, starts, utf8_mode, start_line, end_line, item, eff.item, aliases, false, hints, count)
+      item = item.next
+    }
+    return
+  }
+  if eff.accepts == dcf.Type.Map && node.kind == dcf.Kind.Table && eff.value != nil {
+    m := node.first
+    for m != nil && count.* < LspMaxInlayHints {
+      lsp_inlay_collect_data_schema(text, starts, utf8_mode, start_line, end_line, m, eff.value, aliases, false, hints, count)
+      m = m.next
+    }
+  }
+}
+
+fn lsp_inlay_collect_schema_aliases(
+  text: str,
+  starts: []const usize,
+  utf8_mode: bool,
+  start_line: usize,
+  end_line: usize,
+  fields: *const dcf.Rule,
+  aliases: *const dcf.Alias,
+  hints: *json.Value,
+  count: *usize,
+) in region {
+  f := fields
+  for f != nil && count.* < LspMaxInlayHints {
+    if !dcf.rule_from_use(f) && f.line > 0 {
+      line0 := #cast(usize, f.line) - 1
+      aname := dcf.rule_alias_name(f)
+      if aname.len > 0 && line0 >= start_line && line0 <= end_line && line0 < starts.len {
+        alias := find_schema_alias(aliases, aname)
+        if alias != nil && alias.rule != nil {
+          line := lsp_line_of(text, starts, line0)
+          colon_at := strings.find_byte(line, ':') catch line.len
+          if colon_at < line.len {
+            rest := line[colon_at + 1..]
+            rel_pos := strings.find(rest, aname) catch rest.len
+            if rel_pos < rest.len {
+              end_b := colon_at + 1 + rel_pos + aname.len
+              tb: strings.Builder
+              strings.push(&tb, dcf.type_name(alias.rule.accepts))
+              if alias.rule.min != nil {
+                strings.push(&tb, " min ")
+                strings.push(&tb, alias.rule.min.text)
+              }
+              if alias.rule.max != nil {
+                strings.push(&tb, " max ")
+                strings.push(&tb, alias.rule.max.text)
+              }
+              if alias.rule.format != dcf.Format.None {
+                strings.push(&tb, " format ")
+                strings.push(&tb, dcf.format_name(alias.rule.format))
+              }
+              resolved_desc := strings.text(&tb)
+              col := lsp_byte_to_char(line, end_b, utf8_mode)
+              lsp_inlay_push(hints, count, line0, col, strings.format("= {}", resolved_desc), 1, true,
+                strings.format("type {} = {}", alias.name, resolved_desc))
+            }
+          }
+        }
+      }
+      if f.accepts == dcf.Type.Table && f.fields != nil {
+        lsp_inlay_collect_schema_aliases(text, starts, utf8_mode, start_line, end_line, f.fields, aliases, hints, count)
+      } else if f.accepts == dcf.Type.List && f.item != nil && f.item.accepts == dcf.Type.Table && f.item.fields != nil {
+        lsp_inlay_collect_schema_aliases(text, starts, utf8_mode, start_line, end_line, f.item.fields, aliases, hints, count)
+      } else if f.accepts == dcf.Type.Map && f.value != nil && f.value.accepts == dcf.Type.Table && f.value.fields != nil {
+        lsp_inlay_collect_schema_aliases(text, starts, utf8_mode, start_line, end_line, f.value.fields, aliases, hints, count)
+      }
+    }
+    f = f.next
+  }
+}
+
+fn lsp_handle_inlay_hint(server: *LspServer, params: *const json.Value) *json.Value in region {
+  hints := json.push_array()
+  td := json.object_get(params, "textDocument")
+  uri := json.get<str>(td, "uri") catch { return hints }
+  doc := lsp_find_doc(server, uri)
+  if doc == nil { return hints }
+  start_line: usize = 0
+  end_line := doc.starts.len
+  rng := json.object_get(params, "range")
+  if json.is_object(rng) {
+    s_obj := json.object_get(rng, "start")
+    e_obj := json.object_get(rng, "end")
+    if json.is_object(s_obj) {
+      start_line = json.get<usize>(s_obj, "line") catch 0
+    }
+    if json.is_object(e_obj) {
+      end_line = json.get<usize>(e_obj, "line") catch doc.starts.len
+    }
+  }
+  count: usize = 0
+  if lsp_is_schema_uri(uri) {
+    rules := lsp_load_cached_schema_for_uri(server, uri, nil)
+    if rules != nil {
+      lsp_inlay_collect_schema_aliases(doc.text, doc.starts, server.utf8_positions, start_line, end_line, rules.root.fields, rules.aliases, hints, &count)
+    }
+    return hints
+  }
+  raw_root := lsp_load_cached_data_by_path(server, doc.path, nil)
+  rules := lsp_load_schema_for(server, uri, doc.text)
+  resolved_root := lsp_resolve_data_with_schema(raw_root, rules)
+  lsp_inlay_collect_refs(doc.text, doc.starts, server.utf8_positions, start_line, end_line, resolved_root, hints, &count)
+  if raw_root != nil && rules != nil {
+    lsp_inlay_collect_data_schema(doc.text, doc.starts, server.utf8_positions, start_line, end_line, raw_root, &rules.root, rules.aliases, true, hints, &count)
+  }
+  return hints
+}
+
 fn lsp_send_result(id: *const json.Value, result: *json.Value) in region {
   resp := json.push_object()
   json.add_member(resp, "jsonrpc", json.push_string("2.0"))
@@ -4520,6 +4954,7 @@ pub fn run_lsp() i32 {
             json.add_member(caps, "documentSymbolProvider", json.push_bool(true))
             json.add_member(caps, "documentFormattingProvider", json.push_bool(true))
             json.add_member(caps, "codeActionProvider", json.push_bool(true))
+            json.add_member(caps, "inlayHintProvider", json.push_bool(true))
             comp := json.push_object()
             triggers := json.push_array()
             json.add(triggers, json.push_string(" "))
@@ -4617,6 +5052,7 @@ pub fn run_lsp() i32 {
           "textDocument/documentSymbol" => { lsp_send_result(id, lsp_handle_document_symbol(&server, params)) }
           "textDocument/formatting" => { lsp_send_result(id, lsp_handle_formatting(&server, params)) }
           "textDocument/codeAction" => { lsp_send_result(id, lsp_handle_code_action(&server, params)) }
+          "textDocument/inlayHint" => { lsp_send_result(id, lsp_handle_inlay_hint(&server, params)) }
           _ => {
             if !json.is_missing(id) {
               lsp_send_error(id, "-32601", strings.format("Method not found: {}", method))

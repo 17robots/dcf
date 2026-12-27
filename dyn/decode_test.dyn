@@ -1008,3 +1008,26 @@ fn test_security_and_bug_regressions() {
     testing.expect(prec_rejected, "2^53 + 1 must exceed max 2^53.0")
   }
 }
+
+fn test_diagnostics_suggestions_and_dedup() {
+  region {
+    schema_src := "host: string\nport: u16 min 1 max 65535\nmode: dev | staging | prod\nratio?: f32 max 100.0\n"
+    rules := dcf.parse_schema(schema_src) catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    doc := dcf.parse_value("hrot = localhost\nport = 99999\nmode = prdo\nratio = 1e40\n") catch err {
+      testing.expect(false, dcf.format_error(err))
+      return
+    }
+    probs := dcf.check_all(doc, rules)
+    // Expect 5 errors total: hrot, port (deduped!), mode, ratio (deduped!), missing host.
+    testing.expect(probs.len == 5, strings.format("expected 5 deduped problems, got {}", probs.len))
+    testing.expect(strings.contains(probs[0].message, "did you mean \"host\"?"), probs[0].message)
+    testing.expect(strings.contains(probs[1].message, "out of range for u16"), probs[1].message)
+    testing.expect(strings.contains(probs[2].message, "got \"prdo\""), probs[2].message)
+    testing.expect(strings.contains(probs[2].message, "did you mean \"prod\"?"), probs[2].message)
+    testing.expect(strings.contains(probs[3].message, "out of range for f32"), probs[3].message)
+    testing.expect(strings.contains(probs[4].message, "missing required key \"host\""), probs[4].message)
+  }
+}

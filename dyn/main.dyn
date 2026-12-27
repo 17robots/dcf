@@ -1,10 +1,10 @@
 // dcf: checks, merges, generates, formats, converts, and serves LSP for DCF 0.4 files.
 //
-//   dcf check FILE [OVERLAY...] [--schema SCHEMA]
+//   dcf check FILE [OVERLAY...] [--schema SCHEMA] [--no-schema] [--json | --diagnostics json]
 //   dcf schema SCHEMA
 //   dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH]
 //   dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] [--safe-numbers]
-//   dcf fmt FILE [--check] [--write] [--schema]
+//   dcf fmt [FILE|-] [--check] [--diff] [--write] [--schema]
 //   dcf json-schema SCHEMA
 //   dcf lsp
 //   dcf migrate-schema SCHEMA
@@ -17,7 +17,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: str = "0.18.12"
+const Version: str = "0.18.13"
 const MaxFile: usize = 64 * 1024 * 1024
 
 const MaxSchemaPrefixes: usize = 64
@@ -376,13 +376,13 @@ fn print_help() i32 {
   console.println("dcf {} — configuration language with schemas", Version)
   console.println("")
   console.println("Usage:")
-  console.println("  dcf check FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema]")
+  console.println("  dcf check FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--json | --diagnostics json]")
   console.println("  dcf resolve FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--defaults] [--schema-file]")
   console.println("  dcf schema SCHEMA")
   console.println("  dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH]")
   console.println("  dcf gen <dyn|c> SCHEMA [-o FILE] [--root NAME] [--prefix NAME] [--dcf-import PATH]")
   console.println("  dcf json FILE [OVERLAY...] [--schema SCHEMA]... [--resolve] [--typed] [--safe-numbers] [--pretty]")
-  console.println("  dcf fmt FILE [--check] [--write] [--schema]")
+  console.println("  dcf fmt [FILE|-] [--check] [--diff] [--write] [--schema]")
   console.println("  dcf json-schema SCHEMA")
   console.println("  dcf lsp [--schema-prefix NAME=DIR]...")
   console.println("  dcf prefixes [list | set NAME DIR | rm NAME]")
@@ -393,7 +393,7 @@ fn print_help() i32 {
 }
 
 fn usage() i32 {
-  console.eprintln("usage: dcf check FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] | dcf resolve FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--defaults] [--schema-file] | dcf schema SCHEMA | dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH] | dcf gen <dyn|c> SCHEMA [-o FILE] [--root NAME] [--prefix NAME] [--dcf-import PATH] | dcf json FILE [OVERLAY...] [--schema SCHEMA]... [--resolve] [--typed] [--safe-numbers] [--pretty] | dcf fmt FILE [--check] [--write] [--schema] | dcf json-schema SCHEMA | dcf lsp | dcf migrate-schema SCHEMA | dcf version")
+  console.eprintln("usage: dcf check FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--json|--diagnostics json] | dcf resolve FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--defaults] [--schema-file] | dcf schema SCHEMA | dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH] | dcf gen <dyn|c> SCHEMA [-o FILE] [--root NAME] [--prefix NAME] [--dcf-import PATH] | dcf json FILE [OVERLAY...] [--schema SCHEMA]... [--resolve] [--typed] [--safe-numbers] [--pretty] | dcf fmt [FILE|-] [--check] [--diff] [--write] [--schema] | dcf json-schema SCHEMA | dcf lsp | dcf migrate-schema SCHEMA | dcf version")
   return 2
 }
 
@@ -916,36 +916,52 @@ fn read(path: str) str!io.IoErr in region {
 }
 
 fn report(path: str, problem: *const dcf.Problem) i32 in region {
-  console.eprintln("{}:{}", path, dcf.describe(problem))
-  return 1
+  return report_with_source(path, "", problem)
 }
 
-fn load_schema_file(raw_path: str, problem: *dcf.Problem) *const dcf.Schema in region {
+fn load_schema_file_ex(raw_path: str, problem: *dcf.Problem, json_mode: bool) *const dcf.Schema in region {
   frag: str = ""
   path := schema_split_fragment(raw_path, &frag)
   if strings.starts_with(path, "$") {
     path = resolve_relative_path("", path)
   }
   schema_source := read(path) catch err {
-    console.eprintln("dcf: {}: {}", path, err)
+    if json_mode {
+      _ = emit_single_json_diag(path, 0, 0, "", strings.format("{}", err))
+    } else {
+      console.eprintln("dcf: {}: {}", path, err)
+    }
     return nil
   }
   loader := make_fs_schema_loader()
   base: str = ""
   if path != "-" { base = normalize_path(path) }
   rules := dcf.schema_with_loader(schema_source, base, &loader, problem) catch {
-    _ = report(path, problem)
+    if json_mode {
+      _ = emit_single_json_diag(path, problem.line, problem.column, problem.path, problem.message)
+    } else {
+      _ = report_with_source(path, schema_source, problem)
+    }
     return nil
   }
   if frag.len > 0 {
     sub := schema_select_fragment(rules, frag)
     if sub == nil {
-      console.eprintln("dcf: {}: schema fragment '#{}' not found", path, frag)
+      msg := strings.format("schema fragment '#{}' not found", frag)
+      if json_mode {
+        _ = emit_single_json_diag(path, 0, 0, "", msg)
+      } else {
+        console.eprintln("dcf: {}: {}", path, msg)
+      }
       return nil
     }
     return sub
   }
   return rules
+}
+
+fn load_schema_file(raw_path: str, problem: *dcf.Problem) *const dcf.Schema in region {
+  return load_schema_file_ex(raw_path, problem, false)
 }
 
 fn check_or_json(arguments: []str, is_json: bool) i32 in region {
@@ -954,9 +970,11 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
   safe_numbers := false
   pretty := false
   no_schema := false
+  json_diags := false
   schema_paths: [32]str
   schema_count: usize = 0
   files: [64]str
+  sources: [64]str
   file_count: usize = 0
   i: usize = 0
   for i < arguments.len {
@@ -970,6 +988,36 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
     }
     if !is_json && arg == "--no-schema" {
       no_schema = true
+      i += 1
+      continue
+    }
+    if !is_json && arg == "--json" {
+      json_diags = true
+      i += 1
+      continue
+    }
+    if !is_json && arg == "--diagnostics" {
+      if i + 1 >= arguments.len { return usage() }
+      mode := arguments[i + 1]
+      if mode == "json" {
+        json_diags = true
+      } else if mode == "human" || mode == "text" {
+        json_diags = false
+      } else {
+        return usage()
+      }
+      i += 2
+      continue
+    }
+    if !is_json && strings.starts_with(arg, "--diagnostics=") {
+      mode := arg[14..]
+      if mode == "json" {
+        json_diags = true
+      } else if mode == "human" || mode == "text" {
+        json_diags = false
+      } else {
+        return usage()
+      }
       i += 1
       continue
     }
@@ -1007,13 +1055,22 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
   for idx in 0..file_count {
     path := files[idx]
     source := read(path) catch err {
+      if json_diags {
+        return emit_single_json_diag(path, 0, 0, "", strings.format("{}", err))
+      }
       console.eprintln("dcf: {}: {}", path, err)
       return 1
     }
+    sources[idx] = source
     if idx == 0 { first_source = source }
     base: str = ""
     if path != "-" { base = normalize_path(path) }
-    layer := dcf.parse_tree_with_loader(source, base, &data_loader, &problem) catch { return report(path, &problem) }
+    layer := dcf.parse_tree_with_loader(source, base, &data_loader, &problem) catch {
+      if json_diags {
+        return emit_single_json_diag(path, problem.line, problem.column, problem.path, problem.message)
+      }
+      return report_with_source(path, source, &problem)
+    }
     if root == nil {
       root = layer
     } else {
@@ -1042,22 +1099,50 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
     rules: *const dcf.Schema = nil
     for si in 0..schema_count {
       sp := schema_paths[si]
-      parsed := load_schema_file(sp, &problem)
+      parsed := load_schema_file_ex(sp, &problem, json_diags)
       if parsed == nil { return 1 }
       if rules == nil {
         rules = parsed
       } else {
-        rules = dcf.merge_schemas(rules, parsed, &problem) catch { return report(sp, &problem) }
+        rules = dcf.merge_schemas(rules, parsed, &problem) catch {
+          if json_diags {
+            return emit_single_json_diag(sp, problem.line, problem.column, problem.path, problem.message)
+          }
+          return report(sp, &problem)
+        }
       }
     }
     last_path := files[file_count - 1]
+    err_source: str = ""
+    if file_count == 1 { err_source = sources[0] }
     if do_resolve {
-      root = dcf.resolve(root, rules, &problem) catch { return report(last_path, &problem) }
+      root = dcf.resolve(root, rules, &problem) catch {
+        if json_diags {
+          return emit_single_json_diag(last_path, problem.line, problem.column, problem.path, problem.message)
+        }
+        return report_with_source(last_path, err_source, &problem)
+      }
     } else {
       problems := dcf.check_all(root, rules)
       if problems.len > 0 {
+        if json_diags {
+          jlist := #alloc([]JsonDiag, problems.len)
+          for p_idx in 0..problems.len {
+            p := problems[p_idx]
+            jlist[p_idx] = .{
+              file: last_path,
+              line: p.line,
+              col: p.column,
+              path: p.path,
+              message: p.message,
+              severity: "error",
+            }
+          }
+          emit_json_diags(jlist)
+          return 1
+        }
         for p_idx in 0..problems.len {
-          _ = report(last_path, &problems[p_idx])
+          _ = report_with_source(last_path, err_source, &problems[p_idx])
         }
         return 1
       }
@@ -1069,6 +1154,8 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
     } else {
       console.println("{}", dcf.to_json_options(root, typed, safe_numbers))
     }
+  } else if json_diags {
+    emit_json_diags([])
   }
   return 0
 }
@@ -1395,7 +1482,7 @@ fn cmd_resolve(arguments: []str) i32 in region {
     if idx == 0 { first_source = source }
     base: str = ""
     if path != "-" { base = normalize_path(path) }
-    layer := dcf.parse_tree_with_loader(source, base, &data_loader, &problem) catch { return report(path, &problem) }
+    layer := dcf.parse_tree_with_loader(source, base, &data_loader, &problem) catch { return report_with_source(path, source, &problem) }
     if root == nil {
       root = layer
     } else {
@@ -1431,13 +1518,15 @@ fn cmd_resolve(arguments: []str) i32 in region {
       }
     }
     last_path := files[file_count - 1]
+    err_source: str = ""
+    if file_count == 1 { err_source = first_source }
     if with_defaults {
-      root = dcf.resolve(root, rules, &problem) catch { return report(last_path, &problem) }
+      root = dcf.resolve(root, rules, &problem) catch { return report_with_source(last_path, err_source, &problem) }
     } else {
       problems := dcf.check_all(root, rules)
       if problems.len > 0 {
         for p_idx in 0..problems.len {
-          _ = report(last_path, &problems[p_idx])
+          _ = report_with_source(last_path, err_source, &problems[p_idx])
         }
         return 1
       }
@@ -1547,12 +1636,14 @@ fn cmd_init(arguments: []str) i32 in region {
 
 fn cmd_fmt(arguments: []str) i32 in region {
   check_only := false
+  diff_only := false
   write_back := false
   force_schema := false
   path: str = ""
   for arg in arguments {
     case arg {
       "--check" => { check_only = true }
+      "--diff" => { diff_only = true }
       "--write", "-w" => { write_back = true }
       "--schema" => { force_schema = true }
       _ => {
@@ -1571,6 +1662,10 @@ fn cmd_fmt(arguments: []str) i32 in region {
     console.eprintln("dcf: --write cannot be used with stdin")
     return 2
   }
+  if write_back && diff_only {
+    console.eprintln("dcf: --diff cannot be used with --write")
+    return 2
+  }
   source := read(path) catch err {
     console.eprintln("dcf: {}: {}", path, err)
     return 1
@@ -1584,9 +1679,14 @@ fn cmd_fmt(arguments: []str) i32 in region {
   if path != "-" { base = normalize_path(path) }
   formatted: str = ""
   if is_schema {
-    formatted = format_schema_with_loader(source, base, &loader, &problem) catch { return report(label, &problem) }
+    formatted = format_schema_with_loader(source, base, &loader, &problem) catch { return report_with_source(label, source, &problem) }
   } else {
-    formatted = format_data_with_loader(source, base, &loader, &problem) catch { return report(label, &problem) }
+    formatted = format_data_with_loader(source, base, &loader, &problem) catch { return report_with_source(label, source, &problem) }
+  }
+  if diff_only {
+    if formatted == source { return 0 }
+    console.print("{}", format_unified_diff(label, source, formatted, diag_use_color(1)))
+    return 1
   }
   if check_only {
     if formatted != source { return 1 }

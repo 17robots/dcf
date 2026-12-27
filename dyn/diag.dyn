@@ -1,0 +1,518 @@
+// Rich CLI diagnostics (source snippets, carets, TTY-aware ANSI color, JSON)
+// and unified diff rendering for `dcf fmt --diff`.
+use "dcf"
+use "core/strings"
+use "core/unicode/utf8"
+use "std/console"
+use "std/process"
+use "std/terminal"
+
+const AnsiReset: str = "\x1b[0m"
+const AnsiBold: str = "\x1b[1m"
+const AnsiRed: str = "\x1b[31m"
+const AnsiBoldRed: str = "\x1b[1;31m"
+const AnsiGreen: str = "\x1b[32m"
+const AnsiCyan: str = "\x1b[36m"
+const AnsiBlue: str = "\x1b[34m"
+
+pub struct JsonDiag {
+  file: str,
+  line: usize,
+  col: usize,
+  path: str,
+  message: str,
+  severity: str,
+}
+
+fn diag_use_color(fd: isize) bool in region {
+  no_color := process.environment("NO_COLOR") catch ""
+  if no_color.len > 0 { return false }
+  force := process.environment("CLICOLOR_FORCE") catch ""
+  if force.len > 0 && force != "0" { return true }
+  term_env := process.environment("TERM") catch ""
+  if term_env == "dumb" { return false }
+  return terminal.is_attached(fd)
+}
+
+fn diag_get_line(source: str, line1: usize) str {
+  if line1 == 0 || source.len == 0 { return "" }
+  at: usize = 0
+  if strings.starts_with(source, "\xef\xbb\xbf") { at = 3 }
+  cur_line: usize = 1
+  for at <= source.len {
+    start := at
+    for at < source.len && source[at] != '\n' { at += 1 }
+    end := at
+    if end > start && source[end - 1] == '\r' { end -= 1 }
+    if cur_line == line1 { return source[start..end] }
+    if at >= source.len { break }
+    at += 1
+    cur_line += 1
+  }
+  return ""
+}
+
+fn diag_is_token_stop(b: u8) bool {
+  return b == ' ' || b == '\t' || b == '\r' || b == '\n' ||
+    b == ',' || b == '=' || b == ':' || b == '{' || b == '}' || b == '[' || b == ']'
+}
+
+fn diag_utf8_len(b: u8) usize {
+  if b < 0x80 { return 1 }
+  if b < 0xe0 { return 2 }
+  if b < 0xf0 { return 3 }
+  return 4
+}
+
+fn diag_token_span(line: str, byte_start: usize) usize {
+  if byte_start >= line.len { return 1 }
+  ch := line[byte_start]
+  if ch == '"' {
+    p := byte_start + 1
+    count: usize = 1
+    for p < line.len && count < 60 {
+      if line[p] == '\\' && p + 1 < line.len {
+        step := diag_utf8_len(line[p + 1])
+        if p + 1 + step > line.len { step = 1 }
+        p += 1 + step
+        count += 2
+        continue
+      }
+      if line[p] == '"' {
+        count += 1
+        break
+      }
+      step := diag_utf8_len(line[p])
+      if p + step > line.len { step = 1 }
+      p += step
+      count += 1
+    }
+    return count
+  }
+  if ch == '`' {
+    p := byte_start + 1
+    count: usize = 1
+    for p < line.len && count < 60 {
+      if line[p] == '`' {
+        count += 1
+        break
+      }
+      step := diag_utf8_len(line[p])
+      if p + step > line.len { step = 1 }
+      p += step
+      count += 1
+    }
+    return count
+  }
+  if diag_is_token_stop(ch) { return 1 }
+  p := byte_start
+  count: usize = 0
+  for p < line.len && count < 60 {
+    if diag_is_token_stop(line[p]) { break }
+    if line[p] == '/' && p + 1 < line.len && line[p + 1] == '/' { break }
+    step := diag_utf8_len(line[p])
+    if p + step > line.len { step = 1 }
+    p += step
+    count += 1
+  }
+  if count == 0 { return 1 }
+  return count
+}
+
+fn diag_push_repeat(out: *strings.Builder, ch: u8, n: usize) in region {
+  for _ in 0..n { strings.push_byte(out, ch) }
+}
+
+fn diag_render_problem(path: str, source: str, problem: *const dcf.Problem, color: bool) str in region {
+  out: strings.Builder
+  if color {
+    strings.push(&out, AnsiBold)
+    strings.push_format(&out, "{}:{}:{}:", path, problem.line, problem.column)
+    strings.push(&out, AnsiReset)
+    strings.push(&out, " ")
+    strings.push(&out, AnsiBoldRed)
+    strings.push(&out, "error:")
+    strings.push(&out, AnsiReset)
+    strings.push(&out, " ")
+    if problem.path.len > 0 {
+      strings.push(&out, AnsiCyan)
+      strings.push(&out, problem.path)
+      strings.push(&out, ":")
+      strings.push(&out, AnsiReset)
+      strings.push(&out, " ")
+    }
+    strings.push(&out, problem.message)
+  } else {
+    strings.push_format(&out, "{}:{}", path, dcf.describe(problem))
+  }
+
+  show_snippet := source.len > 0 && problem.line >= 1
+  if show_snippet && problem.path.len == 0 && problem.line == 1 && problem.column == 1 &&
+    strings.starts_with(problem.message, "missing required key ") {
+    show_snippet = false
+  }
+  if show_snippet {
+    line_str := diag_get_line(source, problem.line)
+    if line_str.len > 0 {
+      col1 := problem.column
+      if col1 == 0 { col1 = 1 }
+      disp: strings.Builder
+      caret_col: usize = 0
+      byte_at_col: usize = line_str.len
+      cp_idx: usize = 1
+      p: usize = 0
+      found_col := false
+      for p < line_str.len {
+        if cp_idx == col1 {
+          caret_col = strings.len(&disp)
+          byte_at_col = p
+          found_col = true
+        }
+        if line_str[p] == '\t' {
+          strings.push(&disp, "  ")
+          p += 1
+        } else {
+          step := diag_utf8_len(line_str[p])
+          if p + step > line_str.len { step = 1 }
+          strings.push(&disp, line_str[p..p + step])
+          p += step
+        }
+        cp_idx += 1
+      }
+      if !found_col {
+        caret_col = utf8.codepoint_count(strings.text(&disp))
+        byte_at_col = line_str.len
+      } else {
+        caret_col = utf8.codepoint_count(strings.text(&disp)[..caret_col])
+      }
+      span := diag_token_span(line_str, byte_at_col)
+      lnum := strings.format("{}", problem.line)
+      strings.push_byte(&out, '\n')
+      if color { strings.push(&out, AnsiBlue) }
+      strings.push_format(&out, " {} | ", lnum)
+      if color { strings.push(&out, AnsiReset) }
+      strings.push(&out, strings.text(&disp))
+      strings.push_byte(&out, '\n')
+      if color { strings.push(&out, AnsiBlue) }
+      strings.push_byte(&out, ' ')
+      diag_push_repeat(&out, ' ', lnum.len)
+      strings.push(&out, " | ")
+      if color { strings.push(&out, AnsiReset) }
+      diag_push_repeat(&out, ' ', caret_col)
+      if color { strings.push(&out, AnsiBoldRed) }
+      strings.push_byte(&out, '^')
+      if span > 1 { diag_push_repeat(&out, '~', span - 1) }
+      if color { strings.push(&out, AnsiReset) }
+    }
+  }
+  return strings.text(&out)
+}
+
+fn report_with_source(path: str, source: str, problem: *const dcf.Problem) i32 in region {
+  color := diag_use_color(2)
+  console.eprintln("{}", diag_render_problem(path, source, problem, color))
+  return 1
+}
+
+fn diag_json_escape(out: *strings.Builder, s: str) in region {
+  strings.push_byte(out, '"')
+  hex := "0123456789abcdef"
+  for b in s {
+    case b {
+      '"' => strings.push(out, "\\\"")
+      '\\' => strings.push(out, "\\\\")
+      0x08 => strings.push(out, "\\b")
+      0x0c => strings.push(out, "\\f")
+      '\n' => strings.push(out, "\\n")
+      '\r' => strings.push(out, "\\r")
+      '\t' => strings.push(out, "\\t")
+      _ => {
+        if b < 0x20 {
+          strings.push(out, "\\u00")
+          strings.push_byte(out, hex[(b >> 4) & 0x0f])
+          strings.push_byte(out, hex[b & 0x0f])
+        } else {
+          strings.push_byte(out, b)
+        }
+      }
+    }
+  }
+  strings.push_byte(out, '"')
+}
+
+fn diag_format_json_list(items: []const JsonDiag) str in region {
+  out: strings.Builder
+  strings.push_byte(&out, '[')
+  for i in 0..items.len {
+    if i > 0 { strings.push_byte(&out, ',') }
+    d := items[i]
+    sev := d.severity
+    if sev.len == 0 { sev = "error" }
+    strings.push(&out, "{\"file\":")
+    diag_json_escape(&out, d.file)
+    strings.push_format(&out, ",\"line\":{},\"col\":{},\"path\":", d.line, d.col)
+    diag_json_escape(&out, d.path)
+    strings.push(&out, ",\"message\":")
+    diag_json_escape(&out, d.message)
+    strings.push(&out, ",\"severity\":")
+    diag_json_escape(&out, sev)
+    strings.push_byte(&out, '}')
+  }
+  strings.push_byte(&out, ']')
+  return strings.text(&out)
+}
+
+fn emit_json_diags(items: []const JsonDiag) in region {
+  console.println("{}", diag_format_json_list(items))
+}
+
+fn emit_single_json_diag(file: str, line: usize, col: usize, path: str, message: str) i32 in region {
+  one: [1]JsonDiag
+  one[0] = .{
+    file: file,
+    line: line,
+    col: col,
+    path: path,
+    message: message,
+    severity: "error",
+  }
+  emit_json_diags(one[..])
+  return 1
+}
+
+// ------------------------------------------------------------ unified diff
+
+enum DiffKind { Equal, Delete, Insert }
+
+struct DiffOp {
+  kind: DiffKind,
+  old_idx: usize,
+  new_idx: usize,
+  text: str,
+}
+
+fn diff_split_lines(text: str, has_trailing_nl: *bool) []str in region {
+  has_trailing_nl.* = false
+  if text.len == 0 { return [] }
+  lines: [..]str
+  est: usize = 1
+  for b in text {
+    if b == '\n' { est += 1 }
+  }
+  #reserve(&lines, est)
+  at: usize = 0
+  for at < text.len {
+    start := at
+    for at < text.len && text[at] != '\n' { at += 1 }
+    end := at
+    if end > start && text[end - 1] == '\r' { end -= 1 }
+    #push(&lines, text[start..end])
+    if at < text.len && text[at] == '\n' {
+      at += 1
+      if at == text.len { has_trailing_nl.* = true }
+    }
+  }
+  return lines[..]
+}
+
+fn diff_push_hunk_header(out: *strings.Builder, old_start: usize, old_count: usize, new_start: usize, new_count: usize, color: bool) in region {
+  if color { strings.push(out, AnsiCyan) }
+  strings.push_format(out, "@@ -{},{} +{},{} @@", old_start, old_count, new_start, new_count)
+  if color { strings.push(out, AnsiReset) }
+  strings.push_byte(out, '\n')
+}
+
+fn format_unified_diff(label: str, old_text: str, new_text: str, color: bool) str in region {
+  if old_text == new_text { return "" }
+  old_nl := false
+  new_nl := false
+  old_lines := diff_split_lines(old_text, &old_nl)
+  new_lines := diff_split_lines(new_text, &new_nl)
+
+  // Trim common prefix and suffix.
+  prefix: usize = 0
+  for prefix < old_lines.len && prefix < new_lines.len && old_lines[prefix] == new_lines[prefix] {
+    prefix += 1
+  }
+  old_end := old_lines.len
+  new_end := new_lines.len
+  for old_end > prefix && new_end > prefix && old_lines[old_end - 1] == new_lines[new_end - 1] {
+    old_end -= 1
+    new_end -= 1
+  }
+
+  // If only trailing newline differs (or CRLF vs LF), pull back last line into the diff window.
+  if prefix == old_end && prefix == new_end && old_lines.len > 0 {
+    prefix = old_lines.len - 1
+    old_end = old_lines.len
+    new_end = new_lines.len
+  }
+
+  ops: [..]DiffOp
+  #reserve(&ops, old_lines.len + new_lines.len)
+  for i in 0..prefix {
+    #push(&ops, .{ kind: DiffKind.Equal, old_idx: i, new_idx: i, text: old_lines[i] })
+  }
+
+  m := old_end - prefix
+  n := new_end - prefix
+  if m > 0 && n > 0 && m * n <= 2000000 {
+    // Classic LCS DP over the changed middle window.
+    stride := n + 1
+    dp := #alloc([]u32, (m + 1) * stride)
+    i := m
+    for i > 0 {
+      i -= 1
+      j := n
+      for j > 0 {
+        j -= 1
+        if old_lines[prefix + i] == new_lines[prefix + j] {
+          dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)] + 1
+        } else {
+          down := dp[(i + 1) * stride + j]
+          right := dp[i * stride + (j + 1)]
+          if down >= right {
+            dp[i * stride + j] = down
+          } else {
+            dp[i * stride + j] = right
+          }
+        }
+      }
+    }
+    ai: usize = 0
+    bj: usize = 0
+    for ai < m || bj < n {
+      if ai < m && bj < n && old_lines[prefix + ai] == new_lines[prefix + bj] {
+        #push(&ops, .{ kind: DiffKind.Equal, old_idx: prefix + ai, new_idx: prefix + bj, text: old_lines[prefix + ai] })
+        ai += 1
+        bj += 1
+      } else if ai < m && (bj == n || dp[(ai + 1) * stride + bj] >= dp[ai * stride + (bj + 1)]) {
+        #push(&ops, .{ kind: DiffKind.Delete, old_idx: prefix + ai, new_idx: prefix + bj, text: old_lines[prefix + ai] })
+        ai += 1
+      } else {
+        #push(&ops, .{ kind: DiffKind.Insert, old_idx: prefix + ai, new_idx: prefix + bj, text: new_lines[prefix + bj] })
+        bj += 1
+      }
+    }
+  } else {
+    for i in prefix..old_end {
+      #push(&ops, .{ kind: DiffKind.Delete, old_idx: i, new_idx: prefix, text: old_lines[i] })
+    }
+    for j in prefix..new_end {
+      #push(&ops, .{ kind: DiffKind.Insert, old_idx: old_end, new_idx: j, text: new_lines[j] })
+    }
+  }
+
+  suffix_len := old_lines.len - old_end
+  for k in 0..suffix_len {
+    #push(&ops, .{ kind: DiffKind.Equal, old_idx: old_end + k, new_idx: new_end + k, text: old_lines[old_end + k] })
+  }
+
+  out: strings.Builder
+  if color { strings.push(&out, AnsiBold) }
+  strings.push_format(&out, "--- {}\n+++ {}\n", label, label)
+  if color { strings.push(&out, AnsiReset) }
+
+  // Emit unified hunks with 3 lines of context.
+  ctx: usize = 3
+  idx: usize = 0
+  emitted_any := false
+  for idx < ops.len {
+    if ops[idx].kind == DiffKind.Equal {
+      idx += 1
+      continue
+    }
+    hunk_start: usize = 0
+    if idx > ctx { hunk_start = idx - ctx }
+    hunk_end := idx
+    for hunk_end < ops.len {
+      if ops[hunk_end].kind != DiffKind.Equal {
+        hunk_end += 1
+        continue
+      }
+      // Count run of Equal ops; keep merging into same hunk if gap <= 2*ctx.
+      eq_run := hunk_end
+      for eq_run < ops.len && ops[eq_run].kind == DiffKind.Equal { eq_run += 1 }
+      if eq_run < ops.len && eq_run - hunk_end <= ctx * 2 {
+        hunk_end = eq_run
+        continue
+      }
+      if eq_run - hunk_end > ctx {
+        hunk_end += ctx
+      } else {
+        hunk_end = eq_run
+      }
+      break
+    }
+
+    old_start := ops[hunk_start].old_idx + 1
+    new_start := ops[hunk_start].new_idx + 1
+    old_count: usize = 0
+    new_count: usize = 0
+    for k in hunk_start..hunk_end {
+      case ops[k].kind {
+        DiffKind.Equal => {
+          old_count += 1
+          new_count += 1
+        }
+        DiffKind.Delete => { old_count += 1 }
+        DiffKind.Insert => { new_count += 1 }
+      }
+    }
+    if old_count == 0 { old_start = ops[hunk_start].old_idx }
+    if new_count == 0 { new_start = ops[hunk_start].new_idx }
+    diff_push_hunk_header(&out, old_start, old_count, new_start, new_count, color)
+    for k in hunk_start..hunk_end {
+      op := ops[k]
+      case op.kind {
+        DiffKind.Equal => {
+          strings.push_byte(&out, ' ')
+          strings.push(&out, op.text)
+          strings.push_byte(&out, '\n')
+        }
+        DiffKind.Delete => {
+          if color { strings.push(&out, AnsiRed) }
+          strings.push_byte(&out, '-')
+          strings.push(&out, op.text)
+          if color { strings.push(&out, AnsiReset) }
+          strings.push_byte(&out, '\n')
+          if !old_nl && op.old_idx + 1 == old_lines.len {
+            strings.push(&out, "\\ No newline at end of file\n")
+          }
+        }
+        DiffKind.Insert => {
+          if color { strings.push(&out, AnsiGreen) }
+          strings.push_byte(&out, '+')
+          strings.push(&out, op.text)
+          if color { strings.push(&out, AnsiReset) }
+          strings.push_byte(&out, '\n')
+          if !new_nl && op.new_idx + 1 == new_lines.len {
+            strings.push(&out, "\\ No newline at end of file\n")
+          }
+        }
+      }
+    }
+    emitted_any = true
+    idx = hunk_end
+  }
+
+  // Trailing newline or line-ending-only difference where all line contents matched.
+  if !emitted_any && old_lines.len > 0 {
+    last := old_lines.len - 1
+    diff_push_hunk_header(&out, last + 1, 1, last + 1, 1, color)
+    if color { strings.push(&out, AnsiRed) }
+    strings.push_byte(&out, '-')
+    strings.push(&out, old_lines[last])
+    if color { strings.push(&out, AnsiReset) }
+    strings.push_byte(&out, '\n')
+    if !old_nl { strings.push(&out, "\\ No newline at end of file\n") }
+    if color { strings.push(&out, AnsiGreen) }
+    strings.push_byte(&out, '+')
+    strings.push(&out, new_lines[last])
+    if color { strings.push(&out, AnsiReset) }
+    strings.push_byte(&out, '\n')
+    if !new_nl { strings.push(&out, "\\ No newline at end of file\n") }
+  }
+
+  return strings.text(&out)
+}

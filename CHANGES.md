@@ -1,5 +1,9 @@
 # Changes
 
+## 0.18.15
+
+- **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.98` and `kit` `v0.11.16`.
+
 ## 0.18.14
 
 - **Zero-`#raw` comptime reflection (`dyn/dcf/decode.dyn`, `dyn/dcf/encode.dyn`):** migrated DCF decoding and encoding onto Dyn `0.1.0-preview.97` compile-time `#typeof`/`#type`/`#field`/`#variant` reflection and removed `dyn/dcf/reflect_raw.dyn`.

@@ -252,7 +252,7 @@ fn lsp_resolve_safe_path(server: *const LspServer, from_path: str, raw_target: s
 fn lsp_write_message(value: *const json.Value) in region {
   body := json.encode(value)
   frame := strings.format("Content-Length: {}\r\n\r\n{}", body.len, body)
-  _ = io.write_str(console.stdout(), frame) catch {}
+  io.write_str(console.stdout(), frame) catch {}
 }
 
 fn lsp_ascii_lower(c: u8) u8 {
@@ -676,7 +676,7 @@ fn lsp_make_stamp(server: *LspServer, path: str) LspFileStamp in region {
       return st
     }
   }
-  md := fs.metadata(path) catch fs.Metadata{}
+  md := fs.metadata(path) catch .{}
   st.size = md.size
   st.inode = md.inode
   st.modified_seconds = md.modified_seconds
@@ -737,7 +737,7 @@ fn lsp_tracked_schema_loader_fn(tl: *LspTrackedLoader, from_path: str, import_pa
       }
     }
   }
-  md := fs.metadata(resolved) catch fs.Metadata{}
+  md := fs.metadata(resolved) catch .{}
   source := read_regular_file(resolved, MaxFile) catch err {
     return .{
       resolved_path: resolved,
@@ -853,7 +853,7 @@ fn lsp_cache_data_into(server: *LspServer, path: str, out_prob: *dcf.Problem, re
       doc_version: open_doc.version,
     }
   } else {
-    md := fs.metadata(path) catch fs.Metadata{}
+    md := fs.metadata(path) catch .{}
     data_text = read_regular_file(path, MaxFile) catch err {
       if out_prob != nil {
         in req_mem {
@@ -944,7 +944,7 @@ fn lsp_cache_schema_into(server: *LspServer, h: SchemaHeader, diags: *json.Value
       doc_version: open_doc.version,
     }
   } else {
-    md := fs.metadata(h.resolved_path) catch fs.Metadata{}
+    md := fs.metadata(h.resolved_path) catch .{}
     schema_text = read_regular_file(h.resolved_path, MaxFile) catch err {
       if diags != nil && h.line > 0 {
         in req_mem { lsp_add_schema_read_diag(diags, h, err) }
@@ -1380,12 +1380,12 @@ fn lsp_find_sibling_schema(file_path: str) str in region {
   if !strings.ends_with(file_path, ".dcf") || strings.ends_with(file_path, ".schema.dcf") { return "" }
   stem := file_path[..file_path.len - 4]
   cand := normalize_path(strings.format("{}.schema.dcf", stem))
-  if fs.is_file(fs.metadata(cand) catch fs.Metadata{}) {
+  if fs.is_file(fs.metadata(cand) catch .{}) {
     return relative_schema_path(file_path, cand)
   }
   dir := cli_path_dirname(file_path)
   fallback := resolve_relative_path(file_path, "schema.dcf")
-  if dir.len > 0 && fs.is_file(fs.metadata(fallback) catch fs.Metadata{}) { return "schema.dcf" }
+  if dir.len > 0 && fs.is_file(fs.metadata(fallback) catch .{}) { return "schema.dcf" }
   return ""
 }
 
@@ -1469,8 +1469,8 @@ fn lsp_deprecated_reason(doc: str) str {
 }
 
 fn lsp_narrow_union_scope(scope: *const dcf.Rule, scope_val: *const dcf.Value) *const dcf.Rule {
-  if scope == nil || scope.accepts != dcf.Type.Union || dcf.rule_tag_key(scope).len == 0 { return scope }
-  if scope_val == nil || scope_val.kind != dcf.Kind.Table { return scope }
+  if scope == nil || scope.accepts != .Union || dcf.rule_tag_key(scope).len == 0 { return scope }
+  if scope_val == nil || scope_val.kind != .Table { return scope }
   matched := dcf.match_union_variant(scope_val, scope)
   if matched != nil { return matched }
   return scope
@@ -1478,8 +1478,8 @@ fn lsp_narrow_union_scope(scope: *const dcf.Rule, scope_val: *const dcf.Value) *
 
 fn lsp_collect_deprecated(text: str, starts: []const usize, utf8_mode: bool, value: *const dcf.Value, rule: *const dcf.Rule, diags: *json.Value) in region {
   if value == nil || rule == nil { return }
-  if rule.accepts == dcf.Type.Union {
-    if value.kind == dcf.Kind.Table {
+  if rule.accepts == .Union {
+    if value.kind == .Table {
       if dcf.rule_tag_key(rule).len > 0 {
         matched := dcf.match_union_variant(value, rule)
         if matched != nil {
@@ -1489,17 +1489,17 @@ fn lsp_collect_deprecated(text: str, starts: []const usize, utf8_mode: bool, val
       } else {
         v := rule.variants
         for v != nil {
-          if v.accepts == dcf.Type.Table || v.accepts == dcf.Type.Map {
+          if v.accepts == .Table || v.accepts == .Map {
             lsp_collect_deprecated(text, starts, utf8_mode, value, v, diags)
             return
           }
           v = v.next
         }
       }
-    } else if value.kind == dcf.Kind.List {
+    } else if value.kind == .List {
       v := rule.variants
       for v != nil {
-        if v.accepts == dcf.Type.List {
+        if v.accepts == .List {
           lsp_collect_deprecated(text, starts, utf8_mode, value, v, diags)
           return
         }
@@ -1508,7 +1508,7 @@ fn lsp_collect_deprecated(text: str, starts: []const usize, utf8_mode: bool, val
     }
     return
   }
-  if rule.accepts == dcf.Type.Table && value.kind == dcf.Kind.Table {
+  if rule.accepts == .Table && value.kind == .Table {
     m := value.first
     for m != nil {
       field := lsp_find_field(rule, m.key)
@@ -1543,7 +1543,7 @@ fn lsp_collect_deprecated(text: str, starts: []const usize, utf8_mode: bool, val
     }
     return
   }
-  if rule.accepts == dcf.Type.Map && value.kind == dcf.Kind.Table && rule.value != nil {
+  if rule.accepts == .Map && value.kind == .Table && rule.value != nil {
     m := value.first
     for m != nil {
       lsp_collect_deprecated(text, starts, utf8_mode, m, rule.value, diags)
@@ -1551,7 +1551,7 @@ fn lsp_collect_deprecated(text: str, starts: []const usize, utf8_mode: bool, val
     }
     return
   }
-  if rule.accepts == dcf.Type.List && value.kind == dcf.Kind.List && rule.item != nil {
+  if rule.accepts == .List && value.kind == .List && rule.item != nil {
     item := value.first
     for item != nil {
       lsp_collect_deprecated(text, starts, utf8_mode, item, rule.item, diags)
@@ -1572,10 +1572,10 @@ fn lsp_strip_bracket_suffix(name: str) str {
 }
 
 fn lsp_resolve_ref_expr(expr: str, data_root: *const dcf.Value) *const dcf.Value {
-  if data_root == nil || data_root.kind != dcf.Kind.Table || expr.len == 0 { return nil }
+  if data_root == nil || data_root.kind != .Table || expr.len == 0 { return nil }
   // 1. Direct DCF path lookup (e.g. `locals.servers`, `inputs.region`)
   direct := lsp_walk_dotted_value(data_root, expr)
-  if direct != nil && direct.kind != dcf.Kind.Missing { return direct }
+  if direct != nil && direct.kind != .Missing { return direct }
   // 2. Template aliases (`ref.<res>.<attr>`, `input.<name>`, `data.<name>.<attr>`)
   if strings.starts_with(expr, "ref.") {
     rest := expr[4..]
@@ -1589,18 +1589,18 @@ fn lsp_resolve_ref_expr(expr: str, data_root: *const dcf.Value) *const dcf.Value
     res_name := lsp_strip_bracket_suffix(lsp_trim_ws(rest[..dot]))
     if res_name.len > 0 {
       res_tbl := dcf.get(data_root, "resources")
-      if res_tbl.kind == dcf.Kind.Table {
+      if res_tbl.kind == .Table {
         hit := dcf.get(res_tbl, res_name)
-        if hit.kind != dcf.Kind.Missing { return hit }
+        if hit.kind != .Missing { return hit }
       }
     }
   } else if strings.starts_with(expr, "input.") {
     iname := lsp_trim_ws(expr[6..])
     if iname.len > 0 {
       in_tbl := dcf.get(data_root, "inputs")
-      if in_tbl.kind == dcf.Kind.Table {
+      if in_tbl.kind == .Table {
         hit := dcf.get(in_tbl, iname)
-        if hit.kind != dcf.Kind.Missing { return hit }
+        if hit.kind != .Missing { return hit }
       }
     }
   } else if strings.starts_with(expr, "data.") {
@@ -1615,9 +1615,9 @@ fn lsp_resolve_ref_expr(expr: str, data_root: *const dcf.Value) *const dcf.Value
     dname := lsp_trim_ws(rest[..dot])
     if dname.len > 0 {
       dtbl := dcf.get(data_root, "data")
-      if dtbl.kind == dcf.Kind.Table {
+      if dtbl.kind == .Table {
         hit := dcf.get(dtbl, dname)
-        if hit.kind != dcf.Kind.Missing { return hit }
+        if hit.kind != .Missing { return hit }
       }
     }
   } else if strings.starts_with(expr, "module.") {
@@ -1632,9 +1632,9 @@ fn lsp_resolve_ref_expr(expr: str, data_root: *const dcf.Value) *const dcf.Value
     mname := lsp_trim_ws(rest[..dot])
     if mname.len > 0 {
       mtbl := dcf.get(data_root, "modules")
-      if mtbl.kind == dcf.Kind.Table {
+      if mtbl.kind == .Table {
         hit := dcf.get(mtbl, mname)
-        if hit.kind != dcf.Kind.Missing { return hit }
+        if hit.kind != .Missing { return hit }
       }
     }
   }
@@ -1699,8 +1699,8 @@ fn lsp_add_ref_warning(node: *const dcf.Value, msg: str, diags: *json.Value) in 
 }
 
 fn lsp_collect_ref_warnings(node: *const dcf.Value, root: *const dcf.Value, diags: *json.Value) in region {
-  if node == nil || root == nil || root.kind != dcf.Kind.Table { return }
-  if node.kind == dcf.Kind.String {
+  if node == nil || root == nil || root.kind != .Table { return }
+  if node.kind == .String {
     txt := node.text
     i: usize = 0
     for i + 2 < txt.len {
@@ -1713,7 +1713,7 @@ fn lsp_collect_ref_warnings(node: *const dcf.Value, root: *const dcf.Value, diag
           if !strings.contains(expr, "${") {
             if strings.starts_with(expr, "ref.") {
               res_tbl := dcf.get(root, "resources")
-              if res_tbl.kind == dcf.Kind.Table {
+              if res_tbl.kind == .Table {
                 rest := expr[4..]
                 dot := rest.len
                 for j in 0..rest.len {
@@ -1723,21 +1723,21 @@ fn lsp_collect_ref_warnings(node: *const dcf.Value, root: *const dcf.Value, diag
                   }
                 }
                 base := lsp_strip_bracket_suffix(lsp_trim_ws(rest[..dot]))
-                if base.len > 0 && dcf.get(res_tbl, base).kind == dcf.Kind.Missing {
+                if base.len > 0 && dcf.get(res_tbl, base).kind == .Missing {
                   lsp_add_ref_warning(node, strings.format("unknown resource reference \"{}\"", base), diags)
                 }
               }
             } else if strings.starts_with(expr, "input.") {
               in_tbl := dcf.get(root, "inputs")
-              if in_tbl.kind == dcf.Kind.Table {
+              if in_tbl.kind == .Table {
                 iname := lsp_trim_ws(expr[6..])
-                if iname.len > 0 && dcf.get(in_tbl, iname).kind == dcf.Kind.Missing {
+                if iname.len > 0 && dcf.get(in_tbl, iname).kind == .Missing {
                   lsp_add_ref_warning(node, strings.format("unknown input reference \"{}\"", iname), diags)
                 }
               }
             } else if strings.starts_with(expr, "data.") {
               dtbl := dcf.get(root, "data")
-              if dtbl.kind == dcf.Kind.Table {
+              if dtbl.kind == .Table {
                 rest := expr[5..]
                 dot := rest.len
                 for j in 0..rest.len {
@@ -1747,13 +1747,13 @@ fn lsp_collect_ref_warnings(node: *const dcf.Value, root: *const dcf.Value, diag
                   }
                 }
                 dname := lsp_trim_ws(rest[..dot])
-                if dname.len > 0 && dcf.get(dtbl, dname).kind == dcf.Kind.Missing {
+                if dname.len > 0 && dcf.get(dtbl, dname).kind == .Missing {
                   lsp_add_ref_warning(node, strings.format("unknown data reference \"{}\"", dname), diags)
                 }
               }
             } else if strings.starts_with(expr, "module.") {
               mtbl := dcf.get(root, "modules")
-              if mtbl.kind == dcf.Kind.Table {
+              if mtbl.kind == .Table {
                 rest := expr[7..]
                 dot := rest.len
                 for j in 0..rest.len {
@@ -1763,7 +1763,7 @@ fn lsp_collect_ref_warnings(node: *const dcf.Value, root: *const dcf.Value, diag
                   }
                 }
                 mname := lsp_trim_ws(rest[..dot])
-                if mname.len > 0 && dcf.get(mtbl, mname).kind == dcf.Kind.Missing {
+                if mname.len > 0 && dcf.get(mtbl, mname).kind == .Missing {
                   lsp_add_ref_warning(node, strings.format("unknown module reference \"{}\"", mname), diags)
                 }
               }
@@ -1777,7 +1777,7 @@ fn lsp_collect_ref_warnings(node: *const dcf.Value, root: *const dcf.Value, diag
     }
     return
   }
-  if node.kind == dcf.Kind.Table || node.kind == dcf.Kind.List {
+  if node.kind == .Table || node.kind == .List {
     c := node.first
     for c != nil {
       lsp_collect_ref_warnings(c, root, diags)
@@ -1926,7 +1926,7 @@ fn lsp_trim_ws(s: str) str {
 
 fn lsp_find_field(rule: *const dcf.Rule, name: str) *const dcf.Rule {
   if rule == nil { return nil }
-  if rule.accepts == dcf.Type.Table {
+  if rule.accepts == .Table {
     f := rule.fields
     for f != nil {
       if f.name == name { return f }
@@ -1935,7 +1935,7 @@ fn lsp_find_field(rule: *const dcf.Rule, name: str) *const dcf.Rule {
     if rule.rest != nil { return rule.rest }
     return nil
   }
-  if rule.accepts == dcf.Type.Union {
+  if rule.accepts == .Union {
     v := rule.variants
     for v != nil {
       found := lsp_find_field(v, name)
@@ -1944,7 +1944,7 @@ fn lsp_find_field(rule: *const dcf.Rule, name: str) *const dcf.Rule {
     }
     return nil
   }
-  if rule.accepts == dcf.Type.Map { return rule.value }
+  if rule.accepts == .Map { return rule.value }
   return nil
 }
 
@@ -2006,7 +2006,7 @@ fn lsp_enclosing_at(text: str, line0: usize, col0: usize, rules: *const dcf.Sche
     stack[0] = nil
   }
   val_stack[0] = data_root
-  if data_root != nil && data_root.kind == dcf.Kind.List {
+  if data_root != nil && data_root.kind == .List {
     list_cur[0] = data_root.first
   } else {
     list_cur[0] = nil
@@ -2019,7 +2019,7 @@ fn lsp_enclosing_at(text: str, line0: usize, col0: usize, rules: *const dcf.Sche
     if cur_line > line0 || (cur_line == line0 && cur_col >= col0) { break }
     c := text[at]
     if c == '\n' {
-      if item_seen[top] && ((stack[top] != nil && stack[top].accepts == dcf.Type.List) || (val_stack[top] != nil && val_stack[top].kind == dcf.Kind.List)) {
+      if item_seen[top] && ((stack[top] != nil && stack[top].accepts == .List) || (val_stack[top] != nil && val_stack[top].kind == .List)) {
         if list_cur[top] != nil { list_cur[top] = list_cur[top].next }
         item_seen[top] = false
       }
@@ -2099,7 +2099,7 @@ fn lsp_enclosing_at(text: str, line0: usize, col0: usize, rules: *const dcf.Sche
       continue
     }
     if c == ',' {
-      if (stack[top] != nil && stack[top].accepts == dcf.Type.List) || (val_stack[top] != nil && val_stack[top].kind == dcf.Kind.List) {
+      if (stack[top] != nil && stack[top].accepts == .List) || (val_stack[top] != nil && val_stack[top].kind == .List) {
         if list_cur[top] != nil { list_cur[top] = list_cur[top].next }
         item_seen[top] = false
       }
@@ -2114,9 +2114,9 @@ fn lsp_enclosing_at(text: str, line0: usize, col0: usize, rules: *const dcf.Sche
       next_val: *const dcf.Value = nil
       parent := lsp_narrow_union_scope(stack[top], val_stack[top])
       if parent != nil {
-        if parent.accepts == dcf.Type.List {
+        if parent.accepts == .List {
           next_rule = parent.item
-        } else if parent.accepts == dcf.Type.Map {
+        } else if parent.accepts == .Map {
           next_rule = parent.value
         } else if kname.len > 0 {
           next_rule = lsp_walk_dotted_field(parent, kname)
@@ -2124,16 +2124,16 @@ fn lsp_enclosing_at(text: str, line0: usize, col0: usize, rules: *const dcf.Sche
       }
       pval := val_stack[top]
       if pval != nil {
-        if pval.kind == dcf.Kind.List {
+        if pval.kind == .List {
           next_val = list_cur[top]
-        } else if pval.kind == dcf.Kind.Table && kname.len > 0 {
+        } else if pval.kind == .Table && kname.len > 0 {
           next_val = lsp_walk_dotted_value(pval, kname)
         }
       }
-      if next_rule != nil && next_rule.accepts == dcf.Type.Union && dcf.rule_tag_key(next_rule).len == 0 {
+      if next_rule != nil && next_rule.accepts == .Union && dcf.rule_tag_key(next_rule).len == 0 {
         v := next_rule.variants
         for v != nil {
-          if v.accepts == dcf.Type.Table || v.accepts == dcf.Type.Map {
+          if v.accepts == .Table || v.accepts == .Map {
             next_rule = v
             break
           }
@@ -2144,7 +2144,7 @@ fn lsp_enclosing_at(text: str, line0: usize, col0: usize, rules: *const dcf.Sche
         top += 1
         stack[top] = next_rule
         val_stack[top] = next_val
-        if next_val != nil && next_val.kind == dcf.Kind.List {
+        if next_val != nil && next_val.kind == .List {
           list_cur[top] = next_val.first
         } else {
           list_cur[top] = nil
@@ -2162,9 +2162,9 @@ fn lsp_enclosing_at(text: str, line0: usize, col0: usize, rules: *const dcf.Sche
       next_val: *const dcf.Value = nil
       parent := lsp_narrow_union_scope(stack[top], val_stack[top])
       if parent != nil {
-        if parent.accepts == dcf.Type.List {
+        if parent.accepts == .List {
           next_rule = parent.item
-        } else if parent.accepts == dcf.Type.Map {
+        } else if parent.accepts == .Map {
           next_rule = parent.value
         } else if kname.len > 0 {
           next_rule = lsp_walk_dotted_field(parent, kname)
@@ -2172,16 +2172,16 @@ fn lsp_enclosing_at(text: str, line0: usize, col0: usize, rules: *const dcf.Sche
       }
       pval := val_stack[top]
       if pval != nil {
-        if pval.kind == dcf.Kind.List {
+        if pval.kind == .List {
           next_val = list_cur[top]
-        } else if pval.kind == dcf.Kind.Table && kname.len > 0 {
+        } else if pval.kind == .Table && kname.len > 0 {
           next_val = lsp_walk_dotted_value(pval, kname)
         }
       }
-      if next_rule != nil && next_rule.accepts == dcf.Type.Union {
+      if next_rule != nil && next_rule.accepts == .Union {
         v := next_rule.variants
         for v != nil {
-          if v.accepts == dcf.Type.List {
+          if v.accepts == .List {
             next_rule = v
             break
           }
@@ -2192,7 +2192,7 @@ fn lsp_enclosing_at(text: str, line0: usize, col0: usize, rules: *const dcf.Sche
         top += 1
         stack[top] = next_rule
         val_stack[top] = next_val
-        if next_val != nil && next_val.kind == dcf.Kind.List {
+        if next_val != nil && next_val.kind == .List {
           list_cur[top] = next_val.first
         } else {
           list_cur[top] = nil
@@ -2234,17 +2234,17 @@ fn lsp_append_rule_type(out: *strings.Builder, rule: *const dcf.Rule) in region 
     return
   }
   case rule.accepts {
-    dcf.Type.List => {
+    .List => {
       strings.push(out, "[")
       if rule.item != nil { lsp_append_rule_type(out, rule.item) }
       strings.push(out, "]")
     }
-    dcf.Type.Map => {
+    .Map => {
       strings.push(out, "map ")
       if rule.key_rule != nil {
         strings.push(out, "(")
         lsp_append_rule_type(out, rule.key_rule)
-        if rule.key_rule.format != dcf.Format.None {
+        if rule.key_rule.format != .None {
           strings.push(out, " format ")
           strings.push(out, dcf.format_name(rule.key_rule.format))
         }
@@ -2254,13 +2254,13 @@ fn lsp_append_rule_type(out: *strings.Builder, rule: *const dcf.Rule) in region 
       if rule.value != nil { lsp_append_rule_type(out, rule.value) }
       strings.push(out, " }")
     }
-    dcf.Type.Union => {
+    .Union => {
       v := rule.variants
       for v != nil {
         if v != rule.variants { strings.push(out, " | ") }
         if dcf.rule_alias_name(v).len > 0 {
           strings.push(out, dcf.rule_alias_name(v))
-        } else if v.accepts == dcf.Type.Table && dcf.rule_tag_key(rule).len > 0 {
+        } else if v.accepts == .Table && dcf.rule_tag_key(rule).len > 0 {
           tkey := dcf.rule_tag_key(rule)
           tag_rule := lsp_find_field(v, tkey)
           strings.push(out, "{ ")
@@ -2300,7 +2300,7 @@ fn lsp_rule_summary(rule: *const dcf.Rule) str in region {
     strings.push(&out, " max ")
     strings.push(&out, rule.max.text)
   }
-  if rule.format != dcf.Format.None {
+  if rule.format != .None {
     strings.push(&out, " format ")
     strings.push(&out, dcf.format_name(rule.format))
   }
@@ -2333,7 +2333,7 @@ fn lsp_data_at(doc_text: str, starts: []const usize, line0: usize, col0: usize, 
   enc := lsp_enclosing_at(doc_text, line0, seg_start, rules, data_root)
   scope := lsp_narrow_union_scope(enc.rule, enc.val)
   scope_val := enc.val
-  if scope == nil && (scope_val == nil || scope_val.kind != dcf.Kind.Table) { return .{} }
+  if scope == nil && (scope_val == nil || scope_val.kind != .Table) { return .{} }
   // Extract key path from seg_start up to '=' or '{' or ',' or '}' or end of line.
   lhs_end := seg_start
   for lhs_end < line.len && line[lhs_end] != '=' && line[lhs_end] != '{' && line[lhs_end] != ',' && line[lhs_end] != '}' {
@@ -2348,13 +2348,13 @@ fn lsp_data_at(doc_text: str, starts: []const usize, line0: usize, col0: usize, 
     seg := parts.item
     s := lsp_unquote(lsp_trim_ws(seg))
     if cur != nil { cur = lsp_find_field(cur, s) }
-    if cur_val != nil && cur_val.kind == dcf.Kind.Table {
+    if cur_val != nil && cur_val.kind == .Table {
       cur_val = dcf.get(cur_val, s)
     } else {
       cur_val = nil
     }
     if s == word { return .{ rule: lsp_narrow_union_scope(cur, cur_val), val: cur_val } }
-    if cur == nil && (cur_val == nil || cur_val.kind != dcf.Kind.Table) { return .{} }
+    if cur == nil && (cur_val == nil || cur_val.kind != .Table) { return .{} }
   }
   return .{}
 }
@@ -2425,17 +2425,17 @@ fn lsp_data_preview(server: *LspServer, label: str, target_path: str) str in reg
       total += 1
       if shown < 12 {
         strings.push(&out, m.key)
-        if m.kind == dcf.Kind.Table {
+        if m.kind == .Table {
           strings.push(&out, " { ... }\n")
-        } else if m.kind == dcf.Kind.List {
+        } else if m.kind == .List {
           strings.push(&out, " = [...]\n")
-        } else if m.kind == dcf.Kind.Bool {
+        } else if m.kind == .Bool {
           if m.boolean {
             strings.push(&out, " = true\n")
           } else {
             strings.push(&out, " = false\n")
           }
-        } else if m.kind == dcf.Kind.String {
+        } else if m.kind == .String {
           strings.push(&out, " = ")
           if bareable(m.text) {
             strings.push(&out, m.text)
@@ -2518,7 +2518,7 @@ fn lsp_walk_dotted_value(scope: *const dcf.Value, dotted: str) *const dcf.Value 
   parts := strings.splitter(dotted, ".")
   for strings.next(&parts) {
     seg := parts.item
-    if cur == nil || cur.kind != dcf.Kind.Table { return nil }
+    if cur == nil || cur.kind != .Table { return nil }
     cur = dcf.get(cur, lsp_trim_ws(seg))
   }
   return cur
@@ -2530,7 +2530,7 @@ fn lsp_enclosing_value(text: str, target_line: usize, target_col: usize, root: *
 
 fn lsp_value_brief(v: *const dcf.Value) str in region {
   if v == nil { return "" }
-  if v.kind == dcf.Kind.Table {
+  if v.kind == .Table {
     n: usize = 0
     m := v.first
     for m != nil {
@@ -2541,7 +2541,7 @@ fn lsp_value_brief(v: *const dcf.Value) str in region {
     if n == 1 { return "{ ... } (1 key)" }
     return strings.format("{{ ... }} ({} keys)", n)
   }
-  if v.kind == dcf.Kind.List {
+  if v.kind == .List {
     n: usize = 0
     m := v.first
     for m != nil {
@@ -2552,11 +2552,11 @@ fn lsp_value_brief(v: *const dcf.Value) str in region {
     if n == 1 { return "[...] (1 item)" }
     return strings.format("[...] ({} items)", n)
   }
-  if v.kind == dcf.Kind.Bool {
+  if v.kind == .Bool {
     if v.boolean { return "true" }
     return "false"
   }
-  if v.kind == dcf.Kind.String {
+  if v.kind == .String {
     if bareable(v.text) { return v.text }
     return quote(v.text)
   }
@@ -2587,7 +2587,7 @@ fn lsp_cap_lines(text: str, max_lines: usize) str in region {
 }
 
 fn lsp_composite_preview(heading: str, val: *const dcf.Value) str in region {
-  if val == nil || val.kind != dcf.Kind.Table || val.first == nil { return "" }
+  if val == nil || val.kind != .Table || val.first == nil { return "" }
   formatted := lsp_cap_lines(dcf.format_value_capped(val, 32), 32)
   if formatted.len == 0 { return "" }
   return strings.format("**{}**\n```dcf\n{}\n```", heading, formatted)
@@ -2720,7 +2720,7 @@ fn lsp_handle_hover(server: *LspServer, params: *const json.Value) *json.Value i
             strings.push(&out, " max ")
             strings.push(&out, alias.rule.max.text)
           }
-          if alias.rule.format != dcf.Format.None {
+          if alias.rule.format != .None {
             strings.push(&out, " format ")
             strings.push(&out, dcf.format_name(alias.rule.format))
           }
@@ -2791,7 +2791,7 @@ fn lsp_handle_hover(server: *LspServer, params: *const json.Value) *json.Value i
     if md.len == 0 && resolved_root != nil {
       ref_val := lsp_ref_target_at(line, col0, resolved_root)
       if ref_val != nil {
-        if ref_val.kind == dcf.Kind.Table {
+        if ref_val.kind == .Table {
           heading := strings.format("Referenced table `{}`", ref_val.key)
           md = lsp_composite_preview(heading, ref_val)
         } else {
@@ -2813,7 +2813,7 @@ fn lsp_handle_hover(server: *LspServer, params: *const json.Value) *json.Value i
           }
         }
         if hit.val != nil {
-          if hit.val.kind == dcf.Kind.Table {
+          if hit.val.kind == .Table {
             heading := strings.format("Resolved table `{}`", hit.val.key)
             comp := lsp_composite_preview(heading, hit.val)
             if comp.len > 0 {
@@ -2866,7 +2866,7 @@ fn lsp_complete_value_for_rule(items: *json.Value, field: *const dcf.Rule) in re
       lsp_add_completion(items, c.text, "12", "choice value", "")
       c = c.next
     }
-  } else if field.accepts == dcf.Type.Bool {
+  } else if field.accepts == .Bool {
     lsp_add_completion(items, "true", "12", "bool", "")
     lsp_add_completion(items, "false", "12", "bool", "")
   }
@@ -2874,7 +2874,7 @@ fn lsp_complete_value_for_rule(items: *json.Value, field: *const dcf.Rule) in re
 
 fn lsp_complete_fields_of(items: *json.Value, scope: *const dcf.Rule) in region {
   if scope == nil { return }
-  if scope.accepts == dcf.Type.Table {
+  if scope.accepts == .Table {
     field := scope.fields
     for field != nil {
       lsp_add_completion(items, field.name, "5", lsp_rule_summary(field), field.doc)
@@ -2882,7 +2882,7 @@ fn lsp_complete_fields_of(items: *json.Value, scope: *const dcf.Rule) in region 
     }
     return
   }
-  if scope.accepts == dcf.Type.Union {
+  if scope.accepts == .Union {
     v := scope.variants
     for v != nil {
       lsp_complete_fields_of(items, v)
@@ -2890,7 +2890,7 @@ fn lsp_complete_fields_of(items: *json.Value, scope: *const dcf.Rule) in region 
     }
     return
   }
-  if scope.accepts == dcf.Type.Map && scope.key_rule != nil && scope.key_rule.one_of != nil {
+  if scope.accepts == .Map && scope.key_rule != nil && scope.key_rule.one_of != nil {
     c := scope.key_rule.one_of.first
     for c != nil {
       lsp_add_completion(items, c.text, "5", "map key", "")
@@ -2903,12 +2903,12 @@ fn lsp_complete_data_key(items: *json.Value, m: *const dcf.Value) in region {
   brief := lsp_value_brief(m)
   detail: str = ""
   if dcf.value_from_use(m) {
-    if m.kind == dcf.Kind.Table {
+    if m.kind == .Table {
       detail = strings.format("inherited {}", brief)
     } else {
       detail = strings.format("inherited = {}", brief)
     }
-  } else if m.kind == dcf.Kind.Table {
+  } else if m.kind == .Table {
     detail = brief
   } else {
     detail = strings.format("= {}", brief)
@@ -2917,7 +2917,7 @@ fn lsp_complete_data_key(items: *json.Value, m: *const dcf.Value) in region {
 }
 
 fn lsp_complete_data_keys(items: *json.Value, scope_val: *const dcf.Value) in region {
-  if scope_val == nil || scope_val.kind != dcf.Kind.Table { return }
+  if scope_val == nil || scope_val.kind != .Table { return }
   m := scope_val.first
   for m != nil {
     lsp_complete_data_key(items, m)
@@ -3299,7 +3299,7 @@ fn lsp_complete_schema_doc(server: *LspServer, uri: str, doc_text: str, line0: u
 }
 
 fn lsp_complete_dollar_ref(items: *json.Value, rhs: str, data_root: *const dcf.Value) bool in region {
-  if data_root == nil || data_root.kind != dcf.Kind.Table || rhs.len == 0 { return false }
+  if data_root == nil || data_root.kind != .Table || rhs.len == 0 { return false }
   ref_expr: str = ""
   is_interp := false
   // Case 1: unclosed `${...` interpolation anywhere in rhs (e.g. `$"${locals.` or `"${ref.`)
@@ -3339,7 +3339,7 @@ fn lsp_complete_dollar_ref(items: *json.Value, rhs: str, data_root: *const dcf.V
   if last_dot < ref_expr.len {
     parent_path := lsp_trim_ws(ref_expr[..last_dot])
     target = lsp_walk_dotted_value(data_root, parent_path)
-    if (target == nil || target.kind != dcf.Kind.Table) && is_interp {
+    if (target == nil || target.kind != .Table) && is_interp {
       // Friendly template aliases (`${input.*}` -> `inputs`, `${ref.*}` -> `resources`, `${module.*}` -> `modules`)
       case parent_path {
         "input" => { target = dcf.get(data_root, "inputs") }
@@ -3349,7 +3349,7 @@ fn lsp_complete_dollar_ref(items: *json.Value, rhs: str, data_root: *const dcf.V
       }
     }
   }
-  if target == nil || target.kind != dcf.Kind.Table { return true }
+  if target == nil || target.kind != .Table { return true }
   lsp_complete_data_keys(items, target)
   return true
 }
@@ -3382,7 +3382,7 @@ fn lsp_handle_completion(server: *LspServer, params: *const json.Value) *json.Va
   scope: *const dcf.Rule = nil
   if rules != nil {
     scope = lsp_narrow_union_scope(raw_scope, scope_val)
-    if scope != nil && scope.accepts == dcf.Type.List {
+    if scope != nil && scope.accepts == .List {
       lsp_complete_value_for_rule(items, scope.item)
       return items
     }
@@ -3412,7 +3412,7 @@ fn lsp_handle_completion(server: *LspServer, params: *const json.Value) *json.Va
     if raw_scope != nil {
       lhs := lsp_trim_ws(seg[..eq_pos])
       rtkey := dcf.rule_tag_key(raw_scope)
-      if raw_scope.accepts == dcf.Type.Union && rtkey.len > 0 && lhs == rtkey {
+      if raw_scope.accepts == .Union && rtkey.len > 0 && lhs == rtkey {
         v := raw_scope.variants
         for v != nil {
           tag_field := lsp_find_field(v, rtkey)
@@ -3525,7 +3525,7 @@ fn lsp_is_sym_char(c: u8) bool {
 }
 
 fn lsp_is_direct_child(parent: *const dcf.Value, target: *const dcf.Value) bool {
-  if parent == nil || target == nil || parent.kind != dcf.Kind.Table { return false }
+  if parent == nil || target == nil || parent.kind != .Table { return false }
   c := parent.first
   for c != nil {
     if c == target { return true }
@@ -3585,7 +3585,7 @@ fn lsp_symbol_from_expr(expr: str) LspSymbolRef {
 }
 
 fn lsp_symbol_at(doc_text: str, starts: []const usize, line0: usize, col0: usize, data_root: *const dcf.Value) LspSymbolRef {
-  if data_root == nil || data_root.kind != dcf.Kind.Table { return .{} }
+  if data_root == nil || data_root.kind != .Table { return .{} }
   line := lsp_line_of(doc_text, starts, line0)
   if line.len == 0 { return .{} }
   pos := col0
@@ -3650,7 +3650,7 @@ fn lsp_symbol_at(doc_text: str, starts: []const usize, line0: usize, col0: usize
       w := lsp_word_at(line, pos)
       if w.len > 0 {
         rtbl := dcf.get(data_root, "resources")
-        if rtbl.kind == dcf.Kind.Table && dcf.get(rtbl, w).kind != dcf.Kind.Missing {
+        if rtbl.kind == .Table && dcf.get(rtbl, w).kind != .Missing {
           return .{ section: "resources", name: w }
         }
       }
@@ -3696,11 +3696,11 @@ fn lsp_collect_symbol_spans(
   spans: [..]LspSpan
   if sym.section.len == 0 || sym.name.len == 0 { return spans[..] }
 
-  if include_decl && data_root != nil && data_root.kind == dcf.Kind.Table {
+  if include_decl && data_root != nil && data_root.kind == .Table {
     stbl := dcf.get(data_root, sym.section)
-    if stbl.kind == dcf.Kind.Table {
+    if stbl.kind == .Table {
       decl := dcf.get(stbl, sym.name)
-      if decl.kind != dcf.Kind.Missing && decl.key_line > 0 {
+      if decl.kind != .Missing && decl.key_line > 0 {
         dl0 := decl.key_line - 1
         dc0: usize = 0
         if decl.key_column > 0 { dc0 = decl.key_column - 1 }
@@ -4002,10 +4002,10 @@ fn lsp_handle_definition(server: *LspServer, params: *const json.Value) *json.Va
 
 fn lsp_value_symbol_kind(k: dcf.Kind) str {
   case k {
-    dcf.Kind.Table => return "19" // Object
-    dcf.Kind.List => return "18" // Array
-    dcf.Kind.String => return "15" // String
-    dcf.Kind.Bool => return "17" // Boolean
+    .Table => return "19" // Object
+    .List => return "18" // Array
+    .String => return "15" // String
+    .Bool => return "17" // Boolean
     _ => return "16" // Number
   }
 }
@@ -4028,7 +4028,7 @@ fn lsp_build_data_symbol(text: str, starts: []const usize, utf8_mode: bool, m: *
   json.add_member(sym, "kind", json.push_number(lsp_value_symbol_kind(m.kind)))
   json.add_member(sym, "range", lsp_make_range(l0, c0, l0, end_c0))
   json.add_member(sym, "selectionRange", lsp_make_range(l0, c0, l0, end_c0))
-  if m.kind == dcf.Kind.Table && m.first != nil && dcf.value_use_path(m).len == 0 {
+  if m.kind == .Table && m.first != nil && dcf.value_use_path(m).len == 0 {
     children := json.push_array()
     lsp_build_data_symbols(text, starts, utf8_mode, m, children)
     json.add_member(sym, "children", children)
@@ -4058,7 +4058,7 @@ fn lsp_build_schema_rule_symbol(text: str, starts: []const usize, utf8_mode: boo
   json.add_member(sym, "kind", json.push_number("8")) // Field
   json.add_member(sym, "range", lsp_make_range(l0, c0, l0, end_c0))
   json.add_member(sym, "selectionRange", lsp_make_range(l0, c0, l0, end_c0))
-  if f.accepts == dcf.Type.Table && f.fields != nil && dcf.rule_use_path(f).len == 0 && dcf.rule_alias_name(f).len == 0 {
+  if f.accepts == .Table && f.fields != nil && dcf.rule_use_path(f).len == 0 && dcf.rule_alias_name(f).len == 0 {
     children := json.push_array()
     lsp_build_schema_rule_symbols(text, starts, utf8_mode, f.fields, children)
     json.add_member(sym, "children", children)
@@ -4474,7 +4474,7 @@ fn lsp_inlay_collect_refs(
             expr := lsp_trim_ws(line[i + 2..close])
             if expr.len > 0 {
               target := lsp_resolve_ref_expr(expr, resolved_root)
-              if target != nil && target.kind != dcf.Kind.Missing {
+              if target != nil && target.kind != .Missing {
                 brief := lsp_inlay_truncate(lsp_value_brief(target), 40)
                 if brief.len > 0 {
                   col := lsp_byte_to_char(line, close + 1, utf8_mode)
@@ -4519,7 +4519,7 @@ fn lsp_inlay_collect_refs(
             expr := line[i + 2..close]
             if expr.len > 0 {
               target := lsp_resolve_ref_expr(expr, resolved_root)
-              if target != nil && target.kind != dcf.Kind.Missing {
+              if target != nil && target.kind != .Missing {
                 brief := lsp_inlay_truncate(lsp_value_brief(target), 40)
                 if brief.len > 0 {
                   col := lsp_byte_to_char(line, close + 1, utf8_mode)
@@ -4536,7 +4536,7 @@ fn lsp_inlay_collect_refs(
           for end < line.len && lsp_is_ref_char(line[end]) { end += 1 }
           expr := line[i + 1..end]
           target := lsp_resolve_ref_expr(expr, resolved_root)
-          if target != nil && target.kind != dcf.Kind.Missing {
+          if target != nil && target.kind != .Missing {
             brief := lsp_inlay_truncate(lsp_value_brief(target), 40)
             if brief.len > 0 {
               col := lsp_byte_to_char(line, end, utf8_mode)
@@ -4556,14 +4556,14 @@ fn lsp_inlay_collect_refs(
 fn lsp_inlay_rule_hint_label(field: *const dcf.Rule) str in region {
   aname := dcf.rule_alias_name(field)
   if aname.len > 0 { return strings.format(": {}", aname) }
-  if field.format != dcf.Format.None {
+  if field.format != .None {
     return strings.format(": {}", dcf.format_name(field.format))
   }
-  if field.accepts == dcf.Type.Duration { return ": duration" }
-  if field.accepts == dcf.Type.Size { return ": size" }
+  if field.accepts == .Duration { return ": duration" }
+  if field.accepts == .Size { return ": size" }
   if (field.min != nil || field.max != nil) &&
-    field.accepts != dcf.Type.String && field.accepts != dcf.Type.List &&
-    field.accepts != dcf.Type.Map && field.accepts != dcf.Type.Table {
+    field.accepts != .String && field.accepts != .List &&
+    field.accepts != .Map && field.accepts != .Table {
     if field.min != nil && field.max != nil {
       return strings.format(": {} [{}..{}]", dcf.type_name(field.accepts), field.min.text, field.max.text)
     }
@@ -4595,7 +4595,7 @@ fn lsp_inlay_rule_tooltip(field: *const dcf.Rule, aliases: *const dcf.Alias) str
         strings.push(&out, " max ")
         strings.push(&out, alias.rule.max.text)
       }
-      if alias.rule.format != dcf.Format.None {
+      if alias.rule.format != .None {
         strings.push(&out, " format ")
         strings.push(&out, dcf.format_name(alias.rule.format))
       }
@@ -4643,7 +4643,7 @@ fn lsp_inlay_table_defaults_hint(
   total: usize = 0
   f := rule.fields
   for f != nil {
-    if f.default != nil && dcf.get(table, f.name).kind == dcf.Kind.Missing {
+    if f.default != nil && dcf.get(table, f.name).kind == .Missing {
       val_txt := lsp_inlay_truncate(lsp_value_brief(f.default), 24)
       if total > 0 { strings.push(&full, ", ") }
       strings.push_format(&full, "{} = {}", f.name, val_txt)
@@ -4681,11 +4681,11 @@ fn lsp_inlay_collect_data_schema(
 ) in region {
   if count.* >= LspMaxInlayHints || node == nil || rule == nil { return }
   eff := rule
-  if eff.accepts == dcf.Type.Union && node.kind == dcf.Kind.Table && dcf.rule_tag_key(eff).len > 0 {
+  if eff.accepts == .Union && node.kind == .Table && dcf.rule_tag_key(eff).len > 0 {
     matched := dcf.match_union_variant(node, eff)
     if matched != nil { eff = matched }
   }
-  if eff.accepts == dcf.Type.Table && node.kind == dcf.Kind.Table {
+  if eff.accepts == .Table && node.kind == .Table {
     if !is_root && !dcf.value_from_use(node) && !dcf.value_dotted(node) {
       lsp_inlay_table_defaults_hint(text, starts, utf8_mode, start_line, end_line, node, eff, hints, count)
     }
@@ -4716,7 +4716,7 @@ fn lsp_inlay_collect_data_schema(
     }
     return
   }
-  if eff.accepts == dcf.Type.List && node.kind == dcf.Kind.List && eff.item != nil {
+  if eff.accepts == .List && node.kind == .List && eff.item != nil {
     item := node.first
     for item != nil && count.* < LspMaxInlayHints {
       lsp_inlay_collect_data_schema(text, starts, utf8_mode, start_line, end_line, item, eff.item, aliases, false, hints, count)
@@ -4724,7 +4724,7 @@ fn lsp_inlay_collect_data_schema(
     }
     return
   }
-  if eff.accepts == dcf.Type.Map && node.kind == dcf.Kind.Table && eff.value != nil {
+  if eff.accepts == .Map && node.kind == .Table && eff.value != nil {
     m := node.first
     for m != nil && count.* < LspMaxInlayHints {
       lsp_inlay_collect_data_schema(text, starts, utf8_mode, start_line, end_line, m, eff.value, aliases, false, hints, count)
@@ -4769,7 +4769,7 @@ fn lsp_inlay_collect_schema_aliases(
                 strings.push(&tb, " max ")
                 strings.push(&tb, alias.rule.max.text)
               }
-              if alias.rule.format != dcf.Format.None {
+              if alias.rule.format != .None {
                 strings.push(&tb, " format ")
                 strings.push(&tb, dcf.format_name(alias.rule.format))
               }
@@ -4781,11 +4781,11 @@ fn lsp_inlay_collect_schema_aliases(
           }
         }
       }
-      if f.accepts == dcf.Type.Table && f.fields != nil {
+      if f.accepts == .Table && f.fields != nil {
         lsp_inlay_collect_schema_aliases(text, starts, utf8_mode, start_line, end_line, f.fields, aliases, hints, count)
-      } else if f.accepts == dcf.Type.List && f.item != nil && f.item.accepts == dcf.Type.Table && f.item.fields != nil {
+      } else if f.accepts == .List && f.item != nil && f.item.accepts == .Table && f.item.fields != nil {
         lsp_inlay_collect_schema_aliases(text, starts, utf8_mode, start_line, end_line, f.item.fields, aliases, hints, count)
-      } else if f.accepts == dcf.Type.Map && f.value != nil && f.value.accepts == dcf.Type.Table && f.value.fields != nil {
+      } else if f.accepts == .Map && f.value != nil && f.value.accepts == .Table && f.value.fields != nil {
         lsp_inlay_collect_schema_aliases(text, starts, utf8_mode, start_line, end_line, f.value.fields, aliases, hints, count)
       }
     }

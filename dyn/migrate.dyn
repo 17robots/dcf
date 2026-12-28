@@ -682,13 +682,13 @@ fn join_path(path: str, key: str) str in region {
 
 fn emit_rule(migration: *Migration, rule: *const dcf.Value, indent: usize, parent: str, first: bool, top: bool) !dcf.Err in region {
   path := join_path(parent, rule.key)
-  if rule.kind != dcf.Kind.Table {
+  if rule.kind != .Table {
     try complain(migration, rule.line, rule.column, path, "a rule is a table: name { type = \"...\" }")
   }
   emit_comments(migration, rule.key_line, indent, first, top)
   doc := dcf.get(rule, "doc")
   if !dcf.is_missing(doc) {
-    if doc.kind != dcf.Kind.String { try complain(migration, doc.line, doc.column, path, "doc is a string") }
+    if doc.kind != .String { try complain(migration, doc.line, doc.column, path, "doc is a string") }
     pieces := strings.splitter(doc.text, "\n")
     for strings.next(&pieces) {
       piece := pieces.item
@@ -704,7 +704,7 @@ fn emit_rule(migration: *Migration, rule: *const dcf.Value, indent: usize, paren
   required := dcf.get(rule, "required")
   is_req := false
   if !dcf.is_missing(required) {
-    if required.kind != dcf.Kind.Bool { try complain(migration, required.line, required.column, path, "required is true or false") }
+    if required.kind != .Bool { try complain(migration, required.line, required.column, path, "required is true or false") }
     is_req = required.boolean
   }
   has_def := !dcf.is_missing(dcf.get(rule, "default"))
@@ -731,7 +731,7 @@ fn is_float_type(name: str) bool {
 }
 
 fn is_number(value: *const dcf.Value) bool {
-  return value.kind == dcf.Kind.Integer || value.kind == dcf.Kind.Float
+  return value.kind == .Integer || value.kind == .Float
 }
 
 fn emit_type(migration: *Migration, rule: *const dcf.Value, indent: usize, path: str, inner: bool) !dcf.Err in region {
@@ -740,7 +740,7 @@ fn emit_type(migration: *Migration, rule: *const dcf.Value, indent: usize, path:
   }
   migration.depth += 1
   defer migration.depth -= 1
-  if rule.kind != dcf.Kind.Table {
+  if rule.kind != .Table {
     try complain(migration, rule.line, rule.column, path, "a rule is a table: name { type = \"...\" }")
   }
   setting := rule.first
@@ -756,7 +756,7 @@ fn emit_type(migration: *Migration, rule: *const dcf.Value, indent: usize, path:
   }
   accepts := dcf.get(rule, "type")
   if dcf.is_missing(accepts) { try complain(migration, rule.line, rule.column, path, "the rule has no type") }
-  if accepts.kind != dcf.Kind.String { try complain(migration, accepts.line, accepts.column, path, "type is a string, such as \"u16\"") }
+  if accepts.kind != .String { try complain(migration, accepts.line, accepts.column, path, "type is a string, such as \"u16\"") }
   name := accepts.text
   if !known(Scalars[..], name) && name != "list" && name != "table" && name != "map" {
     try complain(migration, accepts.line, accepts.column, path, strings.format("unknown type \"{}\"", name))
@@ -779,7 +779,7 @@ fn emit_type(migration: *Migration, rule: *const dcf.Value, indent: usize, path:
   } else {
     case name {
       "table" => {
-        if !dcf.is_missing(fields) && fields.kind != dcf.Kind.Table {
+        if !dcf.is_missing(fields) && fields.kind != .Table {
           try complain(migration, fields.line, fields.column, path, "fields is a table of rules")
         }
         if dcf.length(fields) == 0 {
@@ -840,7 +840,7 @@ fn emit_type(migration: *Migration, rule: *const dcf.Value, indent: usize, path:
 }
 
 fn emit_choice(migration: *Migration, one_of: *const dcf.Value, name: str, path: str) !dcf.Err in region {
-  if one_of.kind != dcf.Kind.List { try complain(migration, one_of.line, one_of.column, path, "one_of is a list") }
+  if one_of.kind != .List { try complain(migration, one_of.line, one_of.column, path, "one_of is a list") }
   if name != "string" && !known(Scalars[2..], name) {
     try complain(migration, one_of.key_line, one_of.key_column, path, strings.format("one_of does not apply to {}", name))
   }
@@ -849,17 +849,17 @@ fn emit_choice(migration: *Migration, one_of: *const dcf.Value, name: str, path:
   for choice != nil {
     fits := false
     if name == "string" {
-      fits = choice.kind == dcf.Kind.String
+      fits = choice.kind == .String
     } else if is_float_type(name) {
       fits = is_number(choice)
     } else {
-      fits = choice.kind == dcf.Kind.Integer
+      fits = choice.kind == .Integer
     }
     if !fits {
       try complain(migration, choice.line, choice.column, path, strings.format("the one_of item does not fit {}", name))
     }
     if choice != one_of.first { put(migration, " | ") }
-    if choice.kind == dcf.Kind.String {
+    if choice.kind == .String {
       if one_of.count > 1 && bareable(choice.text) {
         put(migration, choice.text)
       } else {
@@ -867,7 +867,7 @@ fn emit_choice(migration: *Migration, one_of: *const dcf.Value, name: str, path:
       }
     } else {
       put(migration, choice.text)
-      if choice.kind == dcf.Kind.Integer && is_float_type(name) { put(migration, ".0") }
+      if choice.kind == .Integer && is_float_type(name) { put(migration, ".0") }
     }
     choice = choice.next
   }
@@ -942,21 +942,21 @@ pub fn push_key_text(output: *strings.Builder, key: str) in region {
 
 pub fn push_value_text(output: *strings.Builder, value: *const dcf.Value) in region {
   case value.kind {
-    dcf.Kind.String => {
+    .String => {
       if bareable(value.text) {
         strings.push(output, value.text)
       } else {
         push_quoted(output, value.text)
       }
     }
-    dcf.Kind.Bool => {
+    .Bool => {
       if value.boolean {
         strings.push(output, "true")
       } else {
         strings.push(output, "false")
       }
     }
-    dcf.Kind.List => {
+    .List => {
       strings.push_byte(output, '[')
       item := value.first
       for item != nil {
@@ -966,7 +966,7 @@ pub fn push_value_text(output: *strings.Builder, value: *const dcf.Value) in reg
       }
       strings.push_byte(output, ']')
     }
-    dcf.Kind.Table => {
+    .Table => {
       if value.count == 0 {
         strings.push(output, "{}")
         return
@@ -975,7 +975,7 @@ pub fn push_value_text(output: *strings.Builder, value: *const dcf.Value) in reg
       member := value.first
       for member != nil {
         push_key_text(output, member.key)
-        if member.kind == dcf.Kind.Table {
+        if member.kind == .Table {
           strings.push(output, " ")
         } else {
           strings.push(output, " = ")
@@ -1003,20 +1003,20 @@ pub fn quote(text: str) str in region {
 
 pub fn value_text(value: *const dcf.Value) str in region {
   case value.kind {
-    dcf.Kind.String => {
+    .String => {
       if bareable(value.text) { return value.text }
       return quote(value.text)
     }
-    dcf.Kind.Bool => {
+    .Bool => {
       if value.boolean { return "true" }
       return "false"
     }
-    dcf.Kind.List => {
+    .List => {
       output := strings.make_builder(value.count * 16 + 4)
       push_value_text(&output, value)
       return strings.text(&output)
     }
-    dcf.Kind.Table => {
+    .Table => {
       if value.count == 0 { return "{}" }
       output := strings.make_builder(value.count * 24 + 8)
       push_value_text(&output, value)

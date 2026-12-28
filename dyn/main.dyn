@@ -152,13 +152,13 @@ fn path_within_root_canonical(path: str, root: str) bool in region {
 
 fn read_regular_file(path: str, max_bytes: usize) str!io.IoErr in region {
   md := try fs.metadata(path)
-  if !fs.is_file(md) { fail io.IoErr.InvalidInput }
-  if md.size > max_bytes { fail io.IoErr.Capacity }
+  if !fs.is_file(md) { fail .InvalidInput }
+  if md.size > max_bytes { fail .Capacity }
   file := try fs.open(path)
   defer fs.close(&file)
   fmd := try fs.file_metadata(&file)
-  if !fs.is_file(fmd) { fail io.IoErr.InvalidInput }
-  if fmd.size > max_bytes { fail io.IoErr.Capacity }
+  if !fs.is_file(fmd) { fail .InvalidInput }
+  if fmd.size > max_bytes { fail .Capacity }
   return #cast(str, try fs.read_contents(&file, max_bytes))
 }
 
@@ -233,7 +233,7 @@ fn ensure_prefix_registry_cache() bool in region {
   if reg.len == 0 || reg.len > MaxPrefixDir { return false }
   cached_path := #cast(str, g_reg_cache.path_buf[..g_reg_cache.path_len])
   same_path := g_reg_cache.loaded && cached_path == reg
-  md := fs.metadata(reg) catch fs.Metadata{}
+  md := fs.metadata(reg) catch .{}
   if !fs.is_file(md) || md.size > MaxFile {
     if same_path && !g_reg_cache.exists { return false }
     for k in 0..reg.len { g_reg_cache.path_buf[k] = reg[k] }
@@ -259,10 +259,10 @@ fn ensure_prefix_registry_cache() bool in region {
       problem: dcf.Problem
       _ = problem
       tree := dcf.parse_tree(src, &problem) catch nil
-      if tree != nil && tree.kind == dcf.Kind.Table {
+      if tree != nil && tree.kind == .Table {
         m := tree.first
         for m != nil && count < MaxSchemaPrefixes {
-          if m.kind == dcf.Kind.String && m.key.len > 0 && m.text.len > 0 &&
+          if m.kind == .String && m.key.len > 0 && m.text.len > 0 &&
             m.key.len <= MaxPrefixName && m.text.len <= MaxPrefixDir {
             for k in 0..m.key.len { g_reg_cache.slots[count].name_buf[k] = m.key[k] }
             g_reg_cache.slots[count].name_len = m.key.len
@@ -569,16 +569,16 @@ fn schema_select_fragment(schema: *const dcf.Schema, fragment: str) *const dcf.S
       seg = seg[..seg.len - 2]
     }
     if seg == "*" {
-      if cur.accepts == dcf.Type.Map && cur.value != nil {
+      if cur.accepts == .Map && cur.value != nil {
         cur = cur.value
-      } else if cur.accepts == dcf.Type.List && cur.item != nil {
+      } else if cur.accepts == .List && cur.item != nil {
         cur = cur.item
       } else {
         return nil
       }
     } else if seg.len > 0 {
       next_r: *const dcf.Rule = nil
-      if cur.accepts == dcf.Type.Table {
+      if cur.accepts == .Table {
         f := cur.fields
         for f != nil {
           if f.name == seg {
@@ -587,12 +587,12 @@ fn schema_select_fragment(schema: *const dcf.Schema, fragment: str) *const dcf.S
           }
           f = f.next
         }
-      } else if cur.accepts == dcf.Type.Map && cur.value != nil {
+      } else if cur.accepts == .Map && cur.value != nil {
         next_r = cur.value
-      } else if cur.accepts == dcf.Type.Union {
+      } else if cur.accepts == .Union {
         v := cur.variants
         for v != nil {
-          if v.accepts == dcf.Type.Table {
+          if v.accepts == .Table {
             f := v.fields
             for f != nil {
               if f.name == seg {
@@ -608,7 +608,7 @@ fn schema_select_fragment(schema: *const dcf.Schema, fragment: str) *const dcf.S
         if next_r == nil {
           v = cur.variants
           for v != nil {
-            if v.accepts == dcf.Type.Map && v.value != nil {
+            if v.accepts == .Map && v.value != nil {
               next_r = v.value
               break
             }
@@ -630,15 +630,15 @@ fn schema_select_fragment(schema: *const dcf.Schema, fragment: str) *const dcf.S
       cur = next_r
     }
     if want_item {
-      if cur.accepts == dcf.Type.List && cur.item != nil {
+      if cur.accepts == .List && cur.item != nil {
         cur = cur.item
-      } else if cur.accepts == dcf.Type.Map && cur.value != nil {
+      } else if cur.accepts == .Map && cur.value != nil {
         cur = cur.value
-      } else if cur.accepts == dcf.Type.Union {
+      } else if cur.accepts == .Union {
         matched: *const dcf.Rule = nil
         v := cur.variants
         for v != nil {
-          if v.accepts == dcf.Type.List && v.item != nil {
+          if v.accepts == .List && v.item != nil {
             matched = v.item
             break
           }
@@ -907,7 +907,7 @@ fn read(path: str) str!io.IoErr in region {
     for {
       n := try io.read(reader, chunk[..])
       if n == 0 { break }
-      if strings.len(&out) + n > MaxFile { fail io.IoErr.Capacity }
+      if strings.len(&out) + n > MaxFile { fail .Capacity }
       strings.push_bytes(&out, chunk[..n])
     }
     return strings.text(&out)
@@ -1220,7 +1220,7 @@ fn resolve_append_modifiers(out: *strings.Builder, rule: *const dcf.Rule, aliase
     strings.push(out, " max ")
     strings.push(out, rule.max.text)
   }
-  if rule.format != dcf.Format.None && rule.format != alias_fmt {
+  if rule.format != .None && rule.format != alias_fmt {
     strings.push(out, " format ")
     strings.push(out, dcf.format_name(rule.format))
   }
@@ -1237,13 +1237,13 @@ fn resolve_append_type(b: *ResolveBuf, rule: *const dcf.Rule, aliases: *const dc
     c := rule.one_of.first
     for c != nil {
       if c != rule.one_of.first { strings.push(&b.out, " | ") }
-      if c.kind == dcf.Kind.String {
+      if c.kind == .String {
         if rule.one_of.count > 1 && choice_bareable(c.text, aliases) {
           strings.push(&b.out, c.text)
         } else {
           push_quoted(&b.out, c.text)
         }
-      } else if c.kind == dcf.Kind.Bool {
+      } else if c.kind == .Bool {
         if c.boolean {
           strings.push(&b.out, "true")
         } else {
@@ -1257,7 +1257,7 @@ fn resolve_append_type(b: *ResolveBuf, rule: *const dcf.Rule, aliases: *const dc
     return
   }
   case rule.accepts {
-    dcf.Type.Table => {
+    .Table => {
       if rule.fields == nil && rule.rest == nil {
         strings.push(&b.out, "{}")
         return
@@ -1288,7 +1288,7 @@ fn resolve_append_type(b: *ResolveBuf, rule: *const dcf.Rule, aliases: *const dc
       resolve_append_indent(&b.out, indent)
       strings.push(&b.out, "}")
     }
-    dcf.Type.List => {
+    .List => {
       strings.push(&b.out, "[")
       if rule.item != nil {
         resolve_append_type(b, rule.item, aliases, indent, true)
@@ -1297,7 +1297,7 @@ fn resolve_append_type(b: *ResolveBuf, rule: *const dcf.Rule, aliases: *const dc
       }
       strings.push(&b.out, "]")
     }
-    dcf.Type.Map => {
+    .Map => {
       strings.push(&b.out, "map ")
       if rule.key_rule != nil {
         strings.push(&b.out, "(")
@@ -1314,7 +1314,7 @@ fn resolve_append_type(b: *ResolveBuf, rule: *const dcf.Rule, aliases: *const dc
       }
       strings.push(&b.out, " }")
     }
-    dcf.Type.Union => {
+    .Union => {
       v := rule.variants
       for v != nil {
         if resolve_done(b) { return }
@@ -1551,7 +1551,7 @@ fn cmd_init(arguments: []str) i32 in region {
   no_header := false
   force := false
   opts := InitOptions{
-    optional_mode: OptionalMode.Commented,
+    optional_mode: .Commented,
     minimal: false,
     comments: true,
   }
@@ -1574,11 +1574,11 @@ fn cmd_init(arguments: []str) i32 in region {
         i += 1
       }
       "--no-optional", "--exclude-optional" => {
-        opts.optional_mode = OptionalMode.Exclude
+        opts.optional_mode = .Exclude
         i += 1
       }
       "--include-optional" => {
-        opts.optional_mode = OptionalMode.Include
+        opts.optional_mode = .Include
         i += 1
       }
       "--minimal" => {
@@ -1620,7 +1620,7 @@ fn cmd_init(arguments: []str) i32 in region {
   }
   generated := generate_from_schema(rules, opts)
   if output_path.len > 0 {
-    if !force && fs.is_file(fs.metadata(output_path) catch fs.Metadata{}) {
+    if !force && fs.is_file(fs.metadata(output_path) catch .{}) {
       console.eprintln("dcf: {} already exists (use --force to overwrite)", output_path)
       return 1
     }
@@ -1827,7 +1827,7 @@ fn cmd_prefixes(arguments: []str) i32 in region {
     dir := expand_tilde_path(arguments[2])
     reg_dir := cli_path_dirname(reg)
     if reg_dir.len > 0 {
-      _ = fs.make_directory_all(reg_dir) catch {}
+      fs.make_directory_all(reg_dir) catch {}
     }
     out: strings.Builder
     strings.push(&out, "// Schema prefixes for dcf check & dcf lsp (usage: //@schema $<name>/<schema>)\n")
@@ -1843,10 +1843,10 @@ fn cmd_prefixes(arguments: []str) i32 in region {
           console.eprintln("dcf: cannot parse {}: {}", reg, dcf.describe(&problem))
           return 1
         }
-        if tree != nil && tree.kind == dcf.Kind.Table {
+        if tree != nil && tree.kind == .Table {
           m := tree.first
           for m != nil {
-            if m.kind == dcf.Kind.String && m.key.len > 0 {
+            if m.kind == .String && m.key.len > 0 {
               if m.key == name {
                 push_key_text(&out, name)
                 strings.push(&out, " = ")
@@ -1901,10 +1901,10 @@ fn cmd_prefixes(arguments: []str) i32 in region {
         console.eprintln("dcf: cannot parse {}: {}", reg, dcf.describe(&problem))
         return 1
       }
-      if tree != nil && tree.kind == dcf.Kind.Table {
+      if tree != nil && tree.kind == .Table {
         m := tree.first
         for m != nil {
-          if m.kind == dcf.Kind.String && m.key.len > 0 && m.key != name {
+          if m.kind == .String && m.key.len > 0 && m.key != name {
             push_key_text(&out, m.key)
             strings.push(&out, " = ")
             push_quoted(&out, m.text)

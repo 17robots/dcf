@@ -5,11 +5,11 @@ use "core/strings"
 
 fn dcf_value_to_json(v: *const dcf.Value) *json.Value in region {
   case v.kind {
-    dcf.Kind.String => { return json.push_string(v.text) }
-    dcf.Kind.Bool => { return json.push_bool(v.boolean) }
-    dcf.Kind.Integer, dcf.Kind.Float => { return json.push_number(v.text) }
-    dcf.Kind.Duration, dcf.Kind.Size => { return json.push_number(strings.format("{}", v.magnitude)) }
-    dcf.Kind.List => {
+    .String => { return json.push_string(v.text) }
+    .Bool => { return json.push_bool(v.boolean) }
+    .Integer, .Float => { return json.push_number(v.text) }
+    .Duration, .Size => { return json.push_number(strings.format("{}", v.magnitude)) }
+    .List => {
       arr := json.push_array()
       item := v.first
       for item != nil {
@@ -18,7 +18,7 @@ fn dcf_value_to_json(v: *const dcf.Value) *json.Value in region {
       }
       return arr
     }
-    dcf.Kind.Table => {
+    .Table => {
       obj := json.push_object()
       m := v.first
       for m != nil {
@@ -33,39 +33,39 @@ fn dcf_value_to_json(v: *const dcf.Value) *json.Value in region {
 
 fn int_min_text(t: dcf.Type) str {
   case t {
-    dcf.Type.I8 => return "-128"
-    dcf.Type.I16 => return "-32768"
-    dcf.Type.I32 => return "-2147483648"
-    dcf.Type.I64 => return "-9223372036854775808"
-    dcf.Type.U8, dcf.Type.U16, dcf.Type.U32, dcf.Type.U64, dcf.Type.Duration, dcf.Type.Size => return "0"
+    .I8 => return "-128"
+    .I16 => return "-32768"
+    .I32 => return "-2147483648"
+    .I64 => return "-9223372036854775808"
+    .U8, .U16, .U32, .U64, .Duration, .Size => return "0"
     _ => return ""
   }
 }
 
 fn int_max_text(t: dcf.Type) str {
   case t {
-    dcf.Type.I8 => return "127"
-    dcf.Type.I16 => return "32767"
-    dcf.Type.I32 => return "2147483647"
-    dcf.Type.I64 => return "9223372036854775807"
-    dcf.Type.U8 => return "255"
-    dcf.Type.U16 => return "65535"
-    dcf.Type.U32 => return "4294967295"
-    dcf.Type.U64, dcf.Type.Duration, dcf.Type.Size => return "18446744073709551615"
+    .I8 => return "127"
+    .I16 => return "32767"
+    .I32 => return "2147483647"
+    .I64 => return "9223372036854775807"
+    .U8 => return "255"
+    .U16 => return "65535"
+    .U32 => return "4294967295"
+    .U64, .Duration, .Size => return "18446744073709551615"
     _ => return ""
   }
 }
 
 fn json_schema_format(fmt: dcf.Format) str {
   case fmt {
-    dcf.Format.Url => return "uri"
-    dcf.Format.Email => return "email"
-    dcf.Format.Ipv4 => return "ipv4"
-    dcf.Format.Ipv6 => return "ipv6"
-    dcf.Format.Host => return "hostname"
-    dcf.Format.Date => return "date"
-    dcf.Format.Rfc3339 => return "date-time"
-    dcf.Format.Uuid => return "uuid"
+    .Url => return "uri"
+    .Email => return "email"
+    .Ipv4 => return "ipv4"
+    .Ipv6 => return "ipv6"
+    .Host => return "hostname"
+    .Date => return "date"
+    .Rfc3339 => return "date-time"
+    .Uuid => return "uuid"
     _ => return ""
   }
 }
@@ -78,7 +78,7 @@ fn rule_to_json_schema(rule: *const dcf.Rule, aliases: *const dcf.Alias, use_ref
     alias := find_schema_alias(aliases, aname)
     has_extra_min := alias != nil && rule.min != nil && rule.min != alias.rule.min
     has_extra_max := alias != nil && rule.max != nil && rule.max != alias.rule.max
-    has_extra_fmt := alias != nil && rule.format != dcf.Format.None && rule.format != alias.rule.format
+    has_extra_fmt := alias != nil && rule.format != .None && rule.format != alias.rule.format
     if !has_extra_min && !has_extra_max && !has_extra_fmt {
       json.add_member(obj, "$ref", json.push_string(strings.format("#/$defs/{}", aname)))
       if rule.default != nil { json.add_member(obj, "default", dcf_value_to_json(rule.default)) }
@@ -86,11 +86,11 @@ fn rule_to_json_schema(rule: *const dcf.Rule, aliases: *const dcf.Alias, use_ref
     }
   }
   case rule.accepts {
-    dcf.Type.String => {
+    .String => {
       json.add_member(obj, "type", json.push_string("string"))
       if rule.min != nil { json.add_member(obj, "minLength", json.push_number(rule.min.text)) }
       if rule.max != nil { json.add_member(obj, "maxLength", json.push_number(rule.max.text)) }
-      if rule.format != dcf.Format.None {
+      if rule.format != .None {
         jsf := json_schema_format(rule.format)
         if jsf.len > 0 {
           json.add_member(obj, "format", json.push_string(jsf))
@@ -99,22 +99,22 @@ fn rule_to_json_schema(rule: *const dcf.Rule, aliases: *const dcf.Alias, use_ref
         }
       }
     }
-    dcf.Type.Bool => {
+    .Bool => {
       json.add_member(obj, "type", json.push_string("boolean"))
     }
-    dcf.Type.Any => {}
-    dcf.Type.F32, dcf.Type.F64 => {
+    .Any => {}
+    .F32, .F64 => {
       json.add_member(obj, "type", json.push_string("number"))
       if rule.min != nil { json.add_member(obj, "minimum", json.push_number(rule.min.text)) }
       if rule.max != nil { json.add_member(obj, "maximum", json.push_number(rule.max.text)) }
     }
-    dcf.Type.List => {
+    .List => {
       json.add_member(obj, "type", json.push_string("array"))
       if rule.item != nil { json.add_member(obj, "items", rule_to_json_schema(rule.item, aliases, true)) }
       if rule.min != nil { json.add_member(obj, "minItems", json.push_number(rule.min.text)) }
       if rule.max != nil { json.add_member(obj, "maxItems", json.push_number(rule.max.text)) }
     }
-    dcf.Type.Map => {
+    .Map => {
       json.add_member(obj, "type", json.push_string("object"))
       if rule.key_rule != nil {
         json.add_member(obj, "propertyNames", rule_to_json_schema(rule.key_rule, aliases, true))
@@ -125,7 +125,7 @@ fn rule_to_json_schema(rule: *const dcf.Rule, aliases: *const dcf.Alias, use_ref
       if rule.min != nil { json.add_member(obj, "minProperties", json.push_number(rule.min.text)) }
       if rule.max != nil { json.add_member(obj, "maxProperties", json.push_number(rule.max.text)) }
     }
-    dcf.Type.Union => {
+    .Union => {
       variants := json.push_array()
       v := rule.variants
       for v != nil {
@@ -134,7 +134,7 @@ fn rule_to_json_schema(rule: *const dcf.Rule, aliases: *const dcf.Alias, use_ref
       }
       json.add_member(obj, "oneOf", variants)
     }
-    dcf.Type.Table => {
+    .Table => {
       json.add_member(obj, "type", json.push_string("object"))
       props := json.push_object()
       req := json.push_array()
@@ -151,7 +151,7 @@ fn rule_to_json_schema(rule: *const dcf.Rule, aliases: *const dcf.Alias, use_ref
       json.add_member(obj, "properties", props)
       if req_count > 0 { json.add_member(obj, "required", req) }
       if rule.rest != nil {
-        if rule.rest.accepts == dcf.Type.Any {
+        if rule.rest.accepts == .Any {
           json.add_member(obj, "additionalProperties", json.push_bool(true))
         } else {
           json.add_member(obj, "additionalProperties", rule_to_json_schema(rule.rest, aliases, true))
@@ -162,9 +162,9 @@ fn rule_to_json_schema(rule: *const dcf.Rule, aliases: *const dcf.Alias, use_ref
     }
     _ => {
       json.add_member(obj, "type", json.push_string("integer"))
-      if rule.accepts == dcf.Type.Duration {
+      if rule.accepts == .Duration {
         json.add_member(obj, "x-dcf-unit", json.push_string("nanoseconds"))
-      } else if rule.accepts == dcf.Type.Size {
+      } else if rule.accepts == .Size {
         json.add_member(obj, "x-dcf-unit", json.push_string("bytes"))
       }
       if rule.min != nil {
@@ -223,7 +223,7 @@ pub fn schema_to_json_schema(rules: *const dcf.Schema) str in region out {
     json.add_member(doc, "properties", props)
     if req_count > 0 { json.add_member(doc, "required", req) }
     if rules.root.rest != nil {
-      if rules.root.rest.accepts == dcf.Type.Any {
+      if rules.root.rest.accepts == .Any {
         json.add_member(doc, "additionalProperties", json.push_bool(true))
       } else {
         json.add_member(doc, "additionalProperties", rule_to_json_schema(rules.root.rest, rules.aliases, true))

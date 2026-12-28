@@ -67,7 +67,7 @@ fn test_decode_with_schema() {
     testing.expect(settings.name == "chirp", "name")
     testing.expect(settings.port == 8080, "port default")
     testing.expect(settings.log, "log default")
-    testing.expect(settings.level == Level.Warn, "enum")
+    testing.expect(settings.level == .Warn, "enum")
     testing.expect(settings.ratio == 0.5, "f32")
     testing.expect(settings.offset == -128, "i8")
     testing.expect(settings.timeout_ns == 5000000000, "duration decoded to ns")
@@ -98,7 +98,7 @@ fn test_unknown_key() {
     settings := Settings{}
     failed := false
     dcf.read("nmae = \"x\"\n", nil, &settings, &problem) catch err {
-      failed = err == dcf.Err.Data
+      failed = err == .Data
     }
     testing.expect(failed, "a typo fails")
     testing.expect(problem.line == 1 && problem.column == 1, "at the key")
@@ -128,7 +128,7 @@ fn test_schema_needs_field() {
     settings := Settings{}
     failed := false
     dcf.read("", rules, &settings, &problem) catch err {
-      failed = err == dcf.Err.Schema
+      failed = err == .Schema
     }
     testing.expect(failed, "a rule with no field is a schema error")
   }
@@ -195,7 +195,7 @@ fn test_v03_constraints() {
     }
     failed := false
     dcf.check(bad_doc, rules, &problem) catch err {
-      failed = err == dcf.Err.Data
+      failed = err == .Data
     }
     testing.expect(failed, "item exceeds max")
     testing.expect(problem.path == "tags[1]", "item error path")
@@ -205,14 +205,14 @@ fn test_v03_constraints() {
     }
     failed = false
     dcf.check(bad_map, rules, &problem) catch err {
-      failed = err == dcf.Err.Data
+      failed = err == .Data
     }
     testing.expect(failed, "map value exceeds max")
     testing.expect(problem.path == "env.k", "map value error path")
-    expect_schema_err("tags: [string required]\n", dcf.Err.Schema, "required inside list fails")
-    expect_schema_err("env: map { string = x }\n", dcf.Err.Schema, "default inside map fails")
-    expect_schema_err("env: map [string]\n", dcf.Err.Syntax, "0.2 map brackets fail")
-    expect_schema_err("a?: u8 = 1\n", dcf.Err.Schema, "optional with default fails")
+    expect_schema_err("tags: [string required]\n", .Schema, "required inside list fails")
+    expect_schema_err("env: map { string = x }\n", .Schema, "default inside map fails")
+    expect_schema_err("env: map [string]\n", .Syntax, "0.2 map brackets fail")
+    expect_schema_err("a?: u8 = 1\n", .Schema, "optional with default fails")
   }
 }
 
@@ -455,7 +455,7 @@ fn test_any_and_raw_value_decode() {
     testing.expect(cfg.name == "demo", "name decoded")
     testing.expect(cfg.extra != nil && dcf.boolean(dcf.get(cfg.extra, "flag")), "extra decoded as *const dcf.Value")
     testing.expect(dcf.int64(dcf.get(cfg.extra, "count")) == 3, "extra.count decoded")
-    testing.expect(cfg.metadata != nil && cfg.metadata.kind == dcf.Kind.Table && cfg.metadata.count == 0, "any default decoded")
+    testing.expect(cfg.metadata != nil && cfg.metadata.kind == .Table && cfg.metadata.count == 0, "any default decoded")
   }
 }
 
@@ -561,7 +561,7 @@ fn test_ergonomic_parse_and_error() {
     testing.expect(cfg.db.host == "db.local", "parse<T> nested host")
     testing.expect(cfg.timeout.ns == 5000000000, "parse<T> duration")
     testing.expect(cfg.max_body.bytes == 10485760, "parse<T> size")
-    testing.expect(cfg.mode == SdkMode.prod, "parse<T> enum")
+    testing.expect(cfg.mode == .prod, "parse<T> enum")
     testing.expect(cfg.pair[0] == 1 && cfg.pair[1] == 2, "parse<T> array")
     testing.expect(cfg.note == nil, "parse<T> optional nil")
 
@@ -570,7 +570,7 @@ fn test_ergonomic_parse_and_error() {
     for {
       _ = dcf.parse<SdkConfig>("name = ok\nunknown_key = 1\n") catch err {
         case err {
-          dcf.Error.Data(p) => {
+          .Data(p) => {
             got_data_err = p.line == 2 && p.path == "unknown_key"
           }
           _ => {}
@@ -585,7 +585,7 @@ fn test_ergonomic_parse_and_error() {
     for {
       _ = dcf.parse<SdkConfig>("name = \"unterminated\n") catch err {
         case err {
-          dcf.Error.Syntax(p) => { got_syntax_err = p.line == 1 }
+          .Syntax(p) => { got_syntax_err = p.line == 1 }
           _ => {}
         }
         break
@@ -656,7 +656,7 @@ fn test_encode_and_schema_of_roundtrip() {
     testing.expect(round.ratio == 2.5, "encode roundtrip float")
     testing.expect(round.timeout.ns == 250000000, "encode roundtrip duration")
     testing.expect(round.max_body.bytes == 65536, "encode roundtrip size")
-    testing.expect(round.mode == SdkMode.staging, "encode roundtrip enum")
+    testing.expect(round.mode == .staging, "encode roundtrip enum")
     testing.expect(round.db.host == "127.0.0.1" && round.db.port == 5433, "encode roundtrip nested struct")
     testing.expect(round.tags.len == 2 && round.tags[1] == "with space", "encode roundtrip slice")
     testing.expect(round.pair[0] == -7 && round.pair[1] == 42, "encode roundtrip array")
@@ -697,7 +697,7 @@ fn test_general_unions_and_open_tables() {
       return
     }
     ing := dcf.get(r1, "ingress")
-    testing.expect(ing.kind == dcf.Kind.Table, "union table variant")
+    testing.expect(ing.kind == .Table, "union table variant")
     testing.expect(dcf.text(dcf.get(ing, "path")) == "/", "union table variant default filled")
     testing.expect(dcf.size_bytes(dcf.get(dcf.get(r1, "spec"), "storage")) == 10737418240, "open table extra key")
 
@@ -951,7 +951,7 @@ fn test_security_and_bug_regressions() {
     cnode.next = &cnode
     testing.expect((dcf.encode<CyclicNode>(cnode) catch "").len == 0, "encode cyclic pointer must fail")
     ek: [1]dcf.MapEntry<i32> = [dcf.MapEntry<i32>{ key: "", value: 1 }]
-    testing.expect((dcf.encode<EmptyKeyMap>(EmptyKeyMap{ m: ek[..] }) catch "").len == 0, "encode empty map key must fail")
+    testing.expect((dcf.encode<EmptyKeyMap>(.{ m: ek[..] }) catch "").len == 0, "encode empty map key must fail")
 
     // 10. Mutable []u8 decode clones bytes without aliasing parsed Value.text.
     mut_src := "buf = hello\n"
@@ -984,7 +984,7 @@ fn test_security_and_bug_regressions() {
       return
     }
     het_arr: [2]*const dcf.Value = [dcf.get(het_doc, "a"), dcf.get(het_doc, "b")]
-    het_enc := dcf.encode<MixedAnyListCfg>(MixedAnyListCfg{ items: het_arr[..] }) catch err {
+    het_enc := dcf.encode<MixedAnyListCfg>(.{ items: het_arr[..] }) catch err {
       testing.expect(false, dcf.format_error(err))
       return
     }

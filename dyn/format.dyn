@@ -334,7 +334,7 @@ fn fmt_emit_comments(f: *Formatter, key_line: usize, indent: usize, first: bool,
 // ------------------------------------------------------------ formatting data
 
 fn is_scalar_kind(k: dcf.Kind) bool {
-  return k != dcf.Kind.List && k != dcf.Kind.Table
+  return k != .List && k != .Table
 }
 
 fn can_inline_table(v: *const dcf.Value) bool {
@@ -346,7 +346,7 @@ fn can_inline_table(v: *const dcf.Value) bool {
   for m != nil {
     if dcf.value_from_use(m) || dcf.value_use_path(m).len > 0 { return false }
     if !is_scalar_kind(m.kind) { return false }
-    if m.kind == dcf.Kind.String && strings.contains(m.text, "\n") { return false }
+    if m.kind == .String && strings.contains(m.text, "\n") { return false }
     total += m.key.len + m.text.len + 6
     m = m.next
   }
@@ -360,7 +360,7 @@ fn can_inline_list(f: *const Formatter, v: *const dcf.Value) bool {
   item := v.first
   for item != nil {
     if !is_scalar_kind(item.kind) { return false }
-    if item.kind == dcf.Kind.String && strings.contains(item.text, "\n") { return false }
+    if item.kind == .String && strings.contains(item.text, "\n") { return false }
     if item.line > v.line && fmt_inline_comment(f, item.line).len > 0 { return false }
     if item.line > 1 && item.line > v.line && strings.starts_with(fmt_line_text(f, item.line - 1), "//") { return false }
     total += item.text.len + 3
@@ -447,7 +447,7 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize, out_last: *usize
     return
   }
   case v.kind {
-    dcf.Kind.String => {
+    .String => {
       safe_block := strings.contains(v.text, "\n") && !strings.contains(v.text, "\"\"\"") &&
         (v.text.len == 0 || v.text[v.text.len - 1] != '"')
       if safe_block {
@@ -458,14 +458,14 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize, out_last: *usize
         push_quoted(&f.output, v.text)
       }
     }
-    dcf.Kind.Bool => {
+    .Bool => {
       if v.boolean {
         fmt_put(f, "true")
       } else {
         fmt_put(f, "false")
       }
     }
-    dcf.Kind.List => {
+    .List => {
       if v.count == 0 {
         fmt_put(f, "[]")
         if out_last != nil { out_last.* = best }
@@ -508,7 +508,7 @@ fn fmt_value(f: *Formatter, v: *const dcf.Value, indent: usize, out_last: *usize
       fmt_indent(f, indent)
       fmt_put(f, "]")
     }
-    dcf.Kind.Table => {
+    .Table => {
       if !fmt_table_has_own(v) {
         fmt_put(f, "{}")
         if out_last != nil { out_last.* = best }
@@ -640,7 +640,7 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
     fmt_indent(f, indent)
     push_key_text(&f.output, mv.key)
     m_up := dcf.value_use_path(mv)
-    if mv.kind == dcf.Kind.Table && m_up.len == 0 {
+    if mv.kind == .Table && m_up.len == 0 {
       if !fmt_table_has_own(mv) {
         close_empty: usize = 0
         first_tail := fmt_block_tail_range(f, mv.key_line, mv.key_line, false, &close_empty)
@@ -672,7 +672,7 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
       sub: usize = 0
       fmt_value(f, mv, indent, &sub)
       if sub > best { best = sub }
-      if m_up.len > 0 || is_scalar_kind(mv.kind) || (mv.kind == dcf.Kind.List && can_inline_list(f, mv)) {
+      if m_up.len > 0 || is_scalar_kind(mv.kind) || (mv.kind == .List && can_inline_list(f, mv)) {
         ic := fmt_inline_comment(f, mv.key_line)
         if ic.len > 0 {
           fmt_put(f, " ")
@@ -811,13 +811,13 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
     choice := rule.one_of.first
     for choice != nil {
       if choice != rule.one_of.first { fmt_put(f, " | ") }
-      if choice.kind == dcf.Kind.String {
+      if choice.kind == .String {
         if rule.one_of.count > 1 && choice_bareable(choice.text, aliases) {
           fmt_put(f, choice.text)
         } else {
           push_quoted(&f.output, choice.text)
         }
-      } else if choice.kind == dcf.Kind.Bool {
+      } else if choice.kind == .Bool {
         if choice.boolean {
           fmt_put(f, "true")
         } else {
@@ -832,7 +832,7 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
     return
   }
   case rule.accepts {
-    dcf.Type.Table => {
+    .Table => {
       r_uses := dcf.rule_uses(rule)
       has_own := r_uses != nil || (rule.rest != nil && !dcf.rule_from_use(rule.rest))
       chk := rule.fields
@@ -853,7 +853,7 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
       fmt_indent(f, indent)
       fmt_put(f, "}")
     }
-    dcf.Type.Union => {
+    .Union => {
       v := rule.variants
       for v != nil {
         if v != rule.variants { fmt_put(f, " | ") }
@@ -864,13 +864,13 @@ fn fmt_rule_type(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Alias
         v = v.next
       }
     }
-    dcf.Type.List => {
+    .List => {
       fmt_put(f, "[")
       fmt_rule_type(f, rule.item, aliases, indent, true, nil)
       fmt_rule_limits(f, rule.item, aliases, true)
       fmt_put(f, "]")
     }
-    dcf.Type.Map => {
+    .Map => {
       fmt_put(f, "map ")
       if rule.key_rule != nil {
         fmt_put(f, "(")
@@ -909,7 +909,7 @@ fn fmt_rule_limits(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Ali
     fmt_put(f, " max ")
     fmt_put(f, rule.max.text)
   }
-  if rule.format != dcf.Format.None && rule.format != alias_fmt {
+  if rule.format != .None && rule.format != alias_fmt {
     fmt_put(f, " format ")
     fmt_put(f, dcf.format_name(rule.format))
   }
@@ -923,7 +923,7 @@ fn fmt_schema_rest(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Ali
   last_line: usize = 0
   fmt_rule_type(f, rule, aliases, indent, true, &last_line)
   fmt_rule_limits(f, rule, aliases, true)
-  if (rule.accepts != dcf.Type.Table && rule.accepts != dcf.Type.Union) || dcf.rule_use_path(rule).len > 0 || dcf.rule_alias_name(rule).len > 0 {
+  if (rule.accepts != .Table && rule.accepts != .Union) || dcf.rule_use_path(rule).len > 0 || dcf.rule_alias_name(rule).len > 0 {
     ic := fmt_inline_comment(f, rule.line)
     if ic.len > 0 {
       fmt_put(f, " ")
@@ -948,7 +948,7 @@ fn fmt_schema_rule(f: *Formatter, rule: *const dcf.Rule, aliases: *const dcf.Ali
     push_value_text(&f.output, rule.default)
   }
   fmt_rule_limits(f, rule, aliases, true)
-  if (rule.accepts != dcf.Type.Table && rule.accepts != dcf.Type.Union) || dcf.rule_use_path(rule).len > 0 || dcf.rule_alias_name(rule).len > 0 {
+  if (rule.accepts != .Table && rule.accepts != .Union) || dcf.rule_use_path(rule).len > 0 || dcf.rule_alias_name(rule).len > 0 {
     ic := fmt_inline_comment(f, rule.line)
     if ic.len > 0 {
       fmt_put(f, " ")
@@ -1064,7 +1064,7 @@ fn fmt_schema_table_items(f: *Formatter, table: *const dcf.Rule, own_aliases: *c
       fmt_rule_type(f, al.rule, all_aliases, indent, keep_ref, &sub)
       if sub > last_line { last_line = sub }
       fmt_rule_limits(f, al.rule, all_aliases, keep_ref)
-      if (al.rule.accepts != dcf.Type.Table && al.rule.accepts != dcf.Type.Union) || dcf.rule_use_path(al.rule).len > 0 || keep_ref {
+      if (al.rule.accepts != .Table && al.rule.accepts != .Union) || dcf.rule_use_path(al.rule).len > 0 || keep_ref {
         ic := fmt_inline_comment(f, al.line)
         if ic.len > 0 {
           fmt_put(f, " ")

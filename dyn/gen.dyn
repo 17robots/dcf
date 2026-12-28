@@ -273,31 +273,31 @@ fn gen_emit_schema_indent(out: *strings.Builder, spaces: usize) in region {
 
 fn gen_emit_schema_val(out: *strings.Builder, v: *const dcf.Value) in region {
   case v.kind {
-    dcf.Kind.String => {
+    .String => {
       if bareable(v.text) {
         strings.push(out, v.text)
       } else {
         push_quoted(out, v.text)
       }
     }
-    dcf.Kind.Bool => {
+    .Bool => {
       if v.boolean {
         strings.push(out, "true")
       } else {
         strings.push(out, "false")
       }
     }
-    dcf.Kind.Integer => {
+    .Integer => {
       if v.negative {
         strings.push_format(out, "-{}", v.magnitude)
       } else {
         strings.push_format(out, "{}", v.magnitude)
       }
     }
-    dcf.Kind.Float => { strings.push(out, v.text) }
-    dcf.Kind.Duration => { strings.push(out, v.text) }
-    dcf.Kind.Size => { strings.push(out, v.text) }
-    dcf.Kind.List => {
+    .Float => { strings.push(out, v.text) }
+    .Duration => { strings.push(out, v.text) }
+    .Size => { strings.push(out, v.text) }
+    .List => {
       strings.push(out, "[")
       it := v.first
       first := true
@@ -309,7 +309,7 @@ fn gen_emit_schema_val(out: *strings.Builder, v: *const dcf.Value) in region {
       }
       strings.push(out, "]")
     }
-    dcf.Kind.Table => {
+    .Table => {
       strings.push(out, "{")
       m := v.first
       first := true
@@ -323,7 +323,7 @@ fn gen_emit_schema_val(out: *strings.Builder, v: *const dcf.Value) in region {
       }
       strings.push(out, "}")
     }
-    dcf.Kind.Missing => { strings.push(out, "{}") }
+    .Missing => { strings.push(out, "{}") }
   }
 }
 
@@ -356,7 +356,7 @@ fn gen_emit_schema_type(out: *strings.Builder, r: *const dcf.Rule, aliases: *con
       strings.push(out, " max ")
       gen_emit_schema_val(out, r.max)
     }
-    if r.format != dcf.Format.None && r.format != alias_fmt {
+    if r.format != .None && r.format != alias_fmt {
       strings.push(out, " format ")
       strings.push(out, dcf.format_name(r.format))
     }
@@ -369,7 +369,7 @@ fn gen_emit_schema_type(out: *strings.Builder, r: *const dcf.Rule, aliases: *con
     for it != nil {
       if !first { strings.push(out, " | ") }
       first = false
-      if it.kind == dcf.Kind.String {
+      if it.kind == .String {
         if !single_choice && choice_bareable(it.text, aliases) {
           strings.push(out, it.text)
         } else {
@@ -387,12 +387,12 @@ fn gen_emit_schema_type(out: *strings.Builder, r: *const dcf.Rule, aliases: *con
     return
   }
   case r.accepts {
-    dcf.Type.List => {
+    .List => {
       strings.push(out, "[")
       gen_emit_schema_type(out, r.item, aliases, indent, false, true, depth + 1)
       strings.push(out, "]")
     }
-    dcf.Type.Map => {
+    .Map => {
       strings.push(out, "map ")
       if r.key_rule != nil {
         strings.push(out, "(")
@@ -403,7 +403,7 @@ fn gen_emit_schema_type(out: *strings.Builder, r: *const dcf.Rule, aliases: *con
       gen_emit_schema_type(out, r.value, aliases, indent, false, true, depth + 1)
       strings.push(out, " }")
     }
-    dcf.Type.Table => {
+    .Table => {
       if r.fields == nil && r.rest == nil {
         strings.push(out, "{}")
       } else {
@@ -413,7 +413,7 @@ fn gen_emit_schema_type(out: *strings.Builder, r: *const dcf.Rule, aliases: *con
         strings.push(out, "}")
       }
     }
-    dcf.Type.Union => {
+    .Union => {
       v := r.variants
       first := true
       for v != nil {
@@ -439,7 +439,7 @@ fn gen_emit_schema_type(out: *strings.Builder, r: *const dcf.Rule, aliases: *con
     strings.push(out, " max ")
     gen_emit_schema_val(out, r.max)
   }
-  if r.format != dcf.Format.None {
+  if r.format != .None {
     strings.push(out, " format ")
     strings.push(out, dcf.format_name(r.format))
   }
@@ -467,18 +467,18 @@ fn gen_emit_schema_fields(out: *strings.Builder, fields: *const dcf.Rule, rest: 
 fn gen_count_rules_depth(r: *const dcf.Rule, depth: usize) usize {
   if r == nil || depth > MaxGenDepth { return 0 }
   total: usize = 1
-  if r.accepts == dcf.Type.Table {
+  if r.accepts == .Table {
     f := r.fields
     for f != nil {
       total += gen_count_rules_depth(f, depth + 1)
       f = f.next
     }
     if r.rest != nil { total += gen_count_rules_depth(r.rest, depth + 1) }
-  } else if r.accepts == dcf.Type.List && r.item != nil {
+  } else if r.accepts == .List && r.item != nil {
     total += gen_count_rules_depth(r.item, depth + 1)
-  } else if r.accepts == dcf.Type.Map && r.value != nil {
+  } else if r.accepts == .Map && r.value != nil {
     total += gen_count_rules_depth(r.value, depth + 1)
-  } else if r.accepts == dcf.Type.Union {
+  } else if r.accepts == .Union {
     v := r.variants
     for v != nil {
       total += gen_count_rules_depth(v, depth + 1)
@@ -571,20 +571,20 @@ fn gen_alias_put(head: **GenAliasEntry, alias_name: str, emitted_name: str) in r
 }
 
 fn gen_choice_label(it: *const dcf.Value) str in region {
-  if it.kind == dcf.Kind.Bool {
+  if it.kind == .Bool {
     if it.boolean { return "true" }
     return "false"
   }
-  if it.kind == dcf.Kind.Integer && it.negative { return strings.format("neg_{}", it.magnitude) }
+  if it.kind == .Integer && it.negative { return strings.format("neg_{}", it.magnitude) }
   return it.text
 }
 
 fn gen_is_unsigned_type(t: dcf.Type) bool {
-  return t == dcf.Type.U8 || t == dcf.Type.U16 || t == dcf.Type.U32 || t == dcf.Type.U64
+  return t == .U8 || t == .U16 || t == .U32 || t == .U64
 }
 
 fn gen_union_variant_tag_rule(variant: *const dcf.Rule, tag_key: str) *const dcf.Rule {
-  if variant.accepts != dcf.Type.Table || tag_key.len == 0 { return nil }
+  if variant.accepts != .Table || tag_key.len == 0 { return nil }
   f := variant.fields
   for f != nil {
     if f.name == tag_key && f.one_of != nil && f.one_of.first != nil { return f }
@@ -597,7 +597,7 @@ fn gen_union_variant_tag_rule(variant: *const dcf.Rule, tag_key: str) *const dcf
 fn gen_union_variant_tag(variant: *const dcf.Rule, tag_key: str) str {
   f := gen_union_variant_tag_rule(variant, tag_key)
   if f != nil {
-    if f.one_of.first.kind == dcf.Kind.Bool {
+    if f.one_of.first.kind == .Bool {
       if f.one_of.first.boolean { return "true" }
       return "false"
     }
@@ -607,7 +607,7 @@ fn gen_union_variant_tag(variant: *const dcf.Rule, tag_key: str) str {
 }
 
 fn gen_variant_has_payload(variant: *const dcf.Rule, tag_key: str) bool {
-  if variant.accepts != dcf.Type.Table { return true }
+  if variant.accepts != .Table { return true }
   f := variant.fields
   for f != nil {
     if f.name != tag_key { return true }
@@ -629,25 +629,25 @@ fn dyn_gen_needs_region_depth(r: *const dcf.Rule, skip_key: str, depth: usize) b
   if r == nil || depth > MaxGenDepth { return false }
   if r.one_of != nil { return false }
   case r.accepts {
-    dcf.Type.List, dcf.Type.Map => return true
-    dcf.Type.Table => {
+    .List, .Map => return true
+    .Table => {
       f := r.fields
       for f != nil {
         if skip_key.len > 0 && f.name == skip_key {
           f = f.next
           continue
         }
-        if f.optional && f.accepts != dcf.Type.Any { return true }
+        if f.optional && f.accepts != .Any { return true }
         if dyn_gen_needs_region_depth(f, "", depth + 1) { return true }
         f = f.next
       }
       return false
     }
-    dcf.Type.Union => {
+    .Union => {
       tkey := dcf.rule_tag_key(r)
       v := r.variants
       for v != nil {
-        if v.accepts != dcf.Type.Table {
+        if v.accepts != .Table {
           if dyn_gen_needs_region_depth(v, "", depth + 1) { return true }
         } else if gen_variant_has_payload(v, tkey) && dyn_gen_needs_region_depth(v, tkey, depth + 1) {
           return true
@@ -667,33 +667,33 @@ fn dyn_gen_needs_region(r: *const dcf.Rule, skip_key: str) bool {
 fn dyn_gen_type_for_rule(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
   if r.one_of != nil { return dyn_gen_choice_enum(g, r, hint) }
   case r.accepts {
-    dcf.Type.String => return "str"
-    dcf.Type.Bool => return "bool"
-    dcf.Type.I8 => return "i8"
-    dcf.Type.I16 => return "i16"
-    dcf.Type.I32 => return "i32"
-    dcf.Type.I64 => return "i64"
-    dcf.Type.U8 => return "u8"
-    dcf.Type.U16 => return "u16"
-    dcf.Type.U32 => return "u32"
-    dcf.Type.U64 => return "u64"
-    dcf.Type.F32 => return "f32"
-    dcf.Type.F64 => return "f64"
-    dcf.Type.Duration => return "dcf.Duration"
-    dcf.Type.Size => return "dcf.Size"
-    dcf.Type.Any => return "*const dcf.Value"
-    dcf.Type.List => {
+    .String => return "str"
+    .Bool => return "bool"
+    .I8 => return "i8"
+    .I16 => return "i16"
+    .I32 => return "i32"
+    .I64 => return "i64"
+    .U8 => return "u8"
+    .U16 => return "u16"
+    .U32 => return "u32"
+    .U64 => return "u64"
+    .F32 => return "f32"
+    .F64 => return "f64"
+    .Duration => return "dcf.Duration"
+    .Size => return "dcf.Size"
+    .Any => return "*const dcf.Value"
+    .List => {
       item_hint := strings.format("{}Item", hint)
       item_t := dyn_gen_type_for_rule(g, r.item, item_hint)
       return strings.format("[]{}", item_t)
     }
-    dcf.Type.Map => {
+    .Map => {
       val_hint := strings.format("{}Value", hint)
       val_t := dyn_gen_type_for_rule(g, r.value, val_hint)
       return strings.format("[]dcf.MapEntry<{}>", val_t)
     }
-    dcf.Type.Table => return dyn_gen_table_struct(g, r, hint, "")
-    dcf.Type.Union => return dyn_gen_union_enum(g, r, hint)
+    .Table => return dyn_gen_table_struct(g, r, hint, "")
+    .Union => return dyn_gen_union_enum(g, r, hint)
   }
 }
 
@@ -720,18 +720,18 @@ fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region 
   strings.push_format(&fn_body, "fn {}(v: *const dcf.Value) {} {{\n", fn_name, enum_name)
   is_unsigned := gen_is_unsigned_type(r.accepts)
   case first_kind {
-    dcf.Kind.String => { strings.push(&fn_body, "  s := dcf.text(v)\n") }
-    dcf.Kind.Bool => { strings.push(&fn_body, "  b := dcf.boolean(v)\n") }
-    dcf.Kind.Integer => {
+    .String => { strings.push(&fn_body, "  s := dcf.text(v)\n") }
+    .Bool => { strings.push(&fn_body, "  b := dcf.boolean(v)\n") }
+    .Integer => {
       if is_unsigned {
         strings.push(&fn_body, "  n := dcf.uint64(v)\n")
       } else {
         strings.push(&fn_body, "  n := dcf.int64(v)\n")
       }
     }
-    dcf.Kind.Float => { strings.push(&fn_body, "  f := dcf.float64(v)\n") }
-    dcf.Kind.Duration => { strings.push(&fn_body, "  d := dcf.duration_ns(v)\n") }
-    dcf.Kind.Size => { strings.push(&fn_body, "  sz := dcf.size_bytes(v)\n") }
+    .Float => { strings.push(&fn_body, "  f := dcf.float64(v)\n") }
+    .Duration => { strings.push(&fn_body, "  d := dcf.duration_ns(v)\n") }
+    .Size => { strings.push(&fn_body, "  sz := dcf.size_bytes(v)\n") }
     _ => { strings.push(&fn_body, "  s := dcf.text(v)\n") }
   }
 
@@ -748,19 +748,19 @@ fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region 
     strings.push(&g.types_out, vname)
     strings.push(&g.types_out, ",\n")
     case first_kind {
-      dcf.Kind.String => {
+      .String => {
         strings.push(&fn_body, "  if s == ")
         gen_push_escaped_string(&fn_body, it.text)
         strings.push_format(&fn_body, " {{ return {}.{} }}\n", enum_name, vname)
       }
-      dcf.Kind.Bool => {
+      .Bool => {
         if it.boolean {
           strings.push_format(&fn_body, "  if b {{ return {}.{} }}\n", enum_name, vname)
         } else {
           strings.push_format(&fn_body, "  if !b {{ return {}.{} }}\n", enum_name, vname)
         }
       }
-      dcf.Kind.Integer => {
+      .Integer => {
         if is_unsigned {
           strings.push_format(&fn_body, "  if n == {} {{ return {}.{} }}\n", it.magnitude, enum_name, vname)
         } else if it.negative && it.magnitude == 0x8000000000000000 {
@@ -769,13 +769,13 @@ fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region 
           strings.push_format(&fn_body, "  if n == {} {{ return {}.{} }}\n", it.text, enum_name, vname)
         }
       }
-      dcf.Kind.Float => {
+      .Float => {
         strings.push_format(&fn_body, "  if f == {} {{ return {}.{} }}\n", it.text, enum_name, vname)
       }
-      dcf.Kind.Duration => {
+      .Duration => {
         strings.push_format(&fn_body, "  if d == {} {{ return {}.{} }}\n", it.magnitude, enum_name, vname)
       }
-      dcf.Kind.Size => {
+      .Size => {
         strings.push_format(&fn_body, "  if sz == {} {{ return {}.{} }}\n", it.magnitude, enum_name, vname)
       }
       _ => {
@@ -794,17 +794,17 @@ fn dyn_gen_choice_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region 
 
 fn dyn_variant_kind_cond(accepts: dcf.Type, has_int_variant: bool) str {
   case accepts {
-    dcf.Type.String => return "k == dcf.Kind.String"
-    dcf.Type.Bool => return "k == dcf.Kind.Bool"
-    dcf.Type.F32, dcf.Type.F64 => {
+    .String => return "k == dcf.Kind.String"
+    .Bool => return "k == dcf.Kind.Bool"
+    .F32, .F64 => {
       if has_int_variant { return "k == dcf.Kind.Float" }
       return "k == dcf.Kind.Float || k == dcf.Kind.Integer"
     }
-    dcf.Type.Duration => return "k == dcf.Kind.Duration"
-    dcf.Type.Size => return "k == dcf.Kind.Size"
-    dcf.Type.List => return "k == dcf.Kind.List"
-    dcf.Type.Table, dcf.Type.Map => return "k == dcf.Kind.Table"
-    dcf.Type.Any => return "true"
+    .Duration => return "k == dcf.Kind.Duration"
+    .Size => return "k == dcf.Kind.Size"
+    .List => return "k == dcf.Kind.List"
+    .Table, .Map => return "k == dcf.Kind.Table"
+    .Any => return "true"
     _ => return "k == dcf.Kind.Integer"
   }
 }
@@ -818,19 +818,19 @@ fn dyn_union_tag_cond(tag_rule: *const dcf.Rule) str in region {
     if !first { strings.push(&b, " || ") }
     first = false
     case c.kind {
-      dcf.Kind.String => {
+      .String => {
         strings.push(&b, "(tv.kind == dcf.Kind.String && dcf.text(tv) == ")
         gen_push_escaped_string(&b, c.text)
         strings.push(&b, ")")
       }
-      dcf.Kind.Bool => {
+      .Bool => {
         if c.boolean {
           strings.push(&b, "(tv.kind == dcf.Kind.Bool && dcf.boolean(tv))")
         } else {
           strings.push(&b, "(tv.kind == dcf.Kind.Bool && !dcf.boolean(tv))")
         }
       }
-      dcf.Kind.Integer => {
+      .Integer => {
         if is_unsigned {
           strings.push_format(&b, "(tv.kind == dcf.Kind.Integer && dcf.uint64(tv) == {})", c.magnitude)
         } else if c.negative && c.magnitude == 0x8000000000000000 {
@@ -839,13 +839,13 @@ fn dyn_union_tag_cond(tag_rule: *const dcf.Rule) str in region {
           strings.push_format(&b, "(tv.kind == dcf.Kind.Integer && dcf.int64(tv) == {})", c.text)
         }
       }
-      dcf.Kind.Float => {
+      .Float => {
         strings.push_format(&b, "((tv.kind == dcf.Kind.Float || tv.kind == dcf.Kind.Integer) && dcf.float64(tv) == {})", c.text)
       }
-      dcf.Kind.Duration => {
+      .Duration => {
         strings.push_format(&b, "(tv.kind == dcf.Kind.Duration && dcf.duration_ns(tv) == {})", c.magnitude)
       }
-      dcf.Kind.Size => {
+      .Size => {
         strings.push_format(&b, "(tv.kind == dcf.Kind.Size && dcf.size_bytes(tv) == {})", c.magnitude)
       }
       _ => { strings.push(&b, "false") }
@@ -884,8 +884,8 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
     has_int := false
     vc := r.variants
     for vc != nil {
-      if vc.accepts == dcf.Type.I8 || vc.accepts == dcf.Type.I16 || vc.accepts == dcf.Type.I32 || vc.accepts == dcf.Type.I64 ||
-        vc.accepts == dcf.Type.U8 || vc.accepts == dcf.Type.U16 || vc.accepts == dcf.Type.U32 || vc.accepts == dcf.Type.U64 {
+      if vc.accepts == .I8 || vc.accepts == .I16 || vc.accepts == .I32 || vc.accepts == .I64 ||
+        vc.accepts == .U8 || vc.accepts == .U16 || vc.accepts == .U32 || vc.accepts == .U64 {
         has_int = true
       }
       vc = vc.next
@@ -910,7 +910,7 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
         strings.push_format(&fb, "  return {}.{}({})\n", enum_name, vname, tmp_var)
         fallback_ret = strings.text(&fb)
       }
-      if v.accepts == dcf.Type.Any {
+      if v.accepts == .Any {
         strings.push_format(&any_body, "  {}: {}\n", tmp_var, vtype)
         dyn_gen_value_expr(g, v, vtype, "v", &any_body, "  ", tmp_var, vidx * 16)
         strings.push_format(&any_body, "  return {}.{}({})\n", enum_name, vname, tmp_var)
@@ -942,10 +942,10 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
   has_int := false
   vc := r.variants
   for vc != nil {
-    if vc.accepts != dcf.Type.Table {
+    if vc.accepts != .Table {
       has_non_table = true
-      if vc.accepts == dcf.Type.I8 || vc.accepts == dcf.Type.I16 || vc.accepts == dcf.Type.I32 || vc.accepts == dcf.Type.I64 ||
-        vc.accepts == dcf.Type.U8 || vc.accepts == dcf.Type.U16 || vc.accepts == dcf.Type.U32 || vc.accepts == dcf.Type.U64 {
+      if vc.accepts == .I8 || vc.accepts == .I16 || vc.accepts == .I32 || vc.accepts == .I64 ||
+        vc.accepts == .U8 || vc.accepts == .U16 || vc.accepts == .U32 || vc.accepts == .U64 {
         has_int = true
       }
     }
@@ -963,7 +963,7 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
   v := r.variants
   vidx: usize = 0
   for v != nil {
-    if v.accepts != dcf.Type.Table {
+    if v.accepts != .Table {
       vaname := dcf.rule_alias_name(v)
       raw_vname := vaname
       if raw_vname.len == 0 { raw_vname = dcf.type_name(v.accepts) }
@@ -972,7 +972,7 @@ fn dyn_gen_union_enum(g: *DynGen, r: *const dcf.Rule, hint: str) str in region {
       vtype := dyn_gen_type_for_rule(g, v, vhint)
       strings.push_format(&enum_def, "  {}({}),\n", vname, vtype)
       tmp_var := strings.format("u_{}", vidx)
-      if v.accepts == dcf.Type.Any {
+      if v.accepts == .Any {
         strings.push_format(&any_body, "  {}: {}\n", tmp_var, vtype)
         dyn_gen_value_expr(g, v, vtype, "v", &any_body, "  ", tmp_var, vidx * 16)
         strings.push_format(&any_body, "  return {}.{}({})\n", enum_name, vname, tmp_var)
@@ -1053,24 +1053,24 @@ fn dyn_gen_value_expr(g: *DynGen, r: *const dcf.Rule, type_name: str, val_expr: 
     return
   }
   case r.accepts {
-    dcf.Type.String => { strings.push_format(out, "{}{} = dcf.text({})\n", indent, target_var, val_expr) }
-    dcf.Type.Bool => { strings.push_format(out, "{}{} = dcf.boolean({})\n", indent, target_var, val_expr) }
-    dcf.Type.I8 => { strings.push_format(out, "{}{} = #cast(i8, dcf.int64({}))\n", indent, target_var, val_expr) }
-    dcf.Type.I16 => { strings.push_format(out, "{}{} = #cast(i16, dcf.int64({}))\n", indent, target_var, val_expr) }
-    dcf.Type.I32 => { strings.push_format(out, "{}{} = #cast(i32, dcf.int64({}))\n", indent, target_var, val_expr) }
-    dcf.Type.I64 => { strings.push_format(out, "{}{} = dcf.int64({})\n", indent, target_var, val_expr) }
-    dcf.Type.U8 => { strings.push_format(out, "{}{} = #cast(u8, dcf.uint64({}))\n", indent, target_var, val_expr) }
-    dcf.Type.U16 => { strings.push_format(out, "{}{} = #cast(u16, dcf.uint64({}))\n", indent, target_var, val_expr) }
-    dcf.Type.U32 => { strings.push_format(out, "{}{} = #cast(u32, dcf.uint64({}))\n", indent, target_var, val_expr) }
-    dcf.Type.U64 => { strings.push_format(out, "{}{} = dcf.uint64({})\n", indent, target_var, val_expr) }
-    dcf.Type.F32 => { strings.push_format(out, "{}{} = #cast(f32, dcf.float64({}))\n", indent, target_var, val_expr) }
-    dcf.Type.F64 => { strings.push_format(out, "{}{} = dcf.float64({})\n", indent, target_var, val_expr) }
-    dcf.Type.Duration => { strings.push_format(out, "{}{} = dcf.Duration{{ ns: dcf.duration_ns({}) }}\n", indent, target_var, val_expr) }
-    dcf.Type.Size => { strings.push_format(out, "{}{} = dcf.Size{{ bytes: dcf.size_bytes({}) }}\n", indent, target_var, val_expr) }
-    dcf.Type.Any => { strings.push_format(out, "{}{} = {}\n", indent, target_var, val_expr) }
-    dcf.Type.Table => { strings.push_format(out, "{}{} = decode_struct_{}({})\n", indent, target_var, gen_snake(type_name), val_expr) }
-    dcf.Type.Union => { strings.push_format(out, "{}{} = decode_union_{}({})\n", indent, target_var, gen_snake(type_name), val_expr) }
-    dcf.Type.List => {
+    .String => { strings.push_format(out, "{}{} = dcf.text({})\n", indent, target_var, val_expr) }
+    .Bool => { strings.push_format(out, "{}{} = dcf.boolean({})\n", indent, target_var, val_expr) }
+    .I8 => { strings.push_format(out, "{}{} = #cast(i8, dcf.int64({}))\n", indent, target_var, val_expr) }
+    .I16 => { strings.push_format(out, "{}{} = #cast(i16, dcf.int64({}))\n", indent, target_var, val_expr) }
+    .I32 => { strings.push_format(out, "{}{} = #cast(i32, dcf.int64({}))\n", indent, target_var, val_expr) }
+    .I64 => { strings.push_format(out, "{}{} = dcf.int64({})\n", indent, target_var, val_expr) }
+    .U8 => { strings.push_format(out, "{}{} = #cast(u8, dcf.uint64({}))\n", indent, target_var, val_expr) }
+    .U16 => { strings.push_format(out, "{}{} = #cast(u16, dcf.uint64({}))\n", indent, target_var, val_expr) }
+    .U32 => { strings.push_format(out, "{}{} = #cast(u32, dcf.uint64({}))\n", indent, target_var, val_expr) }
+    .U64 => { strings.push_format(out, "{}{} = dcf.uint64({})\n", indent, target_var, val_expr) }
+    .F32 => { strings.push_format(out, "{}{} = #cast(f32, dcf.float64({}))\n", indent, target_var, val_expr) }
+    .F64 => { strings.push_format(out, "{}{} = dcf.float64({})\n", indent, target_var, val_expr) }
+    .Duration => { strings.push_format(out, "{}{} = dcf.Duration{{ ns: dcf.duration_ns({}) }}\n", indent, target_var, val_expr) }
+    .Size => { strings.push_format(out, "{}{} = dcf.Size{{ bytes: dcf.size_bytes({}) }}\n", indent, target_var, val_expr) }
+    .Any => { strings.push_format(out, "{}{} = {}\n", indent, target_var, val_expr) }
+    .Table => { strings.push_format(out, "{}{} = decode_struct_{}({})\n", indent, target_var, gen_snake(type_name), val_expr) }
+    .Union => { strings.push_format(out, "{}{} = decode_union_{}({})\n", indent, target_var, gen_snake(type_name), val_expr) }
+    .List => {
       // type_name is "[]ElemType"
       elem_t := type_name[2..]
       cnt := strings.format("n_{}", depth)
@@ -1090,7 +1090,7 @@ fn dyn_gen_value_expr(g: *DynGen, r: *const dcf.Rule, type_name: str, val_expr: 
       strings.push_format(out, "{}}}\n", indent)
       strings.push_format(out, "{}{} = {}\n", indent, target_var, slc)
     }
-    dcf.Type.Map => {
+    .Map => {
       // type_name is "[]dcf.MapEntry<ValType>"
       val_t := type_name[15..type_name.len - 1]
       cnt := strings.format("n_{}", depth)
@@ -1156,12 +1156,12 @@ fn dyn_gen_table_struct(g: *DynGen, r: *const dcf.Rule, hint: str, skip_key: str
       continue
     }
     fname := gen_alloc_name(&fnames, gen_dyn_ident(f.name))
-    needs_hint := f.one_of != nil || f.accepts == dcf.Type.List || f.accepts == dcf.Type.Map || f.accepts == dcf.Type.Table || f.accepts == dcf.Type.Union
+    needs_hint := f.one_of != nil || f.accepts == .List || f.accepts == .Map || f.accepts == .Table || f.accepts == .Union
     fhint: str = ""
     if needs_hint { fhint = strings.format("{}{}", struct_name, gen_pascal(f.name)) }
     ftype := dyn_gen_type_for_rule(g, f, fhint)
     gen_doc_lines_dyn(&struct_def, f.doc, "  ")
-    is_opt_ptr := f.optional && f.accepts != dcf.Type.Any
+    is_opt_ptr := f.optional && f.accepts != .Any
     if is_opt_ptr {
       strings.push_format(&struct_def, "  {}: *const {},\n", fname, ftype)
     } else {
@@ -1285,25 +1285,25 @@ nocopy struct CGen {
 fn c_gen_type_for_rule(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
   if r.one_of != nil { return c_gen_choice_enum(g, r, hint) }
   case r.accepts {
-    dcf.Type.String => return "const char *"
-    dcf.Type.Bool => return "int"
-    dcf.Type.I8 => return "int8_t"
-    dcf.Type.I16 => return "int16_t"
-    dcf.Type.I32 => return "int32_t"
-    dcf.Type.I64 => return "int64_t"
-    dcf.Type.U8 => return "uint8_t"
-    dcf.Type.U16 => return "uint16_t"
-    dcf.Type.U32 => return "uint32_t"
-    dcf.Type.U64 => return "uint64_t"
-    dcf.Type.F32 => return "float"
-    dcf.Type.F64 => return "double"
-    dcf.Type.Duration => return "uint64_t"
-    dcf.Type.Size => return "uint64_t"
-    dcf.Type.Any => return "const dcf_value *"
-    dcf.Type.List => return c_gen_list_type(g, r, hint)
-    dcf.Type.Map => return c_gen_map_type(g, r, hint)
-    dcf.Type.Table => return c_gen_table_struct(g, r, hint, "", false)
-    dcf.Type.Union => return c_gen_union_struct(g, r, hint)
+    .String => return "const char *"
+    .Bool => return "int"
+    .I8 => return "int8_t"
+    .I16 => return "int16_t"
+    .I32 => return "int32_t"
+    .I64 => return "int64_t"
+    .U8 => return "uint8_t"
+    .U16 => return "uint16_t"
+    .U32 => return "uint32_t"
+    .U64 => return "uint64_t"
+    .F32 => return "float"
+    .F64 => return "double"
+    .Duration => return "uint64_t"
+    .Size => return "uint64_t"
+    .Any => return "const dcf_value *"
+    .List => return c_gen_list_type(g, r, hint)
+    .Map => return c_gen_map_type(g, r, hint)
+    .Table => return c_gen_table_struct(g, r, hint, "", false)
+    .Union => return c_gen_union_struct(g, r, hint)
   }
 }
 
@@ -1311,9 +1311,9 @@ fn c_gen_needs_free_depth(r: *const dcf.Rule, depth: usize) bool {
   if r == nil || depth > MaxGenDepth { return false }
   if r.one_of != nil { return false }
   case r.accepts {
-    dcf.Type.List => return true
-    dcf.Type.Map => return true
-    dcf.Type.Table => {
+    .List => return true
+    .Map => return true
+    .Table => {
       f := r.fields
       for f != nil {
         if c_gen_needs_free_depth(f, depth + 1) { return true }
@@ -1321,7 +1321,7 @@ fn c_gen_needs_free_depth(r: *const dcf.Rule, depth: usize) bool {
       }
       return false
     }
-    dcf.Type.Union => {
+    .Union => {
       v := r.variants
       for v != nil {
         if c_gen_needs_free_depth(v, depth + 1) { return true }
@@ -1360,18 +1360,18 @@ fn c_gen_choice_enum(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
   strings.push_format(&fn_body, "static inline {} {}_decode(const dcf_value *v) {{\n", enum_name, enum_name)
   is_unsigned := gen_is_unsigned_type(r.accepts)
   case first_kind {
-    dcf.Kind.String => { strings.push(&fn_body, "  size_t slen = 0;\n  const char *s = dcf_string(v, &slen);\n") }
-    dcf.Kind.Bool => { strings.push(&fn_body, "  int b = dcf_bool(v);\n") }
-    dcf.Kind.Integer => {
+    .String => { strings.push(&fn_body, "  size_t slen = 0;\n  const char *s = dcf_string(v, &slen);\n") }
+    .Bool => { strings.push(&fn_body, "  int b = dcf_bool(v);\n") }
+    .Integer => {
       if is_unsigned {
         strings.push(&fn_body, "  uint64_t n = dcf_uint64(v);\n")
       } else {
         strings.push(&fn_body, "  int64_t n = dcf_int64(v);\n")
       }
     }
-    dcf.Kind.Float => { strings.push(&fn_body, "  double f = dcf_float64(v);\n") }
-    dcf.Kind.Duration => { strings.push(&fn_body, "  uint64_t d = dcf_duration_ns(v);\n") }
-    dcf.Kind.Size => { strings.push(&fn_body, "  uint64_t sz = dcf_size_bytes(v);\n") }
+    .Float => { strings.push(&fn_body, "  double f = dcf_float64(v);\n") }
+    .Duration => { strings.push(&fn_body, "  uint64_t d = dcf_duration_ns(v);\n") }
+    .Size => { strings.push(&fn_body, "  uint64_t sz = dcf_size_bytes(v);\n") }
     _ => { strings.push(&fn_body, "  size_t slen = 0;\n  const char *s = dcf_string(v, &slen);\n") }
   }
 
@@ -1383,21 +1383,21 @@ fn c_gen_choice_enum(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
     if first_const.len == 0 { first_const = vconst }
     strings.push_format(&g.types_out, "  {} = {},\n", vconst, idx)
     case first_kind {
-      dcf.Kind.String => {
+      .String => {
         if it.text.len == 0 {
           strings.push_format(&fn_body, "  if (s != NULL && slen == 0) return {};\n", vconst)
         } else {
           strings.push_format(&fn_body, "  if (s != NULL && slen == {} && memcmp(s, {}, {}) == 0) return {};\n", it.text.len, gen_escape_c_string(it.text), it.text.len, vconst)
         }
       }
-      dcf.Kind.Bool => {
+      .Bool => {
         if it.boolean {
           strings.push_format(&fn_body, "  if (b != 0) return {};\n", vconst)
         } else {
           strings.push_format(&fn_body, "  if (b == 0) return {};\n", vconst)
         }
       }
-      dcf.Kind.Integer => {
+      .Integer => {
         if is_unsigned {
           strings.push_format(&fn_body, "  if (n == {}ULL) return {};\n", it.magnitude, vconst)
         } else if it.negative && it.magnitude == 0x8000000000000000 {
@@ -1406,13 +1406,13 @@ fn c_gen_choice_enum(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
           strings.push_format(&fn_body, "  if (n == {}LL) return {};\n", it.text, vconst)
         }
       }
-      dcf.Kind.Float => {
+      .Float => {
         strings.push_format(&fn_body, "  if (f == {}) return {};\n", it.text, vconst)
       }
-      dcf.Kind.Duration => {
+      .Duration => {
         strings.push_format(&fn_body, "  if (d == {}ULL) return {};\n", it.magnitude, vconst)
       }
-      dcf.Kind.Size => {
+      .Size => {
         strings.push_format(&fn_body, "  if (sz == {}ULL) return {};\n", it.magnitude, vconst)
       }
       _ => {
@@ -1438,25 +1438,25 @@ fn c_gen_assign_stmt(_g: *CGen, r: *const dcf.Rule, ctype: str, val_expr: str, t
     return
   }
   case r.accepts {
-    dcf.Type.String => { strings.push_format(out, "{}{} = dcf_string({}, NULL);\n", indent, target_expr, val_expr) }
-    dcf.Type.Bool => { strings.push_format(out, "{}{} = dcf_bool({});\n", indent, target_expr, val_expr) }
-    dcf.Type.I8 => { strings.push_format(out, "{}{} = (int8_t)dcf_int64({});\n", indent, target_expr, val_expr) }
-    dcf.Type.I16 => { strings.push_format(out, "{}{} = (int16_t)dcf_int64({});\n", indent, target_expr, val_expr) }
-    dcf.Type.I32 => { strings.push_format(out, "{}{} = (int32_t)dcf_int64({});\n", indent, target_expr, val_expr) }
-    dcf.Type.I64 => { strings.push_format(out, "{}{} = dcf_int64({});\n", indent, target_expr, val_expr) }
-    dcf.Type.U8 => { strings.push_format(out, "{}{} = (uint8_t)dcf_uint64({});\n", indent, target_expr, val_expr) }
-    dcf.Type.U16 => { strings.push_format(out, "{}{} = (uint16_t)dcf_uint64({});\n", indent, target_expr, val_expr) }
-    dcf.Type.U32 => { strings.push_format(out, "{}{} = (uint32_t)dcf_uint64({});\n", indent, target_expr, val_expr) }
-    dcf.Type.U64 => { strings.push_format(out, "{}{} = dcf_uint64({});\n", indent, target_expr, val_expr) }
-    dcf.Type.F32 => { strings.push_format(out, "{}{} = (float)dcf_float64({});\n", indent, target_expr, val_expr) }
-    dcf.Type.F64 => { strings.push_format(out, "{}{} = dcf_float64({});\n", indent, target_expr, val_expr) }
-    dcf.Type.Duration => { strings.push_format(out, "{}{} = dcf_duration_ns({});\n", indent, target_expr, val_expr) }
-    dcf.Type.Size => { strings.push_format(out, "{}{} = dcf_size_bytes({});\n", indent, target_expr, val_expr) }
-    dcf.Type.Any => { strings.push_format(out, "{}{} = {};\n", indent, target_expr, val_expr) }
-    dcf.Type.List => { strings.push_format(out, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr) }
-    dcf.Type.Map => { strings.push_format(out, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr) }
-    dcf.Type.Table => { strings.push_format(out, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr) }
-    dcf.Type.Union => { strings.push_format(out, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr) }
+    .String => { strings.push_format(out, "{}{} = dcf_string({}, NULL);\n", indent, target_expr, val_expr) }
+    .Bool => { strings.push_format(out, "{}{} = dcf_bool({});\n", indent, target_expr, val_expr) }
+    .I8 => { strings.push_format(out, "{}{} = (int8_t)dcf_int64({});\n", indent, target_expr, val_expr) }
+    .I16 => { strings.push_format(out, "{}{} = (int16_t)dcf_int64({});\n", indent, target_expr, val_expr) }
+    .I32 => { strings.push_format(out, "{}{} = (int32_t)dcf_int64({});\n", indent, target_expr, val_expr) }
+    .I64 => { strings.push_format(out, "{}{} = dcf_int64({});\n", indent, target_expr, val_expr) }
+    .U8 => { strings.push_format(out, "{}{} = (uint8_t)dcf_uint64({});\n", indent, target_expr, val_expr) }
+    .U16 => { strings.push_format(out, "{}{} = (uint16_t)dcf_uint64({});\n", indent, target_expr, val_expr) }
+    .U32 => { strings.push_format(out, "{}{} = (uint32_t)dcf_uint64({});\n", indent, target_expr, val_expr) }
+    .U64 => { strings.push_format(out, "{}{} = dcf_uint64({});\n", indent, target_expr, val_expr) }
+    .F32 => { strings.push_format(out, "{}{} = (float)dcf_float64({});\n", indent, target_expr, val_expr) }
+    .F64 => { strings.push_format(out, "{}{} = dcf_float64({});\n", indent, target_expr, val_expr) }
+    .Duration => { strings.push_format(out, "{}{} = dcf_duration_ns({});\n", indent, target_expr, val_expr) }
+    .Size => { strings.push_format(out, "{}{} = dcf_size_bytes({});\n", indent, target_expr, val_expr) }
+    .Any => { strings.push_format(out, "{}{} = {};\n", indent, target_expr, val_expr) }
+    .List => { strings.push_format(out, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr) }
+    .Map => { strings.push_format(out, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr) }
+    .Table => { strings.push_format(out, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr) }
+    .Union => { strings.push_format(out, "{}if ({}_decode({}, &({})) != DCF_OK) return DCF_OUT_OF_MEMORY;\n", indent, ctype, val_expr, target_expr) }
   }
 }
 
@@ -1558,17 +1558,17 @@ fn c_gen_map_type(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
 
 fn c_variant_kind_cond(accepts: dcf.Type, has_int_variant: bool) str {
   case accepts {
-    dcf.Type.String => return "v->kind == DCF_STRING"
-    dcf.Type.Bool => return "v->kind == DCF_BOOL"
-    dcf.Type.F32, dcf.Type.F64 => {
+    .String => return "v->kind == DCF_STRING"
+    .Bool => return "v->kind == DCF_BOOL"
+    .F32, .F64 => {
       if has_int_variant { return "v->kind == DCF_FLOAT" }
       return "v->kind == DCF_FLOAT || v->kind == DCF_INTEGER"
     }
-    dcf.Type.Duration => return "v->kind == DCF_DURATION"
-    dcf.Type.Size => return "v->kind == DCF_SIZE"
-    dcf.Type.List => return "v->kind == DCF_LIST"
-    dcf.Type.Table, dcf.Type.Map => return "v->kind == DCF_TABLE"
-    dcf.Type.Any => return "1"
+    .Duration => return "v->kind == DCF_DURATION"
+    .Size => return "v->kind == DCF_SIZE"
+    .List => return "v->kind == DCF_LIST"
+    .Table, .Map => return "v->kind == DCF_TABLE"
+    .Any => return "1"
     _ => return "v->kind == DCF_INTEGER"
   }
 }
@@ -1582,21 +1582,21 @@ fn c_union_tag_cond(tag_rule: *const dcf.Rule) str in region {
     if !first { strings.push(&b, " || ") }
     first = false
     case c.kind {
-      dcf.Kind.String => {
+      .String => {
         if c.text.len == 0 {
           strings.push(&b, "(tv->kind == DCF_STRING && tag != NULL && tag_len == 0)")
         } else {
           strings.push_format(&b, "(tv->kind == DCF_STRING && tag != NULL && tag_len == {} && memcmp(tag, {}, {}) == 0)", c.text.len, gen_escape_c_string(c.text), c.text.len)
         }
       }
-      dcf.Kind.Bool => {
+      .Bool => {
         if c.boolean {
           strings.push(&b, "(tv->kind == DCF_BOOL && dcf_bool(tv) != 0)")
         } else {
           strings.push(&b, "(tv->kind == DCF_BOOL && dcf_bool(tv) == 0)")
         }
       }
-      dcf.Kind.Integer => {
+      .Integer => {
         if is_unsigned {
           strings.push_format(&b, "(tv->kind == DCF_INTEGER && dcf_uint64(tv) == {}ULL)", c.magnitude)
         } else if c.negative && c.magnitude == 0x8000000000000000 {
@@ -1605,13 +1605,13 @@ fn c_union_tag_cond(tag_rule: *const dcf.Rule) str in region {
           strings.push_format(&b, "(tv->kind == DCF_INTEGER && dcf_int64(tv) == {}LL)", c.text)
         }
       }
-      dcf.Kind.Float => {
+      .Float => {
         strings.push_format(&b, "((tv->kind == DCF_FLOAT || tv->kind == DCF_INTEGER) && dcf_float64(tv) == {})", c.text)
       }
-      dcf.Kind.Duration => {
+      .Duration => {
         strings.push_format(&b, "(tv->kind == DCF_DURATION && dcf_duration_ns(tv) == {}ULL)", c.magnitude)
       }
-      dcf.Kind.Size => {
+      .Size => {
         strings.push_format(&b, "(tv->kind == DCF_SIZE && dcf_size_bytes(tv) == {}ULL)", c.magnitude)
       }
       _ => { strings.push(&b, "0") }
@@ -1656,8 +1656,8 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
     has_int := false
     vc := r.variants
     for vc != nil {
-      if vc.accepts == dcf.Type.I8 || vc.accepts == dcf.Type.I16 || vc.accepts == dcf.Type.I32 || vc.accepts == dcf.Type.I64 ||
-        vc.accepts == dcf.Type.U8 || vc.accepts == dcf.Type.U16 || vc.accepts == dcf.Type.U32 || vc.accepts == dcf.Type.U64 {
+      if vc.accepts == .I8 || vc.accepts == .I16 || vc.accepts == .I32 || vc.accepts == .I64 ||
+        vc.accepts == .U8 || vc.accepts == .U16 || vc.accepts == .U32 || vc.accepts == .U64 {
         has_int = true
       }
       vc = vc.next
@@ -1676,7 +1676,7 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
       vctype := c_gen_type_for_rule(g, v, vhint)
       has_any_payload = true
       strings.push_format(&udef, "    {} {};\n", vctype, vfield)
-      if v.accepts == dcf.Type.Any {
+      if v.accepts == .Any {
         strings.push_format(&any_tail, "  out->tag = {};\n", tconst)
         c_gen_assign_stmt(g, v, vctype, "v", strings.format("out->as.{}", vfield), &any_tail, "  ")
         strings.push(&any_tail, "  return DCF_OK;\n")
@@ -1712,9 +1712,9 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
   has_int := false
   vc := r.variants
   for vc != nil {
-    if vc.accepts != dcf.Type.Table {
-      if vc.accepts == dcf.Type.I8 || vc.accepts == dcf.Type.I16 || vc.accepts == dcf.Type.I32 || vc.accepts == dcf.Type.I64 ||
-        vc.accepts == dcf.Type.U8 || vc.accepts == dcf.Type.U16 || vc.accepts == dcf.Type.U32 || vc.accepts == dcf.Type.U64 {
+    if vc.accepts != .Table {
+      if vc.accepts == .I8 || vc.accepts == .I16 || vc.accepts == .I32 || vc.accepts == .I64 ||
+        vc.accepts == .U8 || vc.accepts == .U16 || vc.accepts == .U32 || vc.accepts == .U64 {
         has_int = true
       }
     }
@@ -1730,7 +1730,7 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
   v := r.variants
   idx: usize = 0
   for v != nil {
-    if v.accepts != dcf.Type.Table {
+    if v.accepts != .Table {
       vaname := dcf.rule_alias_name(v)
       raw_vfield := vaname
       if raw_vfield.len == 0 { raw_vfield = dcf.type_name(v.accepts) }
@@ -1741,7 +1741,7 @@ fn c_gen_union_struct(g: *CGen, r: *const dcf.Rule, hint: str) str in region {
       vctype := c_gen_type_for_rule(g, v, vhint)
       has_any_payload = true
       strings.push_format(&udef, "    {} {};\n", vctype, vfield)
-      if v.accepts == dcf.Type.Any {
+      if v.accepts == .Any {
         strings.push_format(&any_tail, "  out->tag = {};\n", tconst)
         c_gen_assign_stmt(g, v, vctype, "v", strings.format("out->as.{}", vfield), &any_tail, "  ")
         strings.push(&any_tail, "  return DCF_OK;\n")
@@ -1887,9 +1887,9 @@ fn c_gen_table_struct(g: *CGen, r: *const dcf.Rule, hint: str, skip_key: str, is
     if f.optional {
       strings.push_format(&sdef, "  int {};\n", has_fname)
     }
-    if f.accepts == dcf.Type.Duration {
+    if f.accepts == .Duration {
       strings.push_format(&sdef, "  {} {}; /* nanoseconds */\n", ctype, fname)
-    } else if f.accepts == dcf.Type.Size {
+    } else if f.accepts == .Size {
       strings.push_format(&sdef, "  {} {}; /* bytes */\n", ctype, fname)
     } else {
       strings.push_format(&sdef, "  {} {};\n", ctype, fname)

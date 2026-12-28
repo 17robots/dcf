@@ -1,5 +1,10 @@
 # Changes
 
+## 0.18.14
+
+- **Zero-`#raw` comptime reflection (`dyn/dcf/decode.dyn`, `dyn/dcf/encode.dyn`):** migrated DCF decoding and encoding onto Dyn `0.1.0-preview.97` compile-time `#typeof`/`#type`/`#field`/`#variant` reflection and removed `dyn/dcf/reflect_raw.dyn`.
+- **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.97`, applied `dyn fix --vet`, and upgraded `kit` to `v0.11.15`.
+
 ## 0.18.13
 
 - **Diagnostics, CLI & LSP (`dyn/diag.dyn`, `dyn/main.dyn`, `dyn/dcf/schema.dyn`, `dyn/lsp.dyn`):**

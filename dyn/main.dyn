@@ -1,14 +1,4 @@
-// dcf: checks, merges, generates, formats, converts, and serves LSP for DCF 0.4 files.
-//
-//   dcf check FILE [OVERLAY...] [--schema SCHEMA] [--no-schema] [--json | --diagnostics json]
-//   dcf schema SCHEMA
-//   dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH]
-//   dcf json FILE [OVERLAY...] [--schema SCHEMA] [--resolve] [--typed] [--safe-numbers]
-//   dcf fmt [FILE|-] [--check] [--diff] [--write] [--schema]
-//   dcf json-schema SCHEMA
-//   dcf lsp
-//   dcf migrate-schema SCHEMA
-//   dcf version
+// dcf: checks, merges, queries, patches, imports, infers, diffs, generates, formats, converts, and serves LSP for DCF 0.4 files.
 use "dcf"
 use "core/io"
 use "std/console"
@@ -17,7 +7,7 @@ use "std/fs"
 use "std/process"
 use "core/bytes"
 
-const Version: str = "0.18.15"
+const Version: str = "0.18.16"
 const MaxFile: usize = 64 * 1024 * 1024
 
 const MaxSchemaPrefixes: usize = 64
@@ -51,9 +41,9 @@ struct PrefixRegistryCache {
   count: usize,
 }
 
-g_prefixes: [MaxSchemaPrefixes]SchemaPrefixSlot
-g_prefix_count: usize = 0
-g_reg_cache: PrefixRegistryCache
+thread_local g_prefixes: [MaxSchemaPrefixes]SchemaPrefixSlot
+thread_local g_prefix_count: usize = 0
+thread_local g_reg_cache: PrefixRegistryCache
 
 fn valid_prefix_name(name: str) bool {
   if name.len == 0 { return false }
@@ -370,31 +360,6 @@ fn collect_all_schema_prefixes(out: []SchemaPrefixPair) usize in region {
     }
   }
   return count
-}
-
-fn print_help() i32 {
-  console.println("dcf {} — configuration language with schemas", Version)
-  console.println("")
-  console.println("Usage:")
-  console.println("  dcf check FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--json | --diagnostics json]")
-  console.println("  dcf resolve FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--defaults] [--schema-file]")
-  console.println("  dcf schema SCHEMA")
-  console.println("  dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH]")
-  console.println("  dcf gen <dyn|c> SCHEMA [-o FILE] [--root NAME] [--prefix NAME] [--dcf-import PATH]")
-  console.println("  dcf json FILE [OVERLAY...] [--schema SCHEMA]... [--resolve] [--typed] [--safe-numbers] [--pretty]")
-  console.println("  dcf fmt [FILE|-] [--check] [--diff] [--write] [--schema]")
-  console.println("  dcf json-schema SCHEMA")
-  console.println("  dcf lsp [--schema-prefix NAME=DIR]...")
-  console.println("  dcf prefixes [list | set NAME DIR | rm NAME]")
-  console.println("  dcf migrate-schema SCHEMA")
-  console.println("  dcf version")
-  console.println("  dcf help")
-  return 0
-}
-
-fn usage() i32 {
-  console.eprintln("usage: dcf check FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--json|--diagnostics json] | dcf resolve FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--defaults] [--schema-file] | dcf schema SCHEMA | dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH] | dcf gen <dyn|c> SCHEMA [-o FILE] [--root NAME] [--prefix NAME] [--dcf-import PATH] | dcf json FILE [OVERLAY...] [--schema SCHEMA]... [--resolve] [--typed] [--safe-numbers] [--pretty] | dcf fmt [FILE|-] [--check] [--diff] [--write] [--schema] | dcf json-schema SCHEMA | dcf lsp | dcf migrate-schema SCHEMA | dcf version")
-  return 2
 }
 
 fn cli_path_dirname(path: str) str {
@@ -839,12 +804,58 @@ fn collect_schema_headers_recursive(loader: *const dcf.SchemaLoader, file_path: 
   }
 }
 
+fn cli_path_basename(path: str) str {
+  i := path.len
+  for i > 0 {
+    i -= 1
+    if path[i] == '/' || path[i] == '\\' { return path[i + 1..] }
+  }
+  return path
+}
+
+fn infer_default_schema_ref(file_path: str) str {
+  if file_path.len == 0 || file_path == "-" { return "" }
+  base := cli_path_basename(file_path)
+  case base {
+    "deck.dcf" => return "$deck/deck"
+    "dyn.dcf" => return "$dyn/manifest"
+    "cluster.dcf" => return "$desk/cluster"
+    "infra.dcf" => return "$dam/stack"
+    "image.dcf" => return "$draw/recipe"
+    "door.dcf" => return "$door/config"
+    ".dial.dcf" => return "$dial/project"
+    _ => return ""
+  }
+}
+
 fn extract_schema_headers_with_extend(loader: *const dcf.SchemaLoader, file_path: str, source: str, out: []SchemaHeader, disabled: *bool) usize in region {
+  local_disabled := false
   if disabled != nil { disabled.* = false }
   count: usize = 0
   visited: [64]str
   visited_count: usize = 0
-  collect_schema_headers_recursive(loader, file_path, source, out, &count, disabled, 0, visited[..], &visited_count)
+  collect_schema_headers_recursive(loader, file_path, source, out, &count, &local_disabled, 0, visited[..], &visited_count)
+  if disabled != nil { disabled.* = local_disabled }
+  // Filename-based default schema inference when no explicit //@schema or //@schema off/none is set.
+  // Only activates when the corresponding $prefix is registered AND the schema file exists on disk.
+  if count == 0 && !local_disabled && out.len > 0 && file_path.len > 0 {
+    inferred_ref := infer_default_schema_ref(file_path)
+    if inferred_ref.len > 0 {
+      resolved := resolve_relative_path(file_path, inferred_ref)
+      if resolved.len > 0 {
+        md := fs.metadata(resolved) catch .{}
+        if fs.is_file(md) {
+          out[0] = .{
+            raw_path: inferred_ref,
+            resolved_path: resolved,
+            fragment: "",
+            line: 0,
+          }
+          count = 1
+        }
+      }
+    }
+  }
   return count
 }
 
@@ -965,6 +976,8 @@ fn load_schema_file(raw_path: str, problem: *dcf.Problem) *const dcf.Schema in r
 }
 
 fn check_or_json(arguments: []str, is_json: bool) i32 in region {
+  cmd_name := "check"
+  if is_json { cmd_name = "json" }
   typed := false
   do_resolve := false
   safe_numbers := false
@@ -979,14 +992,15 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
   i: usize = 0
   for i < arguments.len {
     arg := arguments[i]
+    if arg == "-h" || arg == "--help" { return print_subcommand_help(cmd_name) }
     if arg == "--schema" {
-      if i + 1 >= arguments.len || schema_count >= 32 { return usage() }
+      if i + 1 >= arguments.len || schema_count >= 32 { return print_subcommand_usage(cmd_name) }
       schema_paths[schema_count] = arguments[i + 1]
       schema_count += 1
       i += 2
       continue
     }
-    if !is_json && arg == "--no-schema" {
+    if arg == "--no-schema" {
       no_schema = true
       i += 1
       continue
@@ -997,14 +1011,14 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
       continue
     }
     if !is_json && arg == "--diagnostics" {
-      if i + 1 >= arguments.len { return usage() }
+      if i + 1 >= arguments.len { return print_subcommand_usage(cmd_name) }
       mode := arguments[i + 1]
       if mode == "json" {
         json_diags = true
       } else if mode == "human" || mode == "text" {
         json_diags = false
       } else {
-        return usage()
+        return print_subcommand_usage(cmd_name)
       }
       i += 2
       continue
@@ -1016,7 +1030,7 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
       } else if mode == "human" || mode == "text" {
         json_diags = false
       } else {
-        return usage()
+        return print_subcommand_usage(cmd_name)
       }
       i += 1
       continue
@@ -1041,13 +1055,13 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
       i += 1
       continue
     }
-    if arg.len > 1 && arg[0] == '-' { return usage() }
-    if file_count >= 64 { return usage() }
+    if arg.len > 1 && arg[0] == '-' { return unknown_flag(cmd_name, arg) }
+    if file_count >= 64 { return print_subcommand_usage(cmd_name) }
     files[file_count] = arg
     file_count += 1
     i += 1
   }
-  if file_count == 0 { return usage() }
+  if file_count == 0 { return print_subcommand_usage(cmd_name) }
   problem: dcf.Problem
   root: *const dcf.Value = nil
   first_source: str = ""
@@ -1055,9 +1069,7 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
   for idx in 0..file_count {
     path := files[idx]
     source := read(path) catch err {
-      if json_diags {
-        return emit_single_json_diag(path, 0, 0, "", strings.format("{}", err))
-      }
+      if json_diags { return emit_single_json_diag(path, 0, 0, "", strings.format("{}", err)) }
       console.eprintln("dcf: {}: {}", path, err)
       return 1
     }
@@ -1077,7 +1089,7 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
       root = dcf.merge(root, layer)
     }
   }
-  if schema_count == 0 && !no_schema && !is_json {
+  if schema_count == 0 && !no_schema && (!is_json || do_resolve) {
     headers: [32]SchemaHeader
     schema_disabled := false
     base0: str = ""
@@ -1094,7 +1106,10 @@ fn check_or_json(arguments: []str, is_json: bool) i32 in region {
       }
     }
   }
-  if do_resolve && schema_count == 0 { return usage() }
+  if do_resolve && schema_count == 0 {
+    console.eprintln("dcf json: --resolve requires --schema SCHEMA or a //@schema header")
+    return 2
+  }
   if schema_count > 0 {
     rules: *const dcf.Schema = nil
     for si in 0..schema_count {
@@ -1427,8 +1442,9 @@ fn cmd_resolve(arguments: []str) i32 in region {
   for i < arguments.len {
     arg := arguments[i]
     case arg {
+      "-h", "--help" => return print_subcommand_help("resolve")
       "--schema" => {
-        if i + 1 >= arguments.len || schema_count >= 32 { return usage() }
+        if i + 1 >= arguments.len || schema_count >= 32 { return print_subcommand_usage("resolve") }
         schema_paths[schema_count] = arguments[i + 1]
         schema_count += 1
         i += 2
@@ -1446,15 +1462,15 @@ fn cmd_resolve(arguments: []str) i32 in region {
         i += 1
       }
       _ => {
-        if arg.len > 1 && arg[0] == '-' { return usage() }
-        if file_count >= 64 { return usage() }
+        if arg.len > 1 && arg[0] == '-' { return unknown_flag("resolve", arg) }
+        if file_count >= 64 { return print_subcommand_usage("resolve") }
         files[file_count] = arg
         file_count += 1
         i += 1
       }
     }
   }
-  if file_count == 0 { return usage() }
+  if file_count == 0 { return print_subcommand_usage("resolve") }
   problem: dcf.Problem
   if as_schema || strings.ends_with(files[0], ".schema.dcf") {
     merged: *const dcf.Schema = nil
@@ -1537,7 +1553,11 @@ fn cmd_resolve(arguments: []str) i32 in region {
 }
 
 fn check_schema(arguments: []str) i32 in region {
-  if arguments.len != 1 { return usage() }
+  for a in arguments {
+    if a == "-h" || a == "--help" { return print_subcommand_help("schema") }
+    if a.len > 1 && a[0] == '-' { return unknown_flag("schema", a) }
+  }
+  if arguments.len != 1 { return print_subcommand_usage("schema") }
   problem: dcf.Problem
   _ = problem
   if load_schema_file(arguments[0], &problem) == nil { return 1 }
@@ -1559,13 +1579,14 @@ fn cmd_init(arguments: []str) i32 in region {
   for i < arguments.len {
     arg := arguments[i]
     case arg {
+      "-h", "--help" => return print_subcommand_help("init")
       "-o", "--output" => {
-        if i + 1 >= arguments.len || output_path.len > 0 { return usage() }
+        if i + 1 >= arguments.len || output_path.len > 0 { return print_subcommand_usage("init") }
         output_path = arguments[i + 1]
         i += 2
       }
       "--schema-path" => {
-        if i + 1 >= arguments.len || custom_header.len > 0 { return usage() }
+        if i + 1 >= arguments.len || custom_header.len > 0 { return print_subcommand_usage("init") }
         custom_header = arguments[i + 1]
         i += 2
       }
@@ -1594,17 +1615,17 @@ fn cmd_init(arguments: []str) i32 in region {
         i += 1
       }
       _ => {
-        if arg.len > 1 && arg[0] == '-' { return usage() }
+        if arg.len > 1 && arg[0] == '-' { return unknown_flag("init", arg) }
         if schema_path.len == 0 {
           schema_path = arg
           i += 1
         } else {
-          return usage()
+          return print_subcommand_usage("init")
         }
       }
     }
   }
-  if schema_path.len == 0 { return usage() }
+  if schema_path.len == 0 { return print_subcommand_usage("init") }
   problem: dcf.Problem
   _ = problem
   rules := load_schema_file(schema_path, &problem)
@@ -1634,77 +1655,182 @@ fn cmd_init(arguments: []str) i32 in region {
   return 0
 }
 
+fn fmt_should_skip_dir(name: str) bool {
+  return name == ".git" || name == "deps" || name == "build" || name == "node_modules"
+}
+
+fn fmt_str_less(a: str, b: str) bool {
+  n := a.len
+  if b.len < n { n = b.len }
+  for i in 0..n {
+    if a[i] != b[i] { return a[i] < b[i] }
+  }
+  return a.len < b.len
+}
+
+fn fmt_sort_paths(paths: []str) {
+  for i in 1..paths.len {
+    key := paths[i]
+    j := i
+    for j > 0 && fmt_str_less(key, paths[j - 1]) {
+      paths[j] = paths[j - 1]
+      j -= 1
+    }
+    paths[j] = key
+  }
+}
+
+fn fmt_walk_dir(dir: str, out: *[..]str, depth: usize) in region {
+  if depth > 32 { return }
+  entries := fs.list(dir) catch { return }
+  names := #alloc([]str, entries.len)
+  for idx in 0..entries.len { names[idx] = entries[idx].name }
+  fmt_sort_paths(names)
+  for name in names {
+    if name.len == 0 { continue }
+    full: str = ""
+    if dir == "." {
+      full = name
+    } else if dir == "/" {
+      full = strings.format("/{}", name)
+    } else if dir[dir.len - 1] == '/' {
+      full = strings.format("{}{}", dir, name)
+    } else {
+      full = strings.format("{}/{}", dir, name)
+    }
+    md := fs.link_metadata(full) catch { continue }
+    if fs.is_symbolic_link(md) { continue }
+    if fs.is_directory(md) {
+      if fmt_should_skip_dir(name) { continue }
+      fmt_walk_dir(full, out, depth + 1)
+    } else if fs.is_file(md) && strings.ends_with(name, ".dcf") {
+      #push(out, full)
+    }
+  }
+}
+
 fn cmd_fmt(arguments: []str) i32 in region {
   check_only := false
   diff_only := false
   write_back := false
   force_schema := false
-  path: str = ""
+  inputs: [..]str
   for arg in arguments {
     case arg {
+      "-h", "--help" => return print_subcommand_help("fmt")
       "--check" => { check_only = true }
       "--diff" => { diff_only = true }
       "--write", "-w" => { write_back = true }
       "--schema" => { force_schema = true }
       _ => {
-        if arg.len > 1 && arg[0] == '-' {
-          return usage()
-        } else if path.len == 0 {
-          path = arg
-        } else {
-          return usage()
-        }
+        if arg.len > 1 && arg[0] == '-' { return unknown_flag("fmt", arg) }
+        #push(&inputs, arg)
       }
     }
   }
-  if path.len == 0 { path = "-" }
-  if write_back && path == "-" {
-    console.eprintln("dcf: --write cannot be used with stdin")
-    return 2
-  }
+  if inputs.len == 0 { #push(&inputs, "-") }
   if write_back && diff_only {
-    console.eprintln("dcf: --diff cannot be used with --write")
+    console.eprintln("dcf fmt: --diff cannot be used with --write")
     return 2
   }
-  source := read(path) catch err {
-    console.eprintln("dcf: {}: {}", path, err)
-    return 1
-  }
-  label := path
-  if path == "-" { label = "<stdin>" }
-  is_schema := force_schema || strings.ends_with(path, ".schema.dcf")
-  problem: dcf.Problem
-  loader := make_fs_schema_loader()
-  base: str = ""
-  if path != "-" { base = normalize_path(path) }
-  formatted: str = ""
-  if is_schema {
-    formatted = format_schema_with_loader(source, base, &loader, &problem) catch { return report_with_source(label, source, &problem) }
-  } else {
-    formatted = format_data_with_loader(source, base, &loader, &problem) catch { return report_with_source(label, source, &problem) }
-  }
-  if diff_only {
-    if formatted == source { return 0 }
-    console.print("{}", format_unified_diff(label, source, formatted, diag_use_color(1)))
-    return 1
-  }
-  if check_only {
-    if formatted != source { return 1 }
-    return 0
-  }
-  if write_back {
-    fs.write_text(path, formatted) catch err {
-      console.eprintln("dcf: {}: {}", path, err)
-      return 1
+  if inputs.len > 1 {
+    for p in inputs {
+      if p == "-" {
+        console.eprintln("dcf fmt: '-' cannot be combined with other paths")
+        return 2
+      }
     }
+  }
+  if write_back && inputs.len == 1 && inputs[0] == "-" {
+    console.eprintln("dcf fmt: --write cannot be used with stdin")
+    return 2
+  }
+  targets: [..]str
+  had_error := false
+  for inp in inputs {
+    if inp == "-" {
+      #push(&targets, "-")
+      continue
+    }
+    md := fs.metadata(inp) catch err {
+      console.eprintln("dcf fmt: {}: {}", inp, err)
+      had_error = true
+      continue
+    }
+    if fs.is_directory(md) {
+      fmt_walk_dir(inp, &targets, 0)
+    } else {
+      #push(&targets, inp)
+    }
+  }
+  if targets.len == 0 {
+    if had_error { return 1 }
     return 0
   }
-  console.print("{}", formatted)
+  needs_fmt := false
+  loader := make_fs_schema_loader()
+  for path in targets {
+    region file_mem(label: "dcf.fmt.file", limit: 128 * 1024 * 1024) {
+      source := read(path) catch err {
+        console.eprintln("dcf fmt: {}: {}", path, err)
+        had_error = true
+        continue
+      }
+      label := path
+      if path == "-" { label = "<stdin>" }
+      is_schema := force_schema || strings.ends_with(path, ".schema.dcf")
+      problem: dcf.Problem
+      base: str = ""
+      if path != "-" { base = normalize_path(path) }
+      formatted: str = ""
+      if is_schema {
+        formatted = format_schema_with_loader(source, base, &loader, &problem) catch {
+          _ = report_with_source(label, source, &problem)
+          had_error = true
+          continue
+        }
+      } else {
+        formatted = format_data_with_loader(source, base, &loader, &problem) catch {
+          _ = report_with_source(label, source, &problem)
+          had_error = true
+          continue
+        }
+      }
+      if diff_only {
+        if formatted != source {
+          console.print("{}", format_unified_diff(label, source, formatted, diag_use_color(1)))
+          needs_fmt = true
+        }
+        continue
+      }
+      if check_only {
+        if formatted != source {
+          console.eprintln("dcf fmt: {} needs formatting", label)
+          needs_fmt = true
+        }
+        continue
+      }
+      if write_back {
+        if formatted != source {
+          fs.write_text(path, formatted) catch err {
+            console.eprintln("dcf fmt: {}: {}", path, err)
+            had_error = true
+          }
+        }
+        continue
+      }
+      console.print("{}", formatted)
+    }
+  }
+  if had_error || needs_fmt { return 1 }
   return 0
 }
 
 fn cmd_gen(arguments: []str) i32 in region {
-  if arguments.len < 2 { return usage() }
+  for a in arguments {
+    if a == "-h" || a == "--help" { return print_subcommand_help("gen") }
+  }
+  if arguments.len < 2 { return print_subcommand_usage("gen") }
   lang := arguments[0]
   if lang != "dyn" && lang != "c" {
     console.eprintln("dcf gen: unsupported target \"{}\" (expected \"dyn\" or \"c\")", lang)
@@ -1720,38 +1846,38 @@ fn cmd_gen(arguments: []str) i32 in region {
     arg := arguments[i]
     case arg {
       "-o", "--output" => {
-        if i + 1 >= arguments.len { return usage() }
+        if i + 1 >= arguments.len { return print_subcommand_usage("gen") }
         out_path = arguments[i + 1]
         i += 2
       }
       "--root" => {
-        if i + 1 >= arguments.len { return usage() }
+        if i + 1 >= arguments.len { return print_subcommand_usage("gen") }
         root_name = arguments[i + 1]
         i += 2
       }
       "--prefix" => {
-        if i + 1 >= arguments.len { return usage() }
+        if i + 1 >= arguments.len { return print_subcommand_usage("gen") }
         prefix = arguments[i + 1]
         i += 2
       }
       "--dcf-import" => {
-        if i + 1 >= arguments.len { return usage() }
+        if i + 1 >= arguments.len { return print_subcommand_usage("gen") }
         dcf_import = arguments[i + 1]
         i += 2
       }
       _ => {
         if arg.len > 1 && arg[0] == '-' {
-          return usage()
+          return unknown_flag("gen", arg)
         } else if schema_path.len == 0 {
           schema_path = arg
           i += 1
         } else {
-          return usage()
+          return print_subcommand_usage("gen")
         }
       }
     }
   }
-  if schema_path.len == 0 { return usage() }
+  if schema_path.len == 0 { return print_subcommand_usage("gen") }
   problem: dcf.Problem
   _ = problem
   rules := load_schema_file(schema_path, &problem)
@@ -1774,7 +1900,11 @@ fn cmd_gen(arguments: []str) i32 in region {
 }
 
 fn cmd_json_schema(arguments: []str) i32 in region {
-  if arguments.len != 1 { return usage() }
+  for a in arguments {
+    if a == "-h" || a == "--help" { return print_subcommand_help("json-schema") }
+    if a.len > 1 && a[0] == '-' { return unknown_flag("json-schema", a) }
+  }
+  if arguments.len != 1 { return print_subcommand_usage("json-schema") }
   problem: dcf.Problem
   _ = problem
   rules := load_schema_file(arguments[0], &problem)
@@ -1784,7 +1914,11 @@ fn cmd_json_schema(arguments: []str) i32 in region {
 }
 
 fn migrate(arguments: []str) i32 in region {
-  if arguments.len != 1 { return usage() }
+  for a in arguments {
+    if a == "-h" || a == "--help" { return print_subcommand_help("migrate-schema") }
+    if a.len > 1 && a[0] == '-' { return unknown_flag("migrate-schema", a) }
+  }
+  if arguments.len != 1 { return print_subcommand_usage("migrate-schema") }
   source := read(arguments[0]) catch err {
     console.eprintln("dcf: {}: {}", arguments[0], err)
     return 1
@@ -1796,6 +1930,9 @@ fn migrate(arguments: []str) i32 in region {
 }
 
 fn cmd_prefixes(arguments: []str) i32 in region {
+  for a in arguments {
+    if a == "-h" || a == "--help" { return print_subcommand_help("prefixes") }
+  }
   if arguments.len == 0 || arguments[0] == "list" {
     entries: [64]SchemaPrefixPair
     count := collect_all_schema_prefixes(entries[..])
@@ -1935,42 +2072,62 @@ fn parse_schema_prefix_arg(spec: str) bool {
 fn main() i32 {
   is_lsp := false
   region boot(label: "dcf.boot", limit: 4 * 1024 * 1024) {
-    args := process.arguments() catch { return usage() }
-    if args.len < 2 { return usage() }
-    command := args[1]
-    raw_rest := args[2..]
-    filtered := #alloc([]str, raw_rest.len)
+    args := process.arguments() catch { return print_help() }
+    if args.len < 2 { return print_help() }
+    // Allow --schema-prefix NAME=DIR anywhere (before or after subcommand).
+    filtered := #alloc([]str, args.len)
     fcount: usize = 0
-    ai: usize = 0
-    for ai < raw_rest.len {
-      if raw_rest[ai] == "--schema-prefix" {
-        if ai + 1 >= raw_rest.len || !parse_schema_prefix_arg(raw_rest[ai + 1]) {
+    ai: usize = 1
+    for ai < args.len {
+      if args[ai] == "--schema-prefix" {
+        if ai + 1 >= args.len || !parse_schema_prefix_arg(args[ai + 1]) {
           console.eprintln("dcf: --schema-prefix expects NAME=DIR")
           return 2
         }
         ai += 2
         continue
       }
-      if strings.starts_with(raw_rest[ai], "--schema-prefix=") {
-        if !parse_schema_prefix_arg(raw_rest[ai][16..]) {
+      if strings.starts_with(args[ai], "--schema-prefix=") {
+        if !parse_schema_prefix_arg(args[ai][16..]) {
           console.eprintln("dcf: --schema-prefix expects NAME=DIR")
           return 2
         }
         ai += 1
         continue
       }
-      filtered[fcount] = raw_rest[ai]
+      filtered[fcount] = args[ai]
       fcount += 1
       ai += 1
     }
-    rest := filtered[..fcount]
+    if fcount == 0 { return print_help() }
+    command := filtered[0]
+    rest := filtered[1..fcount]
     if command == "lsp" {
+      for a in rest {
+        if a == "-h" || a == "--help" { return print_subcommand_help("lsp") }
+        if a.len > 1 && a[0] == '-' { return unknown_flag("lsp", a) }
+      }
       is_lsp = true
     } else if command == "version" || command == "--version" || command == "-V" {
+      if command == "version" {
+        for a in rest {
+          if a == "-h" || a == "--help" { return print_subcommand_help("version") }
+        }
+      }
       console.println("dcf {}", Version)
       return 0
-    } else if command == "help" || command == "--help" || command == "-h" {
+    } else if command == "--help" || command == "-h" {
       return print_help()
+    } else if command == "help" {
+      return cmd_help(rest)
+    } else if command == "completions" {
+      return cmd_completions(rest)
+    } else if command == "doctor" {
+      return cmd_doctor(rest)
+    } else if command == "self-update" {
+      return cmd_self_update(rest)
+    } else if command.len > 1 && command[0] == '-' {
+      return unknown_flag("", command)
     } else {
       region cmd(label: "dcf.cmd", limit: 512 * 1024 * 1024, block: 64 * 1024) {
         case command {
@@ -1980,11 +2137,19 @@ fn main() i32 {
           "init" => return cmd_init(rest)
           "gen" => return cmd_gen(rest)
           "json" => return check_or_json(rest, true)
+          "from-json" => return cmd_import_as("from-json", "json", rest)
+          "from-toml" => return cmd_import_as("from-toml", "toml", rest)
+          "from-yaml" => return cmd_import_as("from-yaml", "yaml", rest)
           "fmt" => return cmd_fmt(rest)
+          "import" => return cmd_import(rest)
+          "infer" => return cmd_infer(rest)
+          "get" => return cmd_get(rest)
+          "set" => return cmd_set(rest)
+          "diff" => return cmd_diff(rest)
           "json-schema" => return cmd_json_schema(rest)
           "prefixes" => return cmd_prefixes(rest)
           "migrate-schema" => return migrate(rest)
-          _ => return usage()
+          _ => return unknown_command(command)
         }
       }
     }

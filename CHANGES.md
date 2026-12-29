@@ -1,5 +1,11 @@
 # Changes
 
+## 0.18.16
+
+- **Query, edit, import & schema inference:** added `dcf get` / `dcf set`, `dcf import` (JSON/TOML/YAML/`.env` to DCF), `dcf infer`, and `kit` CLI/diag/doctor/completions integration.
+- **VS Code LSP & site:** hardened VS Code extension LSP lifecycle/URI filtering, refreshed the documentation site, and added `deck.dcf`.
+- **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.100` and `kit` `v0.11.17`.
+
 ## 0.18.15
 
 - **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.98` and `kit` `v0.11.16`.

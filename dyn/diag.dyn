@@ -323,6 +323,10 @@ fn diff_push_hunk_header(out: *strings.Builder, old_start: usize, old_count: usi
 }
 
 fn format_unified_diff(label: str, old_text: str, new_text: str, color: bool) str in region {
+  return format_unified_diff_labels(label, label, old_text, new_text, color)
+}
+
+fn format_unified_diff_labels(old_label: str, new_label: str, old_text: str, new_text: str, color: bool) str in region {
   if old_text == new_text { return "" }
   old_nl := false
   new_nl := false
@@ -410,7 +414,7 @@ fn format_unified_diff(label: str, old_text: str, new_text: str, color: bool) st
 
   out: strings.Builder
   if color { strings.push(&out, AnsiBold) }
-  strings.push_format(&out, "--- {}\n+++ {}\n", label, label)
+  strings.push_format(&out, "--- {}\n+++ {}\n", old_label, new_label)
   if color { strings.push(&out, AnsiReset) }
 
   // Emit unified hunks with 3 lines of context.

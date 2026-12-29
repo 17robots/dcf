@@ -65,7 +65,7 @@ helpers (`dcf.parse<T>`, `dcf.encode<T>`, `dcf.schema_of<T>`), `dcf gen dyn` /
 | --- | --- |
 | [SPEC.md](SPEC.md) | DCF 0.6: the format and schemas |
 | [dyn/dcf](dyn/dcf) | Dyn SDK: `dcf.parse<T>`, `dcf.encode<T>`, `dcf.schema_of<T>`, schemas, overlays, checking |
-| [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool (`check`, `resolve`, `schema`, `init`, `gen`, `json`, `fmt`, `json-schema`, `lsp`, `migrate-schema`) |
+| [dyn/main.dyn](dyn/main.dyn) | the `dcf` tool (`check`, `resolve`, `schema`, `init`, `gen`, `json`, `from-json`, `from-toml`, `from-yaml`, `import`, `infer`, `fmt`, `get`, `set`, `diff`, `json-schema`, `lsp`, `prefixes`, `completions`, `doctor`, `self-update`, `migrate-schema`) |
 | [c/dcf.h](c/dcf.h) | C SDK: one header, C99 (parse, check, resolve, merge, `dcf_write`) |
 | [editors](editors) | TextMate & Tree-sitter grammars and LSP editor setup |
 | [examples](examples) | a configuration file and its schema |
@@ -79,10 +79,10 @@ are published on [GitHub Releases](https://github.com/17robots/dcf/releases),
 or install via [mise](https://mise.jdx.dev):
 
 ```sh
-mise use -g github:17robots/dcf@0.18.15
+mise use -g github:17robots/dcf@0.18.16
 ```
 
-Or build from source with Dyn (`0.1.0-preview.98+`) and a C99 compiler:
+Or build from source with Dyn (`0.1.0-preview.100+`) and a C99 compiler:
 
 ```sh
 just build   # builds build/dcf and build/dcf-c
@@ -97,14 +97,51 @@ dcf schema SCHEMA
 dcf init SCHEMA [-o FILE] [--force] [--no-optional|--include-optional] [--minimal] [--no-comments] [--no-schema-header] [--schema-path PATH]
 dcf gen <dyn|c> SCHEMA [-o FILE] [--root NAME] [--prefix NAME] [--dcf-import PATH]
 dcf json FILE [OVERLAY...] [--schema SCHEMA]... [--resolve] [--typed] [--safe-numbers] [--pretty]
-dcf fmt [FILE|-] [--check] [--diff] [--write] [--schema]
+dcf from-json [FILE|-] [-o FILE]
+dcf from-toml [FILE|-] [-o FILE]
+dcf from-yaml [FILE|-] [-o FILE]
+dcf import [FILE|-] [--from json|yaml|env|toml] [-o FILE]
+dcf infer FILE... [-o FILE]
+dcf fmt [FILE|DIR|-]... [--check] [--diff] [--write|-w] [--schema]
+dcf get FILE PATH [--resolve] [--schema SCHEMA]... [--no-schema] [--json] [-r|--raw]
+dcf set FILE PATH VALUE [-w|--write] [--no-schema] [--schema SCHEMA]...
+dcf diff FILE_A FILE_B [--resolve] [--schema SCHEMA]... [--no-schema]
 dcf json-schema SCHEMA
 dcf lsp [--schema-prefix NAME=DIR]...
 dcf prefixes [list | set NAME DIR | rm NAME]
+dcf completions <bash|zsh|fish>
+dcf doctor [--json]
+dcf self-update [VERSION | --version VERSION] [--check] [--force]
 dcf migrate-schema SCHEMA
-dcf version
-dcf help
+dcf version | dcf -V | dcf --version
+dcf help [COMMAND] | dcf <COMMAND> --help
 ```
+
+### Migrating existing JSON, TOML, YAML, or `.env` configs
+
+Convert existing configuration files (or stdin via `-`) into clean, canonical DCF:
+
+```sh
+echo '{"a":1,"b":"hello world"}' | dcf from-json -
+dcf from-toml Cargo.toml -o cargo.dcf
+dcf from-yaml config.yaml -o config.dcf
+dcf import .env.production -o prod.dcf
+```
+
+### Shell completions, health checks, and self-update
+
+```sh
+eval "$(dcf completions bash)"   # or: eval "$(dcf completions zsh)"
+dcf completions fish | source
+dcf doctor                       # inspect version, prefixes.dcf, and environment (--json for scripts)
+dcf self-update --check          # check or install the latest signed GitHub release
+```
+
+When a file has no explicit `//@schema` header, `dcf` automatically infers the
+registered schema prefix for well-known ecosystem filenames (`deck.dcf`,
+`dyn.dcf`, `cluster.dcf`, `infra.dcf`, `image.dcf`, `door.dcf`, `.dial.dcf`) if
+the corresponding prefix is registered in `prefixes.dcf` (use `//@schema off` to
+opt out).
 
 ### Generating environment configs from a schema
 
@@ -236,7 +273,7 @@ tools give the same output or fail at the same place.
 
 ## Dyn versions
 
-The Dyn SDK and the `dcf` tool build with Dyn `0.1.0-preview.98+` (using
+The Dyn SDK and the `dcf` tool build with Dyn `0.1.0-preview.100+` (using
 region-based allocation, `std/console`, `std/fs`, `core/io`, and
 `core/strings`). Every field type, including `dcf.Duration`, `dcf.Size`,
 optional pointers, maps (`[]dcf.MapEntry<T>`), and slices of structs such as

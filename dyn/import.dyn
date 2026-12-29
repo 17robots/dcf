@@ -1,0 +1,2037 @@
+// `dcf import [FILE|-] [--from json|yaml|env|toml] [-o OUT]`
+// and `dcf from-json`, `dcf from-toml`, `dcf from-yaml`.
+// Converts JSON, YAML, .env, or TOML documents into canonical DCF via dcf.format_value.
+use "dcf"
+use "core/bytes"
+use "core/encoding/json"
+use "core/strings"
+use "core/unicode/utf8"
+use "std/console"
+use "std/fs"
+
+fn imp_node(kind: dcf.Kind) *dcf.Value in region {
+  v := #alloc(dcf.Value)
+  v.kind = kind
+  return v
+}
+
+fn imp_link(parent: *dcf.Value, child: *dcf.Value) {
+  child.next = nil
+  if parent.last == nil {
+    parent.first = child
+  } else {
+    parent.last.next = child
+  }
+  parent.last = child
+  parent.count += 1
+}
+
+fn imp_table_get(table: *dcf.Value, key: str) *dcf.Value {
+  if table == nil || table.kind != .Table { return nil }
+  cur := table.first
+  for cur != nil {
+    if cur.key == key { return cur }
+    cur = cur.next
+  }
+  return nil
+}
+
+fn imp_table_set(table: *dcf.Value, key: str, val: *dcf.Value) in region {
+  val.key = #clone(key)
+  existing := imp_table_get(table, key)
+  if existing != nil {
+    saved_next := existing.next
+    existing.* = val.*
+    existing.next = saved_next
+    return
+  }
+  imp_link(table, val)
+}
+
+fn imp_make_string(text: str) *dcf.Value in region {
+  v := imp_node(.String)
+  v.text = #clone(text)
+  return v
+}
+
+fn imp_make_bool(b: bool) *dcf.Value in region {
+  v := imp_node(.Bool)
+  v.boolean = b
+  if b {
+    v.text = "true"
+  } else {
+    v.text = "false"
+  }
+  return v
+}
+
+fn imp_parse_u64_base(digits: str, base: u64, out: *u64) bool {
+  if digits.len == 0 { return false }
+  val: u64 = 0
+  for b in digits {
+    d: u64 = 255
+    if b >= '0' && b <= '9' {
+      d = b - '0'
+    } else if b >= 'a' && b <= 'f' {
+      d = (b - 'a') + 10
+    } else if b >= 'A' && b <= 'F' {
+      d = (b - 'A') + 10
+    }
+    if d >= base { return false }
+    if val > (0xffffffffffffffff - d) / base { return false }
+    val = val * base + d
+  }
+  out.* = val
+  return true
+}
+
+fn imp_normalize_float_text(raw: str) str in region {
+  s := raw
+  neg := false
+  if s.len > 0 && s[0] == '+' {
+    s = s[1..]
+  } else if s.len > 0 && s[0] == '-' {
+    neg = true
+    s = s[1..]
+  }
+  out: strings.Builder
+  if neg { strings.push_byte(&out, '-') }
+  if s.len > 0 && s[0] == '.' {
+    strings.push_byte(&out, '0')
+  }
+  for i in 0..s.len {
+    c := s[i]
+    strings.push_byte(&out, c)
+    if c == '.' && (i + 1 >= s.len || !bytes.ascii_is_digit(s[i + 1])) {
+      strings.push_byte(&out, '0')
+    }
+  }
+  return strings.text(&out)
+}
+
+fn imp_make_number_from_raw(raw: str) *dcf.Value in region {
+  s := raw
+  if s.len > 0 && s[0] == '+' { s = s[1..] }
+  is_float := false
+  for b in s {
+    if b == '.' || b == 'e' || b == 'E' {
+      is_float = true
+      break
+    }
+  }
+  if is_float {
+    norm := imp_normalize_float_text(raw)
+    v := imp_node(.Float)
+    v.text = norm
+    return v
+  }
+  neg := false
+  digits := s
+  if digits.len > 0 && digits[0] == '-' {
+    neg = true
+    digits = digits[1..]
+  }
+  mag: u64 = 0
+  if imp_parse_u64_base(digits, 10, &mag) && (!neg || mag <= 0x8000000000000000) {
+    v := imp_node(.Integer)
+    if mag == 0 {
+      v.negative = false
+      v.magnitude = 0
+      v.text = "0"
+    } else {
+      v.negative = neg
+      v.magnitude = mag
+      if neg {
+        v.text = strings.format("-{}", mag)
+      } else {
+        v.text = strings.format("{}", mag)
+      }
+    }
+    return v
+  }
+  // Out-of-range integer (> u64::MAX or < i64::MIN): preserve exact digits as a string
+  // rather than emitting invalid DCF integer syntax.
+  return imp_make_string(raw)
+}
+
+// ------------------------------------------------------------------ JSON
+
+fn imp_from_json_object_member(tbl: *dcf.Value, m: *const json.Value, err_out: *str) bool in region {
+  if m.kind == .Null { return true }
+  if m.key.len == 0 {
+    err_out.* = "DCF does not support empty table keys"
+    return false
+  }
+  child := imp_from_json(m, err_out)
+  if child == nil { return false }
+  imp_table_set(tbl, m.key, child)
+  return true
+}
+
+fn imp_from_json_array_item(lst: *dcf.Value, item: *const json.Value, err_out: *str) bool in region {
+  if item.kind == .Null {
+    imp_link(lst, imp_make_string(""))
+    return true
+  }
+  child := imp_from_json(item, err_out)
+  if child == nil { return false }
+  imp_link(lst, child)
+  return true
+}
+
+fn imp_from_json(jv: *const json.Value, err_out: *str) *dcf.Value in region {
+  case jv.kind {
+    .Object => {
+      tbl := imp_node(.Table)
+      m := jv.first
+      for m != nil {
+        if !imp_from_json_object_member(tbl, m, err_out) { return nil }
+        m = m.next
+      }
+      return tbl
+    }
+    .Array => {
+      lst := imp_node(.List)
+      item := jv.first
+      for item != nil {
+        if !imp_from_json_array_item(lst, item, err_out) { return nil }
+        item = item.next
+      }
+      return lst
+    }
+    .String => return imp_make_string(jv.text)
+    .Bool => return imp_make_bool(jv.boolean)
+    .Number => return imp_make_number_from_raw(jv.text)
+    .Null, .Missing => return imp_make_string("")
+  }
+}
+
+fn import_json(source: str, err_out: *str) *dcf.Value in region {
+  parsed := json.parse(source) catch err {
+    err_out.* = strings.format("invalid JSON: {}", err)
+    return nil
+  }
+  if parsed.kind == .Null || parsed.kind == .Missing { return imp_node(.Table) }
+  if parsed.kind != .Object {
+    err_out.* = "JSON root must be an object (DCF documents require a top-level table)"
+    return nil
+  }
+  return imp_from_json(parsed, err_out)
+}
+
+// ------------------------------------------------------------------ .env
+
+fn imp_env_is_strict_int(s: str) bool {
+  if s.len == 0 { return false }
+  i: usize = 0
+  if s[0] == '-' {
+    if s.len == 1 { return false }
+    i = 1
+  }
+  if s.len - i > 1 && s[i] == '0' { return false }
+  for k in i..s.len {
+    if !bytes.ascii_is_digit(s[k]) { return false }
+  }
+  return true
+}
+
+fn imp_env_is_strict_float(s: str) bool {
+  if s.len < 3 { return false }
+  i: usize = 0
+  if s[0] == '-' {
+    i = 1
+    if i >= s.len { return false }
+  }
+  dot := s.len
+  int_digits: usize = 0
+  frac_digits: usize = 0
+  for k in i..s.len {
+    b := s[k]
+    if b == '.' {
+      if dot != s.len { return false }
+      dot = k
+    } else if bytes.ascii_is_digit(b) {
+      if dot == s.len {
+        int_digits += 1
+      } else {
+        frac_digits += 1
+      }
+    } else {
+      return false
+    }
+  }
+  if int_digits == 0 || frac_digits == 0 { return false }
+  if int_digits > 1 && s[i] == '0' { return false }
+  return true
+}
+
+fn imp_env_scalar(raw: str) *dcf.Value in region {
+  if raw == "true" { return imp_make_bool(true) }
+  if raw == "false" { return imp_make_bool(false) }
+  if imp_env_is_strict_int(raw) || imp_env_is_strict_float(raw) {
+    return imp_make_number_from_raw(raw)
+  }
+  return imp_make_string(raw)
+}
+
+fn import_env(source: str, err_out: *str) *dcf.Value in region {
+  tbl := imp_node(.Table)
+  at: usize = 0
+  if strings.starts_with(source, "\xef\xbb\xbf") { at = 3 }
+  line_num: usize = 0
+  for at < source.len {
+    line_num += 1
+    // Skip leading horizontal whitespace.
+    for at < source.len && (source[at] == ' ' || source[at] == '\t') { at += 1 }
+    if at >= source.len { break }
+    if source[at] == '\r' || source[at] == '\n' {
+      if source[at] == '\r' && at + 1 < source.len && source[at + 1] == '\n' {
+        at += 2
+      } else {
+        at += 1
+      }
+      continue
+    }
+    if source[at] == '#' {
+      for at < source.len && source[at] != '\n' { at += 1 }
+      if at < source.len { at += 1 }
+      continue
+    }
+    // Optional `export ` prefix.
+    if strings.starts_with(source[at..], "export") && at + 6 < source.len &&
+      (source[at + 6] == ' ' || source[at + 6] == '\t') {
+      at += 6
+      for at < source.len && (source[at] == ' ' || source[at] == '\t') { at += 1 }
+    }
+    key_start := at
+    for at < source.len && source[at] != '=' && source[at] != '\n' && source[at] != '\r' {
+      at += 1
+    }
+    if at >= source.len || source[at] != '=' {
+      err_out.* = strings.format("line {}: expected KEY=VALUE", line_num)
+      return nil
+    }
+    key := strings.trim(source[key_start..at])
+    if key.len == 0 {
+      err_out.* = strings.format("line {}: empty key before '='", line_num)
+      return nil
+    }
+    at += 1 // consume '='
+    had_space := false
+    for at < source.len && (source[at] == ' ' || source[at] == '\t') {
+      had_space = true
+      at += 1
+    }
+    if at >= source.len || source[at] == '\n' || source[at] == '\r' || (had_space && source[at] == '#') {
+      imp_table_set(tbl, key, imp_make_string(""))
+      for at < source.len && source[at] != '\n' { at += 1 }
+      if at < source.len { at += 1 }
+      continue
+    }
+    if source[at] == '"' {
+      at += 1
+      b: strings.Builder
+      closed := false
+      for at < source.len {
+        ch := source[at]
+        if ch == '\\' && at + 1 < source.len {
+          nxt := source[at + 1]
+          case nxt {
+            'n' => strings.push_byte(&b, '\n')
+            'r' => strings.push_byte(&b, '\r')
+            't' => strings.push_byte(&b, '\t')
+            '"' => strings.push_byte(&b, '"')
+            '\\' => strings.push_byte(&b, '\\')
+            '$' => strings.push_byte(&b, '$')
+            _ => {
+              strings.push_byte(&b, '\\')
+              strings.push_byte(&b, nxt)
+            }
+          }
+          at += 2
+          continue
+        }
+        if ch == '"' {
+          at += 1
+          closed = true
+          break
+        }
+        if ch == '\n' { line_num += 1 }
+        strings.push_byte(&b, ch)
+        at += 1
+      }
+      if !closed {
+        err_out.* = strings.format("line {}: unterminated double-quoted value for '{}'", line_num, key)
+        return nil
+      }
+      // Consume rest of line (allow trailing whitespace / # comment).
+      for at < source.len && source[at] != '\n' { at += 1 }
+      if at < source.len { at += 1 }
+      imp_table_set(tbl, key, imp_make_string(strings.text(&b)))
+    } else if source[at] == '\'' {
+      at += 1
+      start := at
+      closed := false
+      for at < source.len {
+        if source[at] == '\'' {
+          closed = true
+          break
+        }
+        if source[at] == '\n' { line_num += 1 }
+        at += 1
+      }
+      if !closed {
+        err_out.* = strings.format("line {}: unterminated single-quoted value for '{}'", line_num, key)
+        return nil
+      }
+      val := source[start..at]
+      at += 1
+      for at < source.len && source[at] != '\n' { at += 1 }
+      if at < source.len { at += 1 }
+      imp_table_set(tbl, key, imp_make_string(val))
+    } else {
+      val_start := at
+      val_end := at
+      for at < source.len && source[at] != '\n' && source[at] != '\r' {
+        if source[at] == '#' && at > val_start && (source[at - 1] == ' ' || source[at - 1] == '\t') {
+          break
+        }
+        at += 1
+        val_end = at
+      }
+      for at < source.len && source[at] != '\n' { at += 1 }
+      if at < source.len { at += 1 }
+      raw := strings.trim(source[val_start..val_end])
+      imp_table_set(tbl, key, imp_env_scalar(raw))
+    }
+  }
+  return tbl
+}
+
+// ------------------------------------------------------------------ TOML
+
+struct TomlParser {
+  src: str,
+  at: usize,
+  line: usize,
+  err: str,
+}
+
+fn toml_fail(p: *TomlParser, msg: str) in region {
+  if p.err.len == 0 {
+    p.err = strings.format("line {}: {}", p.line, msg)
+  }
+}
+
+fn toml_skip_hspace(p: *TomlParser) {
+  for p.at < p.src.len && (p.src[p.at] == ' ' || p.src[p.at] == '\t') {
+    p.at += 1
+  }
+}
+
+fn toml_skip_ws_comments(p: *TomlParser) {
+  for p.at < p.src.len {
+    ch := p.src[p.at]
+    if ch == ' ' || ch == '\t' || ch == '\r' {
+      p.at += 1
+    } else if ch == '\n' {
+      p.at += 1
+      p.line += 1
+    } else if ch == '#' {
+      for p.at < p.src.len && p.src[p.at] != '\n' { p.at += 1 }
+    } else {
+      break
+    }
+  }
+}
+
+fn toml_expect_eol_or_eof(p: *TomlParser) bool in region {
+  toml_skip_hspace(p)
+  if p.at >= p.src.len { return true }
+  if p.src[p.at] == '#' {
+    for p.at < p.src.len && p.src[p.at] != '\n' { p.at += 1 }
+  }
+  if p.at >= p.src.len { return true }
+  if p.src[p.at] == '\r' { p.at += 1 }
+  if p.at < p.src.len && p.src[p.at] == '\n' {
+    p.at += 1
+    p.line += 1
+    return true
+  }
+  toml_fail(p, "unexpected trailing characters on line")
+  return false
+}
+
+fn toml_push_unicode_escape(p: *TomlParser, out: *strings.Builder, digits: usize) bool in region {
+  if p.at + digits > p.src.len {
+    toml_fail(p, "truncated unicode escape")
+    return false
+  }
+  cp: u64 = 0
+  if !imp_parse_u64_base(p.src[p.at..p.at + digits], 16, &cp) || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) {
+    toml_fail(p, "invalid unicode escape")
+    return false
+  }
+  p.at += digits
+  buf: [4]u8
+  n := utf8.encode(buf[..], #cast(u32, cp))
+  strings.push_bytes(out, buf[..n])
+  return true
+}
+
+fn toml_parse_basic_string(p: *TomlParser) str in region {
+  // Check for """ multi-line basic string.
+  if p.at + 2 < p.src.len && p.src[p.at] == '"' && p.src[p.at + 1] == '"' && p.src[p.at + 2] == '"' {
+    p.at += 3
+    if p.at < p.src.len && p.src[p.at] == '\r' && p.at + 1 < p.src.len && p.src[p.at + 1] == '\n' {
+      p.at += 2
+      p.line += 1
+    } else if p.at < p.src.len && p.src[p.at] == '\n' {
+      p.at += 1
+      p.line += 1
+    }
+    out: strings.Builder
+    for p.at < p.src.len {
+      if p.at + 2 < p.src.len && p.src[p.at] == '"' && p.src[p.at + 1] == '"' && p.src[p.at + 2] == '"' {
+        // Count consecutive quotes: 3, 4, or 5 allowed (extra 1-2 become content).
+        q: usize = 0
+        for p.at + q < p.src.len && p.src[p.at + q] == '"' && q < 5 { q += 1 }
+        for _ in 3..q { strings.push_byte(&out, '"') }
+        p.at += q
+        return strings.text(&out)
+      }
+      ch := p.src[p.at]
+      if ch == '\\' {
+        p.at += 1
+        if p.at >= p.src.len {
+          toml_fail(p, "unterminated escape in multi-line string")
+          return ""
+        }
+        esc := p.src[p.at]
+        if esc == ' ' || esc == '\t' || esc == '\r' || esc == '\n' {
+          // Line-ending backslash: trim whitespace and newlines.
+          for p.at < p.src.len {
+            c2 := p.src[p.at]
+            if c2 == ' ' || c2 == '\t' || c2 == '\r' {
+              p.at += 1
+            } else if c2 == '\n' {
+              p.at += 1
+              p.line += 1
+            } else {
+              break
+            }
+          }
+          continue
+        }
+        p.at += 1
+        case esc {
+          'b' => strings.push_byte(&out, 0x08)
+          't' => strings.push_byte(&out, '\t')
+          'n' => strings.push_byte(&out, '\n')
+          'f' => strings.push_byte(&out, 0x0c)
+          'r' => strings.push_byte(&out, '\r')
+          '"' => strings.push_byte(&out, '"')
+          '\\' => strings.push_byte(&out, '\\')
+          'u' => {
+            if !toml_push_unicode_escape(p, &out, 4) { return "" }
+          }
+          'U' => {
+            if !toml_push_unicode_escape(p, &out, 8) { return "" }
+          }
+          _ => {
+            toml_fail(p, "invalid escape sequence in string")
+            return ""
+          }
+        }
+        continue
+      }
+      if ch == '\n' { p.line += 1 }
+      strings.push_byte(&out, ch)
+      p.at += 1
+    }
+    toml_fail(p, "unterminated multi-line basic string")
+    return ""
+  }
+  p.at += 1 // consume '"'
+  out: strings.Builder
+  for p.at < p.src.len {
+    ch := p.src[p.at]
+    if ch == '"' {
+      p.at += 1
+      return strings.text(&out)
+    }
+    if ch == '\n' || ch == '\r' {
+      toml_fail(p, "unterminated basic string")
+      return ""
+    }
+    if ch == '\\' {
+      p.at += 1
+      if p.at >= p.src.len {
+        toml_fail(p, "unterminated escape in string")
+        return ""
+      }
+      esc := p.src[p.at]
+      p.at += 1
+      case esc {
+        'b' => strings.push_byte(&out, 0x08)
+        't' => strings.push_byte(&out, '\t')
+        'n' => strings.push_byte(&out, '\n')
+        'f' => strings.push_byte(&out, 0x0c)
+        'r' => strings.push_byte(&out, '\r')
+        '"' => strings.push_byte(&out, '"')
+        '\\' => strings.push_byte(&out, '\\')
+        'u' => {
+          if !toml_push_unicode_escape(p, &out, 4) { return "" }
+        }
+        'U' => {
+          if !toml_push_unicode_escape(p, &out, 8) { return "" }
+        }
+        _ => {
+          toml_fail(p, "invalid escape sequence in string")
+          return ""
+        }
+      }
+      continue
+    }
+    strings.push_byte(&out, ch)
+    p.at += 1
+  }
+  toml_fail(p, "unterminated basic string")
+  return ""
+}
+
+fn toml_parse_literal_string(p: *TomlParser) str in region {
+  if p.at + 2 < p.src.len && p.src[p.at] == '\'' && p.src[p.at + 1] == '\'' && p.src[p.at + 2] == '\'' {
+    p.at += 3
+    if p.at < p.src.len && p.src[p.at] == '\r' && p.at + 1 < p.src.len && p.src[p.at + 1] == '\n' {
+      p.at += 2
+      p.line += 1
+    } else if p.at < p.src.len && p.src[p.at] == '\n' {
+      p.at += 1
+      p.line += 1
+    }
+    start := p.at
+    for p.at < p.src.len {
+      if p.at + 2 < p.src.len && p.src[p.at] == '\'' && p.src[p.at + 1] == '\'' && p.src[p.at + 2] == '\'' {
+        q: usize = 0
+        for p.at + q < p.src.len && p.src[p.at + q] == '\'' && q < 5 { q += 1 }
+        end := p.at + (q - 3)
+        p.at += q
+        return #clone(p.src[start..end])
+      }
+      if p.src[p.at] == '\n' { p.line += 1 }
+      p.at += 1
+    }
+    toml_fail(p, "unterminated multi-line literal string")
+    return ""
+  }
+  p.at += 1
+  start := p.at
+  for p.at < p.src.len {
+    ch := p.src[p.at]
+    if ch == '\'' {
+      res := #clone(p.src[start..p.at])
+      p.at += 1
+      return res
+    }
+    if ch == '\n' || ch == '\r' {
+      toml_fail(p, "unterminated literal string")
+      return ""
+    }
+    p.at += 1
+  }
+  toml_fail(p, "unterminated literal string")
+  return ""
+}
+
+fn toml_is_bare_key_char(b: u8) bool {
+  return bytes.ascii_is_alnum(b) || b == '_' || b == '-'
+}
+
+fn toml_parse_key_segment(p: *TomlParser) str in region {
+  toml_skip_hspace(p)
+  if p.at >= p.src.len {
+    toml_fail(p, "expected key")
+    return ""
+  }
+  ch := p.src[p.at]
+  if ch == '"' {
+    k := toml_parse_basic_string(p)
+    if p.err.len == 0 && k.len == 0 {
+      toml_fail(p, "DCF does not support empty table keys")
+    }
+    return k
+  }
+  if ch == '\'' {
+    k := toml_parse_literal_string(p)
+    if p.err.len == 0 && k.len == 0 {
+      toml_fail(p, "DCF does not support empty table keys")
+    }
+    return k
+  }
+  start := p.at
+  for p.at < p.src.len && toml_is_bare_key_char(p.src[p.at]) {
+    p.at += 1
+  }
+  if p.at == start {
+    toml_fail(p, "expected key")
+    return ""
+  }
+  return #clone(p.src[start..p.at])
+}
+
+fn toml_parse_key_path(p: *TomlParser, out: []str) usize in region {
+  count: usize = 0
+  for {
+    seg := toml_parse_key_segment(p)
+    if p.err.len > 0 { return 0 }
+    if count >= out.len {
+      toml_fail(p, "key path nested too deeply")
+      return 0
+    }
+    out[count] = seg
+    count += 1
+    toml_skip_hspace(p)
+    if p.at < p.src.len && p.src[p.at] == '.' {
+      p.at += 1
+      continue
+    }
+    break
+  }
+  return count
+}
+
+fn toml_descend_table(p: *TomlParser, root: *dcf.Value, segs: []const str) *dcf.Value in region {
+  cur := root
+  for seg in segs {
+    existing := imp_table_get(cur, seg)
+    if existing == nil {
+      child := imp_node(.Table)
+      imp_table_set(cur, seg, child)
+      cur = imp_table_get(cur, seg)
+    } else if existing.kind == .Table {
+      cur = existing
+    } else if existing.kind == .List && existing.last != nil && existing.last.kind == .Table {
+      cur = existing.last
+    } else {
+      toml_fail(p, strings.format("key '{}' is already defined as a non-table", seg))
+      return nil
+    }
+  }
+  return cur
+}
+
+fn toml_strip_underscores(s: str) str in region {
+  out: strings.Builder
+  for b in s {
+    if b != '_' { strings.push_byte(&out, b) }
+  }
+  return strings.text(&out)
+}
+
+fn toml_looks_like_datetime(s: str) bool {
+  if s.len >= 5 && bytes.ascii_is_digit(s[0]) && bytes.ascii_is_digit(s[1]) &&
+    s[2] == ':' && bytes.ascii_is_digit(s[3]) && bytes.ascii_is_digit(s[4]) {
+    return true
+  }
+  if s.len >= 10 && bytes.ascii_is_digit(s[0]) && bytes.ascii_is_digit(s[1]) &&
+    bytes.ascii_is_digit(s[2]) && bytes.ascii_is_digit(s[3]) && s[4] == '-' &&
+    bytes.ascii_is_digit(s[5]) && bytes.ascii_is_digit(s[6]) && s[7] == '-' &&
+    bytes.ascii_is_digit(s[8]) && bytes.ascii_is_digit(s[9]) {
+    return true
+  }
+  return false
+}
+
+fn toml_underscores_valid(s: str, is_hex: bool) bool {
+  if s.len == 0 { return false }
+  for i in 0..s.len {
+    if s[i] == '_' {
+      if i == 0 || i + 1 >= s.len { return false }
+      prev := s[i - 1]
+      nxt := s[i + 1]
+      prev_ok := bytes.ascii_is_digit(prev) || (is_hex && ((prev >= 'a' && prev <= 'f') || (prev >= 'A' && prev <= 'F')))
+      nxt_ok := bytes.ascii_is_digit(nxt) || (is_hex && ((nxt >= 'a' && nxt <= 'f') || (nxt >= 'A' && nxt <= 'F')))
+      if !prev_ok || !nxt_ok { return false }
+    }
+  }
+  return true
+}
+
+fn toml_is_valid_decimal(clean: str) bool {
+  i: usize = 0
+  if clean.len == 0 { return false }
+  if clean[0] == '+' || clean[0] == '-' {
+    i = 1
+    if i >= clean.len { return false }
+  }
+  int_start := i
+  for i < clean.len && bytes.ascii_is_digit(clean[i]) { i += 1 }
+  int_len := i - int_start
+  if int_len == 0 { return false }
+  if int_len > 1 && clean[int_start] == '0' { return false }
+  if i < clean.len && clean[i] == '.' {
+    i += 1
+    frac_start := i
+    for i < clean.len && bytes.ascii_is_digit(clean[i]) { i += 1 }
+    if i == frac_start { return false }
+  }
+  if i < clean.len && (clean[i] == 'e' || clean[i] == 'E') {
+    i += 1
+    if i < clean.len && (clean[i] == '+' || clean[i] == '-') { i += 1 }
+    exp_start := i
+    for i < clean.len && bytes.ascii_is_digit(clean[i]) { i += 1 }
+    if i == exp_start { return false }
+  }
+  return i == clean.len
+}
+
+fn toml_parse_inline_entry(p: *TomlParser, tbl: *dcf.Value, depth: usize) bool in region {
+  segs: [64]str
+  n := toml_parse_key_path(p, segs[..])
+  if p.err.len > 0 || n == 0 { return false }
+  toml_skip_hspace(p)
+  if p.at >= p.src.len || p.src[p.at] != '=' {
+    toml_fail(p, "expected '=' in inline table")
+    return false
+  }
+  p.at += 1
+  val := toml_parse_value(p, depth + 1)
+  if p.err.len > 0 || val == nil { return false }
+  target := tbl
+  if n > 1 {
+    target = toml_descend_table(p, tbl, segs[..n - 1])
+    if target == nil { return false }
+  }
+  imp_table_set(target, segs[n - 1], val)
+  return true
+}
+
+fn toml_parse_value(p: *TomlParser, depth: usize) *dcf.Value in region {
+  if depth > 64 {
+    toml_fail(p, "TOML nesting too deep")
+    return nil
+  }
+  toml_skip_hspace(p)
+  if p.at >= p.src.len {
+    toml_fail(p, "expected value")
+    return nil
+  }
+  ch := p.src[p.at]
+  if ch == '"' {
+    s := toml_parse_basic_string(p)
+    if p.err.len > 0 { return nil }
+    return imp_make_string(s)
+  }
+  if ch == '\'' {
+    s := toml_parse_literal_string(p)
+    if p.err.len > 0 { return nil }
+    return imp_make_string(s)
+  }
+  if ch == '[' {
+    p.at += 1
+    lst := imp_node(.List)
+    for {
+      toml_skip_ws_comments(p)
+      if p.at >= p.src.len {
+        toml_fail(p, "unterminated array")
+        return nil
+      }
+      if p.src[p.at] == ']' {
+        p.at += 1
+        return lst
+      }
+      elem := toml_parse_value(p, depth + 1)
+      if p.err.len > 0 || elem == nil { return nil }
+      imp_link(lst, elem)
+      toml_skip_ws_comments(p)
+      if p.at < p.src.len && p.src[p.at] == ',' {
+        p.at += 1
+        continue
+      }
+      if p.at < p.src.len && p.src[p.at] == ']' {
+        p.at += 1
+        return lst
+      }
+      toml_fail(p, "expected ',' or ']' in array")
+      return nil
+    }
+  }
+  if ch == '{' {
+    p.at += 1
+    tbl := imp_node(.Table)
+    for {
+      toml_skip_hspace(p)
+      if p.at >= p.src.len {
+        toml_fail(p, "unterminated inline table")
+        return nil
+      }
+      if p.src[p.at] == '}' {
+        p.at += 1
+        return tbl
+      }
+      if !toml_parse_inline_entry(p, tbl, depth) { return nil }
+      toml_skip_hspace(p)
+      if p.at < p.src.len && p.src[p.at] == ',' {
+        p.at += 1
+        continue
+      }
+      if p.at < p.src.len && p.src[p.at] == '}' {
+        p.at += 1
+        return tbl
+      }
+      toml_fail(p, "expected ',' or '}' in inline table")
+      return nil
+    }
+  }
+  // Bare token (bool, number, date/time).
+  start := p.at
+  for p.at < p.src.len {
+    b := p.src[p.at]
+    if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == ',' || b == ']' || b == '}' || b == '#' {
+      break
+    }
+    p.at += 1
+  }
+  tok := p.src[start..p.at]
+  // Handle space-separated RFC 3339 date + time (e.g. 2024-01-15 10:30:00Z).
+  if tok.len == 10 && tok[4] == '-' && tok[7] == '-' && p.at + 5 < p.src.len &&
+    p.src[p.at] == ' ' && bytes.ascii_is_digit(p.src[p.at + 1]) && bytes.ascii_is_digit(p.src[p.at + 2]) &&
+    p.src[p.at + 3] == ':' {
+    p.at += 1
+    for p.at < p.src.len {
+      b := p.src[p.at]
+      if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == ',' || b == ']' || b == '}' || b == '#' {
+        break
+      }
+      p.at += 1
+    }
+    tok = p.src[start..p.at]
+  }
+  if tok.len == 0 {
+    toml_fail(p, "expected value")
+    return nil
+  }
+  if tok == "true" { return imp_make_bool(true) }
+  if tok == "false" { return imp_make_bool(false) }
+  if tok == "inf" || tok == "+inf" || tok == "-inf" || tok == "nan" || tok == "+nan" || tok == "-nan" {
+    return imp_make_string(tok)
+  }
+  if toml_looks_like_datetime(tok) { return imp_make_string(tok) }
+  if tok.len >= 3 && tok[0] == '0' && (tok[1] == 'x' || tok[1] == 'o' || tok[1] == 'b') {
+    base: u64 = 16
+    if tok[1] == 'o' { base = 8 } else if tok[1] == 'b' { base = 2 }
+    if !toml_underscores_valid(tok[2..], base == 16) {
+      toml_fail(p, strings.format("invalid integer literal '{}'", tok))
+      return nil
+    }
+    clean := toml_strip_underscores(tok[2..])
+    mag: u64 = 0
+    if !imp_parse_u64_base(clean, base, &mag) {
+      toml_fail(p, strings.format("invalid integer literal '{}'", tok))
+      return nil
+    }
+    v := imp_node(.Integer)
+    v.magnitude = mag
+    v.text = strings.format("{}", mag)
+    return v
+  }
+  // Validate TOML decimal integer or float shape (no stray chars, bad underscores, or leading zeros).
+  if !toml_underscores_valid(tok, false) {
+    toml_fail(p, strings.format("invalid value '{}'", tok))
+    return nil
+  }
+  clean := toml_strip_underscores(tok)
+  if !toml_is_valid_decimal(clean) {
+    toml_fail(p, strings.format("invalid value '{}'", tok))
+    return nil
+  }
+  return imp_make_number_from_raw(clean)
+}
+
+fn toml_parse_top_entry(p: *TomlParser, root: *dcf.Value, cur_table: **dcf.Value) bool in region {
+  if p.src[p.at] == '[' {
+    is_array := p.at + 1 < p.src.len && p.src[p.at + 1] == '['
+    if is_array {
+      p.at += 2
+    } else {
+      p.at += 1
+    }
+    segs: [64]str
+    n := toml_parse_key_path(p, segs[..])
+    if p.err.len > 0 || n == 0 { return false }
+    toml_skip_hspace(p)
+    if is_array {
+      if p.at + 1 >= p.src.len || p.src[p.at] != ']' || p.src[p.at + 1] != ']' {
+        toml_fail(p, "expected ']]' to close array-of-tables header")
+        return false
+      }
+      p.at += 2
+    } else {
+      if p.at >= p.src.len || p.src[p.at] != ']' {
+        toml_fail(p, "expected ']' to close table header")
+        return false
+      }
+      p.at += 1
+    }
+    if !toml_expect_eol_or_eof(p) { return false }
+    if is_array {
+      parent := root
+      if n > 1 {
+        parent = toml_descend_table(p, root, segs[..n - 1])
+        if parent == nil { return false }
+      }
+      leaf := segs[n - 1]
+      existing := imp_table_get(parent, leaf)
+      if existing == nil {
+        lst := imp_node(.List)
+        imp_table_set(parent, leaf, lst)
+        existing = imp_table_get(parent, leaf)
+      } else if existing.kind != .List {
+        toml_fail(p, strings.format("key '{}' is already defined as a non-array", leaf))
+        return false
+      }
+      elem := imp_node(.Table)
+      imp_link(existing, elem)
+      cur_table.* = elem
+    } else {
+      target := toml_descend_table(p, root, segs[..n])
+      if target == nil { return false }
+      cur_table.* = target
+    }
+    return true
+  }
+  // Key = value assignment.
+  segs: [64]str
+  n := toml_parse_key_path(p, segs[..])
+  if p.err.len > 0 || n == 0 { return false }
+  toml_skip_hspace(p)
+  if p.at >= p.src.len || p.src[p.at] != '=' {
+    toml_fail(p, "expected '=' after key")
+    return false
+  }
+  p.at += 1
+  val := toml_parse_value(p, 0)
+  if p.err.len > 0 || val == nil { return false }
+  if !toml_expect_eol_or_eof(p) { return false }
+  target := cur_table.*
+  if n > 1 {
+    target = toml_descend_table(p, cur_table.*, segs[..n - 1])
+    if target == nil { return false }
+  }
+  imp_table_set(target, segs[n - 1], val)
+  return true
+}
+
+fn import_toml(source: str, err_out: *str) *dcf.Value in region {
+  start: usize = 0
+  if strings.starts_with(source, "\xef\xbb\xbf") { start = 3 }
+  p := TomlParser{ src: source, at: start, line: 1 }
+  root := imp_node(.Table)
+  cur_table := root
+  for {
+    toml_skip_ws_comments(&p)
+    if p.at >= p.src.len { break }
+    if !toml_parse_top_entry(&p, root, &cur_table) {
+      err_out.* = p.err
+      return nil
+    }
+  }
+  return root
+}
+
+// ------------------------------------------------------------------ YAML
+
+struct YamlLine {
+  line_num: usize,
+  indent: usize,
+  raw: str,
+  text: str,
+  is_blank: bool,
+  is_comment: bool,
+}
+
+struct YamlParser {
+  lines: []YamlLine,
+  idx: usize,
+  err: str,
+}
+
+fn yaml_fail(p: *YamlParser, line_num: usize, msg: str) in region {
+  if p.err.len == 0 {
+    p.err = strings.format("line {}: {}", line_num, msg)
+  }
+}
+
+fn yaml_split_lines(source: str) []YamlLine in region {
+  line_cap: usize = 1
+  for b in source {
+    if b == '\n' { line_cap += 1 }
+  }
+  out: [..]YamlLine
+  #reserve(&out, line_cap)
+  at: usize = 0
+  if strings.starts_with(source, "\xef\xbb\xbf") { at = 3 }
+  line_num: usize = 0
+  for at <= source.len {
+    if at == source.len && line_num > 0 { break }
+    line_num += 1
+    start := at
+    for at < source.len && source[at] != '\n' { at += 1 }
+    end := at
+    if end > start && source[end - 1] == '\r' { end -= 1 }
+    raw := source[start..end]
+    indent: usize = 0
+    for indent < raw.len && raw[indent] == ' ' { indent += 1 }
+    rest := raw[indent..]
+    trimmed := strings.trim(rest)
+    is_blank := trimmed.len == 0
+    is_comment := !is_blank && trimmed[0] == '#'
+    #push(&out, .{
+      line_num: line_num,
+      indent: indent,
+      raw: raw,
+      text: rest,
+      is_blank: is_blank,
+      is_comment: is_comment,
+    })
+    if at >= source.len { break }
+    at += 1
+  }
+  return out[..]
+}
+
+fn yaml_is_doc_start_line(ln: YamlLine) bool {
+  return ln.indent == 0 && (ln.text == "---" || strings.starts_with(ln.text, "--- ") || strings.starts_with(ln.text, "---\t"))
+}
+
+fn yaml_skip_ignored(p: *YamlParser) {
+  for p.idx < p.lines.len {
+    ln := p.lines[p.idx]
+    if ln.is_blank || ln.is_comment {
+      p.idx += 1
+      continue
+    }
+    break
+  }
+}
+
+fn yaml_skip_leading_doc_start(p: *YamlParser) {
+  yaml_skip_ignored(p)
+  if p.idx < p.lines.len && yaml_is_doc_start_line(p.lines[p.idx]) {
+    p.idx += 1
+  }
+}
+
+fn yaml_at_doc_end(p: *const YamlParser) bool {
+  if p.idx >= p.lines.len { return true }
+  ln := p.lines[p.idx]
+  if ln.indent == 0 && (ln.text == "..." || strings.starts_with(ln.text, "... ") || strings.starts_with(ln.text, "...\t")) {
+    return true
+  }
+  return yaml_is_doc_start_line(ln)
+}
+
+// Strips trailing `# comment` outside quotes when preceded by space/tab (or at index 0).
+fn yaml_strip_comment(s: str) str {
+  in_dq := false
+  in_sq := false
+  i: usize = 0
+  for i < s.len {
+    c := s[i]
+    if in_dq {
+      if c == '\\' && i + 1 < s.len {
+        i += 2
+        continue
+      }
+      if c == '"' { in_dq = false }
+      i += 1
+      continue
+    }
+    if in_sq {
+      if c == '\'' {
+        if i + 1 < s.len && s[i + 1] == '\'' {
+          i += 2
+          continue
+        }
+        in_sq = false
+      }
+      i += 1
+      continue
+    }
+    if c == '"' {
+      in_dq = true
+    } else if c == '\'' {
+      in_sq = true
+    } else if c == '#' && (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t') {
+      return strings.trim(s[..i])
+    }
+    i += 1
+  }
+  return strings.trim(s)
+}
+
+fn yaml_unescape_dq(inner: str) str in region {
+  b: strings.Builder
+  i: usize = 0
+  for i < inner.len {
+    c := inner[i]
+    if c == '\\' && i + 1 < inner.len {
+      nxt := inner[i + 1]
+      case nxt {
+        'n' => {
+          strings.push_byte(&b, '\n')
+          i += 2
+        }
+        'r' => {
+          strings.push_byte(&b, '\r')
+          i += 2
+        }
+        't' => {
+          strings.push_byte(&b, '\t')
+          i += 2
+        }
+        '"' => {
+          strings.push_byte(&b, '"')
+          i += 2
+        }
+        '\\' => {
+          strings.push_byte(&b, '\\')
+          i += 2
+        }
+        '/' => {
+          strings.push_byte(&b, '/')
+          i += 2
+        }
+        '0' => {
+          strings.push_byte(&b, 0)
+          i += 2
+        }
+        'u' => {
+          cp: u64 = 0
+          if i + 6 <= inner.len && imp_parse_u64_base(inner[i + 2..i + 6], 16, &cp) {
+            buf: [4]u8
+            n := utf8.encode(buf[..], #cast(u32, cp))
+            strings.push_bytes(&b, buf[..n])
+            i += 6
+          } else {
+            strings.push_byte(&b, '\\')
+            strings.push_byte(&b, nxt)
+            i += 2
+          }
+        }
+        _ => {
+          strings.push_byte(&b, nxt)
+          i += 2
+        }
+      }
+      continue
+    }
+    strings.push_byte(&b, c)
+    i += 1
+  }
+  return strings.text(&b)
+}
+
+fn yaml_unescape_sq(inner: str) str in region {
+  b: strings.Builder
+  i: usize = 0
+  for i < inner.len {
+    if inner[i] == '\'' && i + 1 < inner.len && inner[i + 1] == '\'' {
+      strings.push_byte(&b, '\'')
+      i += 2
+      continue
+    }
+    strings.push_byte(&b, inner[i])
+    i += 1
+  }
+  return strings.text(&b)
+}
+
+fn yaml_is_float_literal(s: str) bool {
+  if s.len == 0 { return false }
+  i: usize = 0
+  if s[0] == '+' || s[0] == '-' {
+    i = 1
+    if i >= s.len { return false }
+  }
+  seen_dot := false
+  seen_exp := false
+  digits_before: usize = 0
+  digits_after: usize = 0
+  exp_digits: usize = 0
+  for i < s.len {
+    c := s[i]
+    if c == '.' {
+      if seen_dot || seen_exp { return false }
+      seen_dot = true
+      i += 1
+      continue
+    }
+    if c == 'e' || c == 'E' {
+      if seen_exp || (digits_before == 0 && digits_after == 0) { return false }
+      seen_exp = true
+      i += 1
+      if i < s.len && (s[i] == '+' || s[i] == '-') { i += 1 }
+      continue
+    }
+    if bytes.ascii_is_digit(c) {
+      if seen_exp {
+        exp_digits += 1
+      } else if seen_dot {
+        digits_after += 1
+      } else {
+        digits_before += 1
+      }
+      i += 1
+      continue
+    }
+    return false
+  }
+  if !seen_dot && !seen_exp { return false }
+  if seen_exp && exp_digits == 0 { return false }
+  if seen_dot && digits_before == 0 && digits_after == 0 { return false }
+  if digits_before > 1 {
+    first_idx: usize = 0
+    if s[0] == '+' || s[0] == '-' { first_idx = 1 }
+    if s[first_idx] == '0' { return false }
+  }
+  return true
+}
+
+fn yaml_is_int_literal(s: str) bool {
+  if s.len == 0 { return false }
+  i: usize = 0
+  if s[0] == '+' || s[0] == '-' {
+    i = 1
+    if i >= s.len { return false }
+  }
+  if s.len - i > 1 && s[i] == '0' { return false }
+  for k in i..s.len {
+    if !bytes.ascii_is_digit(s[k]) { return false }
+  }
+  return true
+}
+
+fn yaml_quoted_spans_entire(s: str, quote: u8) bool {
+  if s.len < 2 || s[0] != quote || s[s.len - 1] != quote { return false }
+  i: usize = 1
+  for i < s.len {
+    c := s[i]
+    if quote == '"' && c == '\\' && i + 1 < s.len {
+      i += 2
+      continue
+    }
+    if quote == '\'' && c == '\'' && i + 1 < s.len && s[i + 1] == '\'' {
+      i += 2
+      continue
+    }
+    if c == quote { return i == s.len - 1 }
+    i += 1
+  }
+  return false
+}
+
+// Parses a YAML scalar into a *dcf.Value, or returns nil for YAML null (`null`, `~`, empty).
+fn yaml_parse_scalar(raw: str) *dcf.Value in region {
+  s := strings.trim(raw)
+  if s.len == 0 { return nil }
+  if yaml_quoted_spans_entire(s, '"') { return imp_make_string(yaml_unescape_dq(s[1..s.len - 1])) }
+  if yaml_quoted_spans_entire(s, '\'') { return imp_make_string(yaml_unescape_sq(s[1..s.len - 1])) }
+  if s == "null" || s == "Null" || s == "NULL" || s == "~" { return nil }
+  if s == "true" || s == "True" || s == "TRUE" { return imp_make_bool(true) }
+  if s == "false" || s == "False" || s == "FALSE" { return imp_make_bool(false) }
+  if s.len >= 3 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') {
+    mag: u64 = 0
+    if imp_parse_u64_base(s[2..], 16, &mag) {
+      v := imp_node(.Integer)
+      v.magnitude = mag
+      v.text = strings.format("{}", mag)
+      return v
+    }
+  }
+  if s.len >= 3 && s[0] == '0' && (s[1] == 'o' || s[1] == 'O') {
+    mag: u64 = 0
+    if imp_parse_u64_base(s[2..], 8, &mag) {
+      v := imp_node(.Integer)
+      v.magnitude = mag
+      v.text = strings.format("{}", mag)
+      return v
+    }
+  }
+  if yaml_is_int_literal(s) || yaml_is_float_literal(s) { return imp_make_number_from_raw(s) }
+  return imp_make_string(s)
+}
+
+// Splits a YAML mapping line into key + rest (after `:`), returning false if not a mapping entry.
+fn yaml_split_map_entry(text: str, out_key: *str, out_val: *str) bool in region {
+  if text.len == 0 { return false }
+  if text[0] == '"' {
+    i: usize = 1
+    for i < text.len {
+      if text[i] == '\\' && i + 1 < text.len {
+        i += 2
+        continue
+      }
+      if text[i] == '"' {
+        k := yaml_unescape_dq(text[1..i])
+        j := i + 1
+        for j < text.len && (text[j] == ' ' || text[j] == '\t') { j += 1 }
+        if j < text.len && text[j] == ':' && (j + 1 == text.len || text[j + 1] == ' ' || text[j + 1] == '\t') {
+          out_key.* = k
+          out_val.* = strings.trim(text[j + 1..])
+          return true
+        }
+        return false
+      }
+      i += 1
+    }
+    return false
+  }
+  if text[0] == '\'' {
+    i: usize = 1
+    for i < text.len {
+      if text[i] == '\'' {
+        if i + 1 < text.len && text[i + 1] == '\'' {
+          i += 2
+          continue
+        }
+        k := yaml_unescape_sq(text[1..i])
+        j := i + 1
+        for j < text.len && (text[j] == ' ' || text[j] == '\t') { j += 1 }
+        if j < text.len && text[j] == ':' && (j + 1 == text.len || text[j + 1] == ' ' || text[j + 1] == '\t') {
+          out_key.* = k
+          out_val.* = strings.trim(text[j + 1..])
+          return true
+        }
+        return false
+      }
+      i += 1
+    }
+    return false
+  }
+  if text[0] == '[' || text[0] == '{' || text[0] == '-' { return false }
+  i: usize = 0
+  for i < text.len {
+    if text[i] == ':' && (i + 1 == text.len || text[i + 1] == ' ' || text[i + 1] == '\t') {
+      k := strings.trim(text[..i])
+      if k.len == 0 { return false }
+      out_key.* = k
+      out_val.* = strings.trim(text[i + 1..])
+      return true
+    }
+    i += 1
+  }
+  return false
+}
+
+fn yaml_is_seq_line(text: str) bool {
+  return text == "-" || (text.len >= 2 && text[0] == '-' && (text[1] == ' ' || text[1] == '\t'))
+}
+
+// Flow parser (`[...]` and `{...}`)
+struct YamlFlow {
+  src: str,
+  at: usize,
+  err: str,
+}
+
+fn yflow_skip_ws(f: *YamlFlow) {
+  for f.at < f.src.len {
+    c := f.src[f.at]
+    if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+      f.at += 1
+    } else {
+      break
+    }
+  }
+}
+
+fn yflow_read_quoted(f: *YamlFlow, quote: u8) str in region {
+  f.at += 1
+  start := f.at
+  for f.at < f.src.len {
+    c := f.src[f.at]
+    if quote == '"' && c == '\\' && f.at + 1 < f.src.len {
+      f.at += 2
+      continue
+    }
+    if quote == '\'' && c == '\'' && f.at + 1 < f.src.len && f.src[f.at + 1] == '\'' {
+      f.at += 2
+      continue
+    }
+    if c == quote {
+      inner := f.src[start..f.at]
+      f.at += 1
+      if quote == '"' { return yaml_unescape_dq(inner) }
+      return yaml_unescape_sq(inner)
+    }
+    f.at += 1
+  }
+  f.err = "unterminated quoted string in YAML flow collection"
+  return ""
+}
+
+fn yflow_parse_value(f: *YamlFlow, depth: usize, out_is_null: *bool) *dcf.Value in region {
+  out_is_null.* = false
+  if depth > 64 {
+    f.err = "YAML flow nesting too deep"
+    return nil
+  }
+  yflow_skip_ws(f)
+  if f.at >= f.src.len {
+    out_is_null.* = true
+    return nil
+  }
+  c := f.src[f.at]
+  if c == '[' {
+    f.at += 1
+    lst := imp_node(.List)
+    for {
+      yflow_skip_ws(f)
+      if f.at >= f.src.len {
+        f.err = "unterminated '[' in YAML flow sequence"
+        return nil
+      }
+      if f.src[f.at] == ']' {
+        f.at += 1
+        return lst
+      }
+      is_null := false
+      item := yflow_parse_value(f, depth + 1, &is_null)
+      if f.err.len > 0 { return nil }
+      if is_null || item == nil {
+        imp_link(lst, imp_make_string(""))
+      } else {
+        imp_link(lst, item)
+      }
+      yflow_skip_ws(f)
+      if f.at < f.src.len && f.src[f.at] == ',' {
+        f.at += 1
+        continue
+      }
+      if f.at < f.src.len && f.src[f.at] == ']' {
+        f.at += 1
+        return lst
+      }
+      f.err = "expected ',' or ']' in YAML flow sequence"
+      return nil
+    }
+  }
+  if c == '{' {
+    f.at += 1
+    tbl := imp_node(.Table)
+    for {
+      yflow_skip_ws(f)
+      if f.at >= f.src.len {
+        f.err = "unterminated '{' in YAML flow mapping"
+        return nil
+      }
+      if f.src[f.at] == '}' {
+        f.at += 1
+        return tbl
+      }
+      key: str = ""
+      if f.src[f.at] == '"' || f.src[f.at] == '\'' {
+        key = yflow_read_quoted(f, f.src[f.at])
+        if f.err.len > 0 { return nil }
+      } else {
+        ks := f.at
+        for f.at < f.src.len {
+          b := f.src[f.at]
+          if b == ':' || b == ',' || b == '}' { break }
+          f.at += 1
+        }
+        key = strings.trim(f.src[ks..f.at])
+      }
+      yflow_skip_ws(f)
+      if f.at >= f.src.len || f.src[f.at] != ':' {
+        f.err = "expected ':' in YAML flow mapping"
+        return nil
+      }
+      f.at += 1
+      is_null := false
+      val := yflow_parse_value(f, depth + 1, &is_null)
+      if f.err.len > 0 { return nil }
+      if !is_null && val != nil {
+        if key.len == 0 {
+          f.err = "DCF does not support empty table keys"
+          return nil
+        }
+        imp_table_set(tbl, key, val)
+      }
+      yflow_skip_ws(f)
+      if f.at < f.src.len && f.src[f.at] == ',' {
+        f.at += 1
+        continue
+      }
+      if f.at < f.src.len && f.src[f.at] == '}' {
+        f.at += 1
+        return tbl
+      }
+      f.err = "expected ',' or '}' in YAML flow mapping"
+      return nil
+    }
+  }
+  if c == '"' || c == '\'' {
+    s := yflow_read_quoted(f, c)
+    if f.err.len > 0 { return nil }
+    return imp_make_string(s)
+  }
+  start := f.at
+  for f.at < f.src.len {
+    b := f.src[f.at]
+    if b == ',' || b == ']' || b == '}' { break }
+    f.at += 1
+  }
+  tok := strings.trim(f.src[start..f.at])
+  v := yaml_parse_scalar(tok)
+  if v == nil { out_is_null.* = true }
+  return v
+}
+
+fn yaml_is_block_scalar_header(s: str, out_folded: *bool, out_chomp: *u8) bool {
+  if s.len == 0 || (s[0] != '|' && s[0] != '>') { return false }
+  out_folded.* = s[0] == '>'
+  out_chomp.* = 'c' // clip (default: single trailing newline)
+  for i in 1..s.len {
+    c := s[i]
+    if c == '-' {
+      out_chomp.* = '-'
+    } else if c == '+' {
+      out_chomp.* = '+'
+    } else if bytes.ascii_is_digit(c) {
+      continue
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+fn yaml_parse_block_scalar(p: *YamlParser, parent_indent: usize, folded: bool, chomp: u8) *dcf.Value in region {
+  block_indent: usize = 0
+  found_indent := false
+  start_idx := p.idx
+  for p.idx < p.lines.len {
+    ln := p.lines[p.idx]
+    if ln.is_blank {
+      p.idx += 1
+      continue
+    }
+    if ln.indent <= parent_indent { break }
+    if !found_indent {
+      block_indent = ln.indent
+      found_indent = true
+    }
+    p.idx += 1
+  }
+  end_idx := p.idx
+  // Trim trailing blank lines for chomp handling.
+  content_end := end_idx
+  for content_end > start_idx && p.lines[content_end - 1].is_blank {
+    content_end -= 1
+  }
+  b: strings.Builder
+  if found_indent {
+    for k in start_idx..content_end {
+      ln := p.lines[k]
+      if k > start_idx {
+        if folded && !ln.is_blank && !p.lines[k - 1].is_blank && ln.indent == block_indent && p.lines[k - 1].indent == block_indent {
+          strings.push_byte(&b, ' ')
+        } else {
+          strings.push_byte(&b, '\n')
+        }
+      }
+      if !ln.is_blank {
+        if ln.raw.len >= block_indent {
+          strings.push(&b, ln.raw[block_indent..])
+        } else {
+          strings.push(&b, ln.text)
+        }
+      }
+    }
+    if chomp == 'c' {
+      strings.push_byte(&b, '\n')
+    } else if chomp == '+' {
+      strings.push_byte(&b, '\n')
+      for _ in content_end..end_idx {
+        strings.push_byte(&b, '\n')
+      }
+    }
+  }
+  return imp_make_string(strings.text(&b))
+}
+
+fn yaml_parse_inline(p: *YamlParser, line_num: usize, parent_indent: usize, raw_val: str, out_is_null: *bool) *dcf.Value in region {
+  out_is_null.* = false
+  val := yaml_strip_comment(raw_val)
+  if val.len == 0 {
+    out_is_null.* = true
+    return nil
+  }
+  folded := false
+  chomp: u8 = 'c'
+  if yaml_is_block_scalar_header(val, &folded, &chomp) {
+    return yaml_parse_block_scalar(p, parent_indent, folded, chomp)
+  }
+  if val[0] == '[' || val[0] == '{' {
+    f := YamlFlow{ src: val, at: 0 }
+    v := yflow_parse_value(&f, 0, out_is_null)
+    if f.err.len > 0 {
+      yaml_fail(p, line_num, f.err)
+      return nil
+    }
+    return v
+  }
+  v := yaml_parse_scalar(val)
+  if v == nil { out_is_null.* = true }
+  return v
+}
+
+fn yaml_parse_block(p: *YamlParser, min_indent: usize, depth: usize, out_is_null: *bool) *dcf.Value in region {
+  out_is_null.* = false
+  if depth > 64 {
+    yaml_fail(p, 0, "YAML nesting too deep")
+    return nil
+  }
+  yaml_skip_ignored(p)
+  if yaml_at_doc_end(p) {
+    out_is_null.* = true
+    return nil
+  }
+  first := p.lines[p.idx]
+  if first.indent < min_indent {
+    out_is_null.* = true
+    return nil
+  }
+  if yaml_is_seq_line(first.text) { return yaml_parse_sequence(p, first.indent, depth + 1) }
+  key: str = ""
+  val_str: str = ""
+  if yaml_split_map_entry(first.text, &key, &val_str) {
+    return yaml_parse_mapping(p, first.indent, depth + 1)
+  }
+  // Standalone scalar or flow collection at block level.
+  p.idx += 1
+  return yaml_parse_inline(p, first.line_num, first.indent, first.text, out_is_null)
+}
+
+fn yaml_parse_mapping_body(p: *YamlParser, tbl: *dcf.Value, map_indent: usize, depth: usize) bool in region {
+  for {
+    yaml_skip_ignored(p)
+    if yaml_at_doc_end(p) { break }
+    ln := p.lines[p.idx]
+    if ln.indent < map_indent { break }
+    if ln.indent > map_indent {
+      yaml_fail(p, ln.line_num, "unexpected indentation in YAML mapping")
+      return false
+    }
+    if yaml_is_seq_line(ln.text) { break }
+    key: str = ""
+    val_str: str = ""
+    if !yaml_split_map_entry(ln.text, &key, &val_str) {
+      yaml_fail(p, ln.line_num, "expected 'key: value' mapping entry")
+      return false
+    }
+    p.idx += 1
+    if !yaml_assign_map_entry(p, tbl, ln.line_num, map_indent, key, val_str, depth) { return false }
+  }
+  return true
+}
+
+fn yaml_assign_map_entry(
+  p: *YamlParser,
+  tbl: *dcf.Value,
+  line_num: usize,
+  map_indent: usize,
+  key: str,
+  val_str: str,
+  depth: usize,
+) bool in region {
+  cleaned := yaml_strip_comment(val_str)
+  if cleaned.len > 0 {
+    is_null := false
+    val := yaml_parse_inline(p, line_num, map_indent, val_str, &is_null)
+    if p.err.len > 0 { return false }
+    if !is_null && val != nil {
+      if key.len == 0 {
+        yaml_fail(p, line_num, "DCF does not support empty table keys")
+        return false
+      }
+      imp_table_set(tbl, key, val)
+    }
+    return true
+  }
+  // No inline value: check next non-ignored line for nested block or flush sequence.
+  yaml_skip_ignored(p)
+  if yaml_at_doc_end(p) { return true }
+  nxt := p.lines[p.idx]
+  if nxt.indent > map_indent {
+    is_null := false
+    child := yaml_parse_block(p, nxt.indent, depth + 1, &is_null)
+    if p.err.len > 0 { return false }
+    if !is_null && child != nil {
+      if key.len == 0 {
+        yaml_fail(p, line_num, "DCF does not support empty table keys")
+        return false
+      }
+      imp_table_set(tbl, key, child)
+    }
+    return true
+  }
+  if nxt.indent == map_indent && yaml_is_seq_line(nxt.text) {
+    child := yaml_parse_sequence(p, map_indent, depth + 1)
+    if p.err.len > 0 { return false }
+    if child != nil {
+      if key.len == 0 {
+        yaml_fail(p, line_num, "DCF does not support empty table keys")
+        return false
+      }
+      imp_table_set(tbl, key, child)
+    }
+    return true
+  }
+  // Empty scalar value = null (omitted in DCF table).
+  return true
+}
+
+fn yaml_parse_mapping(p: *YamlParser, map_indent: usize, depth: usize) *dcf.Value in region {
+  tbl := imp_node(.Table)
+  if !yaml_parse_mapping_body(p, tbl, map_indent, depth) { return nil }
+  return tbl
+}
+
+fn yaml_parse_sequence(p: *YamlParser, seq_indent: usize, depth: usize) *dcf.Value in region {
+  lst := imp_node(.List)
+  for {
+    yaml_skip_ignored(p)
+    if yaml_at_doc_end(p) { break }
+    ln := p.lines[p.idx]
+    if ln.indent < seq_indent { break }
+    if ln.indent > seq_indent {
+      yaml_fail(p, ln.line_num, "unexpected indentation in YAML sequence")
+      return nil
+    }
+    if !yaml_is_seq_line(ln.text) { break }
+    p.idx += 1
+    // Compute content after `-` and its visual column for inline mapping continuation.
+    after_dash: usize = 1
+    for after_dash < ln.text.len && (ln.text[after_dash] == ' ' || ln.text[after_dash] == '\t') {
+      after_dash += 1
+    }
+    item_text := ln.text[after_dash..]
+    item_indent := ln.indent + after_dash
+    cleaned := yaml_strip_comment(item_text)
+    if cleaned.len == 0 {
+      yaml_skip_ignored(p)
+      if !yaml_at_doc_end(p) && p.lines[p.idx].indent > seq_indent {
+        is_null := false
+        child := yaml_parse_block(p, p.lines[p.idx].indent, depth + 1, &is_null)
+        if p.err.len > 0 { return nil }
+        if is_null || child == nil {
+          imp_link(lst, imp_make_string(""))
+        } else {
+          imp_link(lst, child)
+        }
+      } else {
+        imp_link(lst, imp_make_string(""))
+      }
+      continue
+    }
+    // Inline mapping starting on the `- key: value` line.
+    key: str = ""
+    val_str: str = ""
+    if yaml_split_map_entry(item_text, &key, &val_str) {
+      tbl := imp_node(.Table)
+      if !yaml_assign_map_entry(p, tbl, ln.line_num, item_indent, key, val_str, depth + 1) {
+        return nil
+      }
+      if !yaml_parse_mapping_body(p, tbl, item_indent, depth + 1) { return nil }
+      imp_link(lst, tbl)
+      continue
+    }
+    is_null := false
+    val := yaml_parse_inline(p, ln.line_num, seq_indent, item_text, &is_null)
+    if p.err.len > 0 { return nil }
+    if is_null || val == nil {
+      imp_link(lst, imp_make_string(""))
+    } else {
+      imp_link(lst, val)
+    }
+  }
+  return lst
+}
+
+fn import_yaml(source: str, err_out: *str) *dcf.Value in region {
+  p := YamlParser{
+    lines: yaml_split_lines(source),
+    idx: 0,
+  }
+  yaml_skip_leading_doc_start(&p)
+  yaml_skip_ignored(&p)
+  if yaml_at_doc_end(&p) { return imp_node(.Table) }
+  is_null := false
+  val := yaml_parse_block(&p, 0, 0, &is_null)
+  if p.err.len > 0 {
+    err_out.* = p.err
+    return nil
+  }
+  if is_null || val == nil { return imp_node(.Table) }
+  if val.kind != .Table {
+    err_out.* = "YAML root must be a mapping (DCF documents require a top-level table)"
+    return nil
+  }
+  return val
+}
+
+// ------------------------------------------------------------------ CLI
+
+fn imp_basename(path: str) str {
+  i := path.len
+  for i > 0 {
+    i -= 1
+    if path[i] == '/' || path[i] == '\\' { return path[i + 1..] }
+  }
+  return path
+}
+
+fn imp_ascii_lower_ends_with(s: str, suffix: str) bool {
+  if s.len < suffix.len { return false }
+  off := s.len - suffix.len
+  for i in 0..suffix.len {
+    a := s[off + i]
+    if a >= 'A' && a <= 'Z' { a += 32 }
+    if a != suffix[i] { return false }
+  }
+  return true
+}
+
+fn imp_detect_format(path: str, source: str) str {
+  if path != "-" && path.len > 0 {
+    base := imp_basename(path)
+    if imp_ascii_lower_ends_with(base, ".json") { return "json" }
+    if imp_ascii_lower_ends_with(base, ".toml") { return "toml" }
+    if imp_ascii_lower_ends_with(base, ".yaml") || imp_ascii_lower_ends_with(base, ".yml") { return "yaml" }
+    if base == ".env" || strings.starts_with(base, ".env.") || imp_ascii_lower_ends_with(base, ".env") {
+      return "env"
+    }
+  }
+  trimmed := strings.trim(source)
+  if strings.starts_with(trimmed, "\xef\xbb\xbf") { trimmed = strings.trim(trimmed[3..]) }
+  if trimmed.len > 0 && trimmed[0] == '{' { return "json" }
+  return ""
+}
+
+fn imp_convert_and_emit(cmd_name: str, fmt: str, in_path: str, out_path: str) i32 in region {
+  source := read(in_path) catch err {
+    console.eprintln("dcf {}: {}: {}", cmd_name, in_path, err)
+    return 1
+  }
+  eff_fmt := fmt
+  if eff_fmt.len == 0 {
+    eff_fmt = imp_detect_format(in_path, source)
+    if eff_fmt.len == 0 {
+      console.eprintln("dcf {}: cannot detect input format for '{}'; pass --from json|yaml|env|toml", cmd_name, in_path)
+      return 2
+    }
+  }
+  err_msg: str = ""
+  val: *dcf.Value = nil
+  case eff_fmt {
+    "json" => { val = import_json(source, &err_msg) }
+    "yaml", "yml" => { val = import_yaml(source, &err_msg) }
+    "env", "dotenv" => { val = import_env(source, &err_msg) }
+    "toml" => { val = import_toml(source, &err_msg) }
+    _ => {
+      console.eprintln("dcf {}: unsupported format '{}' (expected json, yaml, env, or toml)", cmd_name, eff_fmt)
+      return 2
+    }
+  }
+  if val == nil {
+    label := in_path
+    if in_path == "-" { label = "<stdin>" }
+    console.eprintln("dcf {}: {}: {}", cmd_name, label, err_msg)
+    return 1
+  }
+  formatted := dcf.format_value(val)
+  if out_path.len > 0 {
+    fs.write_text(out_path, formatted) catch err {
+      console.eprintln("dcf {}: {}: {}", cmd_name, out_path, err)
+      return 1
+    }
+    return 0
+  }
+  console.print("{}", formatted)
+  return 0
+}
+
+fn cmd_import_as(cmd_name: str, fmt: str, arguments: []str) i32 in region {
+  out_path: str = ""
+  in_path: str = ""
+  i: usize = 0
+  for i < arguments.len {
+    arg := arguments[i]
+    if arg == "-h" || arg == "--help" { return print_subcommand_help(cmd_name) }
+    if arg == "-o" || arg == "--output" {
+      if i + 1 >= arguments.len || out_path.len > 0 {
+        console.eprintln("dcf {}: -o/--output requires a file path", cmd_name)
+        return 2
+      }
+      out_path = arguments[i + 1]
+      i += 2
+      continue
+    }
+    if arg.len > 1 && arg[0] == '-' { return unknown_flag(cmd_name, arg) }
+    if in_path.len > 0 {
+      console.eprintln("dcf {}: unexpected extra argument '{}'", cmd_name, arg)
+      return 2
+    }
+    in_path = arg
+    i += 1
+  }
+  if in_path.len == 0 { in_path = "-" }
+  return imp_convert_and_emit(cmd_name, fmt, in_path, out_path)
+}
+
+fn cmd_import(arguments: []str) i32 in region {
+  from_fmt: str = ""
+  out_path: str = ""
+  in_path: str = ""
+  i: usize = 0
+  for i < arguments.len {
+    arg := arguments[i]
+    if arg == "-h" || arg == "--help" { return print_subcommand_help("import") }
+    if arg == "--from" {
+      if i + 1 >= arguments.len {
+        console.eprintln("dcf import: --from requires a format (json, yaml, env, or toml)")
+        return 2
+      }
+      from_fmt = arguments[i + 1]
+      i += 2
+      continue
+    }
+    if strings.starts_with(arg, "--from=") {
+      from_fmt = arg[7..]
+      i += 1
+      continue
+    }
+    if arg == "-o" || arg == "--output" {
+      if i + 1 >= arguments.len || out_path.len > 0 {
+        console.eprintln("dcf import: -o/--output requires a file path")
+        return 2
+      }
+      out_path = arguments[i + 1]
+      i += 2
+      continue
+    }
+    if arg.len > 1 && arg[0] == '-' { return unknown_flag("import", arg) }
+    if in_path.len > 0 {
+      console.eprintln("dcf import: unexpected extra argument '{}'", arg)
+      return 2
+    }
+    in_path = arg
+    i += 1
+  }
+  if in_path.len == 0 { in_path = "-" }
+  return imp_convert_and_emit("import", from_fmt, in_path, out_path)
+}

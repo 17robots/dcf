@@ -1380,9 +1380,7 @@ fn lsp_find_sibling_schema(file_path: str) str in region {
   if !strings.ends_with(file_path, ".dcf") || strings.ends_with(file_path, ".schema.dcf") { return "" }
   stem := file_path[..file_path.len - 4]
   cand := normalize_path(strings.format("{}.schema.dcf", stem))
-  if fs.is_file(fs.metadata(cand) catch .{}) {
-    return relative_schema_path(file_path, cand)
-  }
+  if fs.is_file(fs.metadata(cand) catch .{}) { return relative_schema_path(file_path, cand) }
   dir := cli_path_dirname(file_path)
   fallback := resolve_relative_path(file_path, "schema.dcf")
   if dir.len > 0 && fs.is_file(fs.metadata(fallback) catch .{}) { return "schema.dcf" }
@@ -4556,9 +4554,7 @@ fn lsp_inlay_collect_refs(
 fn lsp_inlay_rule_hint_label(field: *const dcf.Rule) str in region {
   aname := dcf.rule_alias_name(field)
   if aname.len > 0 { return strings.format(": {}", aname) }
-  if field.format != .None {
-    return strings.format(": {}", dcf.format_name(field.format))
-  }
+  if field.format != .None { return strings.format(": {}", dcf.format_name(field.format)) }
   if field.accepts == .Duration { return ": duration" }
   if field.accepts == .Size { return ": size" }
   if (field.min != nil || field.max != nil) &&

@@ -1,0 +1,301 @@
+use "dcf"
+use kit "../deps/kit"
+use "core/strings"
+use "std/testing"
+
+fn test_import_json_scalars_and_blocks() {
+  region {
+    src := `{
+      "name": "chirp",
+      "greeting": "hello world",
+      "bool_str": "true",
+      "empty_str": "",
+      "port": 8080,
+      "neg": -42,
+      "ratio": 1.25,
+      "enabled": true,
+      "debug": false,
+      "dropped": null,
+      "db": {
+        "host": "localhost",
+        "pool": 16,
+        "url": "https://db.example.com:5432/app"
+      },
+      "tags": ["web", "api", "hello space", null],
+      "numbers": [1, 2, 3],
+      "routes": [
+        {"method": "GET", "path": "/"},
+        {"method": "POST", "path": "/login"}
+      ]
+    }`
+    err: str = ""
+    val := import_json(src, &err)
+    testing.expect(val != nil && err.len == 0, "import_json succeeded")
+    out := dcf.format_value(val)
+
+    // Bare words vs quoted strings
+    testing.expect(strings.contains(out, "name = chirp\n"), "bare word string")
+    testing.expect(strings.contains(out, "greeting = \"hello world\"\n"), "string with space quoted")
+    testing.expect(strings.contains(out, "bool_str = \"true\"\n"), "keyword string quoted")
+    testing.expect(strings.contains(out, "empty_str = \"\"\n"), "empty string quoted")
+    testing.expect(strings.contains(out, "port = 8080\n"), "positive int")
+    testing.expect(strings.contains(out, "neg = -42\n"), "negative int")
+    testing.expect(strings.contains(out, "ratio = 1.25\n"), "float")
+    testing.expect(strings.contains(out, "enabled = true\n"), "bool true")
+    testing.expect(strings.contains(out, "debug = false\n"), "bool false")
+    testing.expect(!strings.contains(out, "dropped"), "null key omitted")
+    testing.expect(strings.contains(out, "db {\n"), "nested block table")
+    testing.expect(strings.contains(out, "  host = localhost\n"), "nested bare word")
+    testing.expect(strings.contains(out, "  url = \"https://db.example.com:5432/app\"\n"), "url quoted")
+
+    // Must round-trip back through dcf.parse_tree cleanly!
+    problem: dcf.Problem
+    _ = problem
+    reparsed := dcf.parse_tree(out, &problem) catch nil
+    testing.expect(reparsed != nil, "formatted DCF from JSON parses cleanly")
+    tags := dcf.get(reparsed, "tags")
+    testing.expect(tags != nil && tags.kind == .List && tags.count == 4, "tags list preserved")
+
+    // Invalid JSON produces an error
+    bad_err: str = ""
+    bad := import_json("{not json", &bad_err)
+    testing.expect(bad == nil && bad_err.len > 0, "invalid JSON fails with message")
+  }
+}
+
+fn test_import_toml_tables_and_arrays() {
+  region {
+    src := `# Top-level comment
+name = "chirp"
+title = "Chirp Web App"
+port = 8_080
+neg = -7
+hex = 0xff
+pi = 3.14
+enabled = true
+tags = ["web", "two words"]
+
+[database]
+host = "localhost"
+pool.max = 32
+
+[[routes]]
+method = "GET"
+path = "/"
+
+[[routes]]
+method = "POST"
+path = "/api/v1"
+`
+    err: str = ""
+    val := import_toml(src, &err)
+    testing.expect(val != nil && err.len == 0, "import_toml succeeded")
+    out := dcf.format_value(val)
+
+    testing.expect(strings.contains(out, "name = chirp\n"), "toml bare string")
+    testing.expect(strings.contains(out, "title = \"Chirp Web App\"\n"), "toml quoted string")
+    testing.expect(strings.contains(out, "port = 8080\n"), "toml underscore int")
+    testing.expect(strings.contains(out, "neg = -7\n"), "toml negative int")
+    testing.expect(strings.contains(out, "hex = 255\n"), "toml hex int")
+    testing.expect(strings.contains(out, "pi = 3.14\n"), "toml float")
+    testing.expect(strings.contains(out, "enabled = true\n"), "toml bool")
+    testing.expect(strings.contains(out, "database {\n"), "toml section block")
+
+    problem: dcf.Problem
+    _ = problem
+    reparsed := dcf.parse_tree(out, &problem) catch nil
+    testing.expect(reparsed != nil, "formatted DCF from TOML parses cleanly")
+    routes := dcf.get(reparsed, "routes")
+    testing.expect(routes != nil && routes.kind == .List && routes.count == 2, "toml array of tables")
+  }
+}
+
+fn test_import_yaml_full_features() {
+  region {
+    src := `---
+# Application configuration
+name: chirp
+title: Hello World # inline comment
+quoted_bool: "true"
+single_quoted: 'it''s working'
+port: 8080
+offset: -12
+hex_mask: 0x10
+oct_mode: 0o755
+rate: 2.5
+enabled: true
+disabled: false
+ignored_null: null
+tilde_null: ~
+empty_null:
+
+database:
+  host: db.internal
+  url: https://db.example.com/main
+  pool:
+    min: 2
+    max: 16
+
+tags:
+  - web
+  - "needs space"
+  - null
+
+flush_items:
+- alpha
+- beta
+
+inline_list: [1, 2, 3]
+inline_map: { key: val, count: 4, label: "two words" }
+
+routes:
+  - method: GET
+    path: /
+  - method: POST
+    path: /login
+    auth: true
+
+notes: |-
+  line one
+  line two
+
+summary: >-
+  folded
+  sentence
+...
+`
+    err: str = ""
+    val := import_yaml(src, &err)
+    testing.expect(val != nil && err.len == 0, "import_yaml succeeded")
+    out := dcf.format_value(val)
+
+    testing.expect(strings.contains(out, "name = chirp\n"), "yaml bare word")
+    testing.expect(strings.contains(out, "title = \"Hello World\"\n"), "yaml inline comment stripped & spaces quoted")
+    testing.expect(strings.contains(out, "quoted_bool = \"true\"\n"), "yaml quoted bool remains string")
+    testing.expect(strings.contains(out, "single_quoted = \"it's working\"\n"), "yaml single-quoted escape")
+    testing.expect(strings.contains(out, "port = 8080\n"), "yaml int")
+    testing.expect(strings.contains(out, "offset = -12\n"), "yaml neg int")
+    testing.expect(strings.contains(out, "hex_mask = 16\n"), "yaml hex int")
+    testing.expect(strings.contains(out, "oct_mode = 493\n"), "yaml octal int")
+    testing.expect(strings.contains(out, "rate = 2.5\n"), "yaml float")
+    testing.expect(strings.contains(out, "enabled = true\n"), "yaml bool true")
+    testing.expect(strings.contains(out, "disabled = false\n"), "yaml bool false")
+    testing.expect(!strings.contains(out, "ignored_null"), "yaml null omitted")
+    testing.expect(!strings.contains(out, "tilde_null"), "yaml ~ null omitted")
+    testing.expect(!strings.contains(out, "empty_null"), "yaml empty null omitted")
+    testing.expect(strings.contains(out, "database {\n"), "yaml nested block")
+
+    problem: dcf.Problem
+    _ = problem
+    reparsed := dcf.parse_tree(out, &problem) catch nil
+    testing.expect(reparsed != nil, "formatted DCF from YAML parses cleanly")
+
+    db_max := dcf.get(dcf.get(dcf.get(reparsed, "database"), "pool"), "max")
+    testing.expect(db_max != nil && db_max.kind == .Integer && db_max.magnitude == 16, "yaml 3-level nested int")
+
+    tags := dcf.get(reparsed, "tags")
+    testing.expect(tags != nil && tags.kind == .List && tags.count == 3, "yaml indented list")
+
+    flush := dcf.get(reparsed, "flush_items")
+    testing.expect(flush != nil && flush.kind == .List && flush.count == 2, "yaml flush list")
+
+    routes := dcf.get(reparsed, "routes")
+    testing.expect(routes != nil && routes.kind == .List && routes.count == 2, "yaml list of objects")
+
+    notes := dcf.get(reparsed, "notes")
+    testing.expect(notes != nil && notes.kind == .String && notes.text == "line one\nline two", "yaml literal block scalar")
+
+    summary := dcf.get(reparsed, "summary")
+    testing.expect(summary != nil && summary.kind == .String && summary.text == "folded sentence", "yaml folded block scalar")
+  }
+}
+
+fn test_filename_schema_inference_mapping() {
+  testing.expect(infer_default_schema_ref("deck.dcf") == "$deck/deck", "deck.dcf")
+  testing.expect(infer_default_schema_ref("/proj/sub/deck.dcf") == "$deck/deck", "nested deck.dcf")
+  testing.expect(infer_default_schema_ref("dyn.dcf") == "$dyn/manifest", "dyn.dcf")
+  testing.expect(infer_default_schema_ref("cluster.dcf") == "$desk/cluster", "cluster.dcf")
+  testing.expect(infer_default_schema_ref("infra.dcf") == "$dam/stack", "infra.dcf")
+  testing.expect(infer_default_schema_ref("image.dcf") == "$draw/recipe", "image.dcf")
+  testing.expect(infer_default_schema_ref("door.dcf") == "$door/config", "door.dcf")
+  testing.expect(infer_default_schema_ref(".dial.dcf") == "$dial/project", ".dial.dcf")
+  testing.expect(infer_default_schema_ref("app.dcf") == "", "generic filename")
+  testing.expect(infer_default_schema_ref("-") == "", "stdin")
+}
+
+fn test_kit_cli_appdef_and_completions() {
+  region(limit: 4 * 1024 * 1024) {
+    app := dcf_app_def()
+    help := kit.render_app_help(&app, false)
+    testing.expect(strings.contains(help, "Usage: dcf <command>"), "app help usage")
+    testing.expect(strings.contains(help, "doctor"), "app help includes doctor")
+    testing.expect(strings.contains(help, "from-json"), "app help includes from-json")
+    testing.expect(strings.contains(help, "from-toml"), "app help includes from-toml")
+    testing.expect(strings.contains(help, "from-yaml"), "app help includes from-yaml")
+    testing.expect(strings.contains(help, "completions"), "app help includes completions")
+    testing.expect(strings.contains(help, "self-update"), "app help includes self-update")
+
+    chk := kit.find_cmd(app.commands, "check")
+    testing.expect(chk != nil, "find check cmd")
+    chk_help := kit.render_cmd_help(app.name, chk, app.global_flags, false)
+    testing.expect(strings.contains(chk_help, "--schema"), "check help lists --schema")
+
+    testing.expect(kit.suggest_cmd("doctr", app.commands) == "doctor", "suggest_cmd doctr -> doctor")
+    testing.expect(kit.suggest_cmd("chcek", app.commands) == "check", "suggest_cmd chcek -> check")
+    testing.expect(kit.suggest_flag("--schem", chk.flags) == "--schema", "suggest_flag --schem -> --schema")
+
+    spec := kit.to_completion_spec(&app)
+    zsh := kit.render_completions(&spec, "zsh")
+    testing.expect(strings.contains(zsh, "from-json") && strings.contains(zsh, "doctor"), "zsh completion generated from AppDef")
+  }
+}
+
+fn test_import_edge_cases_always_produce_valid_dcf() {
+  region {
+    // 1. Out-of-range integers in JSON/YAML/TOML become strings instead of invalid DCF numbers.
+    err: str = ""
+    big_json := import_json(`{"huge": 99999999999999999999999999999, "neg_huge": -9223372036854775809}`, &err)
+    testing.expect(big_json != nil && err.len == 0, "huge JSON int imports cleanly")
+    big_out := dcf.format_value(big_json)
+    problem: dcf.Problem
+    _ = problem
+    big_parsed := dcf.parse_tree(big_out, &problem) catch nil
+    testing.expect(big_parsed != nil, "huge JSON int formats to valid DCF")
+
+    // 2. Non-table roots and empty keys are rejected cleanly.
+    err = ""
+    testing.expect(import_json(`[1, 2, 3]`, &err) == nil && err.len > 0, "JSON array root rejected")
+    err = ""
+    testing.expect(import_json(`{"": 1}`, &err) == nil && err.len > 0, "JSON empty key rejected")
+    err = ""
+    testing.expect(import_toml(`"" = 1`, &err) == nil && err.len > 0, "TOML empty key rejected")
+    err = ""
+    testing.expect(import_toml(`a = 1abc`, &err) == nil && err.len > 0, "TOML invalid number 1abc rejected")
+    err = ""
+    testing.expect(import_toml(`a = 0123`, &err) == nil && err.len > 0, "TOML leading zero int rejected")
+    err = ""
+    testing.expect(import_toml(`a = 1.2.3`, &err) == nil && err.len > 0, "TOML double-dot number rejected")
+
+    // 3. YAML edge cases: .5 / 1. / 0123 / multi-doc / empty key / non-mapping root / "a" "b".
+    err = ""
+    y := import_yaml("half: .5\ntrail: 1.\nzip: 0123\npair: \"a\" \"b\"\n---\nsecond: 2\n", &err)
+    testing.expect(y != nil && err.len == 0, "YAML edge cases parse")
+    yout := dcf.format_value(y)
+    yp := dcf.parse_tree(yout, &problem) catch nil
+    testing.expect(yp != nil, "YAML edge cases format to valid DCF")
+    testing.expect(dcf.get(yp, "second").kind == .Missing, "YAML second document after --- is not merged")
+    testing.expect(dcf.get(yp, "zip").kind == .String && dcf.get(yp, "zip").text == "0123", "YAML leading-zero stays string")
+    testing.expect(dcf.get(yp, "pair").kind == .String && dcf.get(yp, "pair").text == "\"a\" \"b\"", "YAML multi-quoted scalar not corrupted")
+    err = ""
+    testing.expect(import_yaml("- one\n- two\n", &err) == nil && err.len > 0, "YAML sequence root rejected")
+    err = ""
+    testing.expect(import_yaml("\"\": 1\n", &err) == nil && err.len > 0, "YAML empty key rejected")
+
+    // 4. .env `A= # comment` becomes empty string, while `COLOR=#fff` keeps `#fff`.
+    err = ""
+    env_v := import_env("A= # trailing comment\nCOLOR=#fff\n", &err)
+    testing.expect(env_v != nil && err.len == 0, ".env comment edge cases parse")
+    testing.expect(dcf.get(env_v, "A").text == "", ".env A= # comment is empty string")
+    testing.expect(dcf.get(env_v, "COLOR").text == "#fff", ".env COLOR=#fff keeps hex color")
+  }
+}

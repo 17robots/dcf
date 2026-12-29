@@ -24,46 +24,96 @@ class DcfLspClient {
     }
     const bin = cfg.get("executablePath", "dcf") || "dcf";
     this.output.appendLine(`[dcf] starting: ${bin} lsp`);
-    try {
-      this.proc = spawn(bin, ["lsp"], { stdio: ["pipe", "pipe", "pipe"] });
-    } catch (err) {
+    const reportSpawnError = (err) => {
       this.output.appendLine(`[dcf] spawn failed: ${err.message}`);
-      return;
-    }
-
-    this.proc.stdout.on("data", (chunk) => this._onData(chunk));
-    this.proc.stderr.on("data", (chunk) => this.output.append(chunk.toString("utf8")));
-    this.proc.on("exit", (code, signal) => {
-      this.output.appendLine(`[dcf] server exited (code=${code}, signal=${signal})`);
       this.initialized = false;
       this.proc = null;
+      for (const [, p] of this.pending) {
+        p.reject(err);
+      }
+      this.pending.clear();
+      if (err && err.code === "ENOENT") {
+        vscode.window
+          .showErrorMessage(
+            `DCF language server failed to start: '${bin}' was not found on PATH. Install dcf or configure 'dcf.executablePath' in settings.`,
+            "Open Settings"
+          )
+          .then((choice) => {
+            if (choice === "Open Settings") {
+              vscode.commands.executeCommand("workbench.action.openSettings", "dcf.executablePath");
+            }
+          });
+      } else {
+        vscode.window.showErrorMessage(`DCF language server failed to start: ${err.message}`);
+      }
+    };
+    const proc = (() => {
+      try {
+        return spawn(bin, ["lsp"], { stdio: ["pipe", "pipe", "pipe"] });
+      } catch (err) {
+        reportSpawnError(err);
+        return null;
+      }
+    })();
+    if (!proc) return;
+    this.proc = proc;
+    this.buffer = Buffer.alloc(0);
+
+    const isCurrent = () => this.proc === proc;
+
+    proc.on("error", (err) => {
+      if (!isCurrent()) return;
+      reportSpawnError(err);
+    });
+    proc.stdin.on("error", (err) => {
+      this.output.appendLine(`[dcf] stdin error: ${err.message}`);
+    });
+    proc.stdout.on("data", (chunk) => {
+      if (!isCurrent()) return;
+      this._onData(chunk);
+    });
+    proc.stderr.on("data", (chunk) => this.output.append(chunk.toString("utf8")));
+    proc.on("exit", (code, signal) => {
+      this.output.appendLine(`[dcf] server exited (code=${code}, signal=${signal})`);
+      if (!isCurrent()) return;
+      this.initialized = false;
+      this.proc = null;
+      this.buffer = Buffer.alloc(0);
       for (const [, p] of this.pending) {
         p.reject(new Error("dcf lsp exited"));
       }
       this.pending.clear();
     });
 
-    const folders = vscode.workspace.workspaceFolders;
-    const rootUri = folders && folders.length > 0 ? folders[0].uri.toString() : null;
+    const folders = vscode.workspace.workspaceFolders || [];
+    const rootUri = folders.length > 0 ? folders[0].uri.toString() : null;
+    const workspaceFolders =
+      folders.length > 0 ? folders.map((f) => ({ uri: f.uri.toString(), name: f.name })) : null;
     this.request("initialize", {
       processId: process.pid,
       rootUri,
+      workspaceFolders,
       capabilities: {
         textDocument: {
           completion: { completionItem: { snippetSupport: false } },
           hover: { contentFormat: ["markdown", "plaintext"] },
-          publishDiagnostics: {},
+          publishDiagnostics: { tagSupport: { valueSet: [1, 2] } },
           formatting: {},
           definition: {},
+          references: {},
+          rename: {},
+          documentSymbol: { hierarchicalDocumentSymbolSupport: true },
           codeAction: {},
+          inlayHint: {},
         },
       },
     })
       .then(() => {
+        if (!isCurrent()) return;
         this.initialized = true;
         this.notify("initialized", {});
         for (const doc of vscode.workspace.textDocuments) {
-          if (doc.languageId === "dcf") {
+          if (isFileDcfDoc(doc)) {
             this.didOpen(doc);
           }
         }
@@ -74,13 +124,23 @@ class DcfLspClient {
   }
 
   stop() {
-    if (!this.proc) return;
-    try {
-      this.notify("exit", null);
-      this.proc.kill();
-    } catch (_) {}
+    const proc = this.proc;
     this.proc = null;
     this.initialized = false;
+    this.buffer = Buffer.alloc(0);
+    for (const [, p] of this.pending) {
+      p.reject(new Error("dcf lsp stopped"));
+    }
+    this.pending.clear();
+    if (!proc) return;
+    try {
+      if (proc.stdin && proc.stdin.writable) {
+        const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", method: "exit", params: null }), "utf8");
+        const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "ascii");
+        proc.stdin.write(Buffer.concat([header, body]));
+      }
+      proc.kill();
+    } catch (_) {}
   }
 
   _send(msg) {
@@ -108,7 +168,7 @@ class DcfLspClient {
   }
 
   didOpen(doc) {
-    if (!this.initialized || doc.languageId !== "dcf") return;
+    if (!this.initialized || !isFileDcfDoc(doc)) return;
     this.notify("textDocument/didOpen", {
       textDocument: {
         uri: doc.uri.toString(),
@@ -120,7 +180,7 @@ class DcfLspClient {
   }
 
   didChange(doc) {
-    if (!this.initialized || doc.languageId !== "dcf") return;
+    if (!this.initialized || !isFileDcfDoc(doc)) return;
     this.notify("textDocument/didChange", {
       textDocument: { uri: doc.uri.toString(), version: doc.version },
       contentChanges: [{ text: doc.getText() }],
@@ -128,7 +188,7 @@ class DcfLspClient {
   }
 
   didClose(doc) {
-    if (doc.languageId !== "dcf") return;
+    if (!isFileDcfDoc(doc)) return;
     this.diagnostics.delete(doc.uri);
     if (!this.initialized) return;
     this.notify("textDocument/didClose", {
@@ -184,6 +244,14 @@ class DcfLspClient {
         };
         const diag = new vscode.Diagnostic(range, d.message, sevMap[d.severity] ?? vscode.DiagnosticSeverity.Error);
         diag.source = d.source || "dcf";
+        if (Array.isArray(d.tags) && d.tags.length > 0) {
+          const tagMap = {
+            1: vscode.DiagnosticTag.Unnecessary,
+            2: vscode.DiagnosticTag.Deprecated,
+          };
+          const mapped = d.tags.map((t) => tagMap[t]).filter((t) => t !== undefined);
+          if (mapped.length > 0) diag.tags = mapped;
+        }
         return diag;
       });
       this.diagnostics.set(uri, diags);
@@ -191,8 +259,64 @@ class DcfLspClient {
   }
 }
 
+function isFileDcfDoc(doc) {
+  if (!doc || doc.languageId !== "dcf" || !doc.uri) return false;
+  if (typeof doc.uri.scheme === "string") return doc.uri.scheme === "file";
+  return typeof doc.uri.toString === "function" && doc.uri.toString().startsWith("file:");
+}
+
 function toRange(r) {
   return new vscode.Range(r.start.line, r.start.character, r.end.line, r.end.character);
+}
+
+function toLspRange(r) {
+  return {
+    start: { line: r.start.line, character: r.start.character },
+    end: { line: r.end.line, character: r.end.character },
+  };
+}
+
+function toWorkspaceEdit(edit) {
+  if (!edit || !edit.changes) return null;
+  const we = new vscode.WorkspaceEdit();
+  for (const [u, list] of Object.entries(edit.changes)) {
+    const uri = vscode.Uri.parse(u);
+    for (const te of list) {
+      we.replace(uri, toRange(te.range), te.newText);
+    }
+  }
+  return we;
+}
+
+function toDocumentSymbol(s) {
+  const kind = Math.max(0, (s.kind || 1) - 1);
+  const name = typeof s.name === "string" && s.name.length > 0 ? s.name : "(anonymous)";
+  const ds = new vscode.DocumentSymbol(
+    name,
+    s.detail || "",
+    kind,
+    toRange(s.range),
+    toRange(s.selectionRange || s.range)
+  );
+  if (Array.isArray(s.children) && s.children.length > 0) {
+    ds.children = s.children.map(toDocumentSymbol);
+  }
+  return ds;
+}
+
+function serializeDiagnostics(diags) {
+  const sevToLsp = {
+    [vscode.DiagnosticSeverity.Error]: 1,
+    [vscode.DiagnosticSeverity.Warning]: 2,
+    [vscode.DiagnosticSeverity.Information]: 3,
+    [vscode.DiagnosticSeverity.Hint]: 4,
+  };
+  return (diags || []).map((d) => ({
+    range: toLspRange(d.range),
+    severity: sevToLsp[d.severity] ?? 1,
+    source: d.source || "dcf",
+    message: d.message,
+  }));
 }
 
 function activate(context) {
@@ -242,9 +366,14 @@ function activate(context) {
       },
       "=",
       " ",
+      ":",
       ".",
       "$",
-      "/"
+      "/",
+      "@",
+      "|",
+      "[",
+      '"'
     ),
     vscode.languages.registerHoverProvider(selector, {
       async provideHover(doc, pos) {
@@ -298,25 +427,109 @@ function activate(context) {
         try {
           const actions = await client.request("textDocument/codeAction", {
             textDocument: { uri: doc.uri.toString() },
-            range: {
-              start: { line: range.start.line, character: range.start.character },
-              end: { line: range.end.line, character: range.end.character },
-            },
-            context: { diagnostics: [] },
+            range: toLspRange(range),
+            context: { diagnostics: serializeDiagnostics(ctx && ctx.diagnostics) },
           });
           return (actions || []).map((a) => {
             const ca = new vscode.CodeAction(a.title, vscode.CodeActionKind.QuickFix);
-            if (a.edit && a.edit.changes) {
-              const we = new vscode.WorkspaceEdit();
-              for (const [u, list] of Object.entries(a.edit.changes)) {
-                const uri = vscode.Uri.parse(u);
-                for (const te of list) {
-                  we.replace(uri, toRange(te.range), te.newText);
-                }
-              }
-              ca.edit = we;
-            }
+            const we = toWorkspaceEdit(a.edit);
+            if (we) ca.edit = we;
             return ca;
+          });
+        } catch (_) {
+          return [];
+        }
+      },
+    }),
+    vscode.languages.registerReferenceProvider(selector, {
+      async provideReferences(doc, pos, ctx) {
+        if (!client.initialized) return [];
+        try {
+          const res = await client.request("textDocument/references", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+            context: { includeDeclaration: !!(ctx && ctx.includeDeclaration) },
+          });
+          if (!Array.isArray(res)) return [];
+          return res.map((l) => new vscode.Location(vscode.Uri.parse(l.uri), toRange(l.range)));
+        } catch (_) {
+          return [];
+        }
+      },
+    }),
+    vscode.languages.registerRenameProvider(selector, {
+      async provideRenameEdits(doc, pos, newName) {
+        if (!client.initialized) return null;
+        try {
+          const res = await client.request("textDocument/rename", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+            newName,
+          });
+          return toWorkspaceEdit(res);
+        } catch (_) {
+          return null;
+        }
+      },
+    }),
+    vscode.languages.registerDocumentSymbolProvider(selector, {
+      async provideDocumentSymbols(doc) {
+        if (!client.initialized) return [];
+        try {
+          const res = await client.request("textDocument/documentSymbol", {
+            textDocument: { uri: doc.uri.toString() },
+          });
+          if (!Array.isArray(res)) return [];
+          return res.map(toDocumentSymbol);
+        } catch (_) {
+          return [];
+        }
+      },
+    }),
+    vscode.languages.registerInlayHintsProvider(selector, {
+      async provideInlayHints(doc, range) {
+        if (!client.initialized) return [];
+        try {
+          const res = await client.request("textDocument/inlayHint", {
+            textDocument: { uri: doc.uri.toString() },
+            range: toLspRange(range),
+          });
+          if (!Array.isArray(res)) return [];
+          return res.map((h) => {
+            const pos = new vscode.Position(h.position.line, h.position.character);
+            let label;
+            if (typeof h.label === "string") {
+              label = h.label;
+            } else if (Array.isArray(h.label)) {
+              label = h.label.map((part) => {
+                const lp = new vscode.InlayHintLabelPart(String(part && part.value !== undefined ? part.value : ""));
+                if (part && part.tooltip) {
+                  lp.tooltip =
+                    typeof part.tooltip === "string"
+                      ? part.tooltip
+                      : new vscode.MarkdownString(part.tooltip.value || "");
+                }
+                if (part && part.location && part.location.uri && part.location.range) {
+                  lp.location = new vscode.Location(vscode.Uri.parse(part.location.uri), toRange(part.location.range));
+                }
+                return lp;
+              });
+            } else {
+              label = String(h.label || "");
+            }
+            let kind;
+            if (h.kind === 1) kind = vscode.InlayHintKind.Type;
+            else if (h.kind === 2) kind = vscode.InlayHintKind.Parameter;
+            const ih = new vscode.InlayHint(pos, label, kind);
+            if (h.paddingLeft) ih.paddingLeft = true;
+            if (h.paddingRight) ih.paddingRight = true;
+            if (h.tooltip) {
+              ih.tooltip =
+                typeof h.tooltip === "string"
+                  ? h.tooltip
+                  : new vscode.MarkdownString(h.tooltip.value || "");
+            }
+            return ih;
           });
         } catch (_) {
           return [];

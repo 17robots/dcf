@@ -1,0 +1,784 @@
+// Declarative CLI metadata (`kit.AppDef` / `CmdDef` / `FlagDef`), help rendering,
+// Levenshtein suggestions, `dcf diff`, `dcf doctor`, `dcf completions`, and `dcf self-update`.
+use "dcf"
+use kit "../deps/kit"
+use "core/strings"
+use "std/console"
+use "std/fs"
+
+fn cli_clone_strs(items: []const str) []const str in region {
+  if items.len == 0 { return [] }
+  out := #alloc([]str, items.len)
+  for i in 0..items.len { out[i] = items[i] }
+  return out[..]
+}
+
+fn cli_clone_flags(items: []const kit.FlagDef) []const kit.FlagDef in region {
+  if items.len == 0 { return [] }
+  out := #alloc([]kit.FlagDef, items.len)
+  for i in 0..items.len { out[i] = items[i] }
+  return out[..]
+}
+
+fn cli_clone_cmds(items: []const kit.CmdDef) []const kit.CmdDef in region {
+  if items.len == 0 { return [] }
+  out := #alloc([]kit.CmdDef, items.len)
+  for i in 0..items.len { out[i] = items[i] }
+  return out[..]
+}
+
+fn dcf_app_def() kit.AppDef in region {
+  global_flags := cli_clone_flags([
+    .{
+      long: "schema-prefix",
+      value_name: "NAME=DIR",
+      desc: "Register a $NAME schema prefix for this invocation",
+    },
+  ])
+
+  cmds: [..]kit.CmdDef
+  #reserve(&cmds, 28)
+
+  #push(&cmds, .{
+    name: "check",
+    summary: "Validate DCF data files against schemas",
+    usage: "FILE [OVERLAY...] [options]",
+    flags: cli_clone_flags([
+      .{ long: "schema", value_name: "SCHEMA", desc: "Validate against SCHEMA (repeatable)" },
+      .{ long: "no-schema", desc: "Ignore //@schema headers and inferred schemas" },
+      .{ long: "json", desc: "Emit structured JSON diagnostics to stdout" },
+      .{ long: "diagnostics", value_name: "MODE", desc: "Diagnostic output format: human or json", default_val: "human" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf check app.dcf",
+      "dcf check base.dcf prod.dcf --schema app.schema.dcf",
+      "dcf check app.dcf --json",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "resolve",
+    summary: "Expand use/extend imports and optional schema defaults",
+    usage: "FILE [OVERLAY...] [options]",
+    flags: cli_clone_flags([
+      .{ long: "schema", value_name: "SCHEMA", desc: "Use SCHEMA for validation/defaults (repeatable)" },
+      .{ long: "no-schema", desc: "Ignore //@schema headers and inferred schemas" },
+      .{ long: "defaults", desc: "Fill in default values from the schema" },
+      .{ long: "schema-file", desc: "Resolve and flatten a .schema.dcf file" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf resolve prod.dcf --defaults",
+      "dcf resolve base.dcf prod.dcf",
+      "dcf resolve derived.schema.dcf",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "schema",
+    summary: "Validate a .schema.dcf file",
+    usage: "SCHEMA",
+    examples: cli_clone_strs([
+      "dcf schema app.schema.dcf",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "init",
+    summary: "Generate a starter .dcf file from a schema",
+    usage: "SCHEMA [options]",
+    flags: cli_clone_flags([
+      .{ long: "output", short: "o", value_name: "FILE", desc: "Write output to FILE instead of stdout" },
+      .{ long: "force", short: "f", desc: "Overwrite existing output file" },
+      .{ long: "no-optional", desc: "Omit optional (?) fields" },
+      .{ long: "exclude-optional", desc: "Alias for --no-optional", hidden: true },
+      .{ long: "include-optional", desc: "Uncomment optional (?) fields" },
+      .{ long: "minimal", desc: "Emit required fields only" },
+      .{ long: "no-comments", desc: "Omit /// schema doc comments" },
+      .{ long: "no-schema-header", desc: "Omit leading //@schema directive" },
+      .{ long: "schema-path", value_name: "PATH", desc: "Override path written in //@schema" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf init app.schema.dcf -o app.dcf",
+      "dcf init app.schema.dcf -o prod.dcf --minimal",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "gen",
+    summary: "Generate typed Dyn or C99 config loaders from a schema",
+    usage: "<dyn|c> SCHEMA [options]",
+    flags: cli_clone_flags([
+      .{ long: "output", short: "o", value_name: "FILE", desc: "Write generated code to FILE" },
+      .{ long: "root", value_name: "NAME", desc: "Root struct name", default_val: "Config" },
+      .{ long: "prefix", value_name: "NAME", desc: "C identifier prefix for 'c' target", default_val: "app" },
+      .{ long: "dcf-import", value_name: "PATH", desc: "Dyn import path for 'dyn' target", default_val: "deps/dcf" },
+    ]),
+    subcommands: cli_clone_cmds([
+      .{ name: "dyn", summary: "Generate a typed Dyn config loader module" },
+      .{ name: "c", summary: "Generate a typed C99 header loader" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf gen dyn app.schema.dcf -o config_gen.dyn --root Config",
+      "dcf gen c app.schema.dcf -o app_config.h --prefix app",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "json",
+    summary: "Export DCF data (and overlays) to JSON",
+    usage: "FILE [OVERLAY...] [options]",
+    flags: cli_clone_flags([
+      .{ long: "schema", value_name: "SCHEMA", desc: "Schema for validation/defaults (repeatable)" },
+      .{ long: "no-schema", desc: "Ignore //@schema headers and inferred schemas" },
+      .{ long: "resolve", desc: "Validate and fill schema defaults before exporting" },
+      .{ long: "pretty", desc: "Pretty-print JSON output" },
+      .{ long: "typed", desc: "Preserve duration and size type tags" },
+      .{ long: "safe-numbers", desc: "Quote integers larger than 2^53 - 1" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf json app.dcf --pretty",
+      "dcf json app.dcf --resolve --pretty",
+      "dcf json base.dcf prod.dcf --schema app.schema.dcf --resolve",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "from-json",
+    summary: "Convert JSON from a file or stdin into canonical DCF",
+    usage: "[FILE|-] [options]",
+    flags: cli_clone_flags([
+      .{ long: "output", short: "o", value_name: "FILE", desc: "Write DCF output to FILE instead of stdout" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf from-json config.json -o config.dcf",
+      "echo '{\"a\":1,\"b\":\"hello world\"}' | dcf from-json -",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "from-toml",
+    summary: "Convert TOML from a file or stdin into canonical DCF",
+    usage: "[FILE|-] [options]",
+    flags: cli_clone_flags([
+      .{ long: "output", short: "o", value_name: "FILE", desc: "Write DCF output to FILE instead of stdout" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf from-toml Cargo.toml -o cargo.dcf",
+      "cat app.toml | dcf from-toml -",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "from-yaml",
+    summary: "Convert YAML from a file or stdin into canonical DCF",
+    usage: "[FILE|-] [options]",
+    flags: cli_clone_flags([
+      .{ long: "output", short: "o", value_name: "FILE", desc: "Write DCF output to FILE instead of stdout" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf from-yaml config.yaml -o config.dcf",
+      "cat compose.yml | dcf from-yaml -",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "import",
+    summary: "Convert JSON, YAML, .env, or TOML into canonical DCF",
+    usage: "[FILE|-] [options]",
+    flags: cli_clone_flags([
+      .{ long: "from", value_name: "FORMAT", desc: "Input format: json, yaml, env, or toml (auto-detected)" },
+      .{ long: "output", short: "o", value_name: "FILE", desc: "Write DCF output to FILE instead of stdout" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf import config.json -o config.dcf",
+      "dcf import config.yaml -o config.dcf",
+      "dcf import .env.production -o prod.dcf",
+      "dcf import Cargo.toml",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "infer",
+    summary: "Infer a .schema.dcf from one or more DCF data files",
+    usage: "FILE... [options]",
+    flags: cli_clone_flags([
+      .{ long: "output", short: "o", value_name: "FILE", desc: "Write schema output to FILE instead of stdout" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf infer app.dcf -o app.schema.dcf",
+      "dcf infer dev.dcf staging.dcf prod.dcf -o app.schema.dcf",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "fmt",
+    summary: "Format DCF data or schema files while preserving comments",
+    usage: "[FILE|DIR|-]... [options]",
+    flags: cli_clone_flags([
+      .{ long: "write", short: "w", desc: "Rewrite files in place" },
+      .{ long: "check", desc: "Exit 1 and report any files that need formatting" },
+      .{ long: "diff", desc: "Print unified diff without modifying files" },
+      .{ long: "schema", desc: "Treat input as a .schema.dcf file" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf fmt app.dcf",
+      "dcf fmt --write config/ app.dcf",
+      "dcf fmt --check .",
+      "cat app.dcf | dcf fmt -",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "get",
+    summary: "Query a value from a DCF file by dot/index path",
+    usage: "FILE PATH [options]",
+    flags: cli_clone_flags([
+      .{ long: "resolve", desc: "Fill schema defaults before querying" },
+      .{ long: "schema", value_name: "SCHEMA", desc: "Use SCHEMA for validation/defaults (repeatable)" },
+      .{ long: "no-schema", desc: "Ignore //@schema headers and inferred schemas" },
+      .{ long: "json", desc: "Output matched value as JSON" },
+      .{ long: "raw", short: "r", desc: "Output raw scalar text (default for scalars)" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf get app.dcf database.host",
+      "dcf get app.dcf routes[0].method",
+      "dcf get app.dcf timeout --resolve",
+      "dcf get app.dcf database --json",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "set",
+    summary: "Surgically update or add a value while preserving comments",
+    usage: "FILE PATH VALUE [options]",
+    flags: cli_clone_flags([
+      .{ long: "write", short: "w", desc: "Write modified DCF back to FILE in place" },
+      .{ long: "no-schema", desc: "Skip //@schema validation before writing" },
+      .{ long: "schema", value_name: "SCHEMA", desc: "Validate result against SCHEMA (repeatable)" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf set app.dcf port 9090 --write",
+      "dcf set app.dcf database.host db.prod.local -w",
+      "dcf set app.dcf routes[0].method POST",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "diff",
+    summary: "Semantically compare two DCF files",
+    usage: "FILE_A FILE_B [options]",
+    flags: cli_clone_flags([
+      .{ long: "resolve", desc: "Expand schema defaults before comparing" },
+      .{ long: "schema", value_name: "SCHEMA", desc: "Use SCHEMA for validation/defaults (repeatable)" },
+      .{ long: "no-schema", desc: "Ignore //@schema headers and inferred schemas" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf diff dev.dcf prod.dcf",
+      "dcf diff dev.dcf prod.dcf --resolve",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "json-schema",
+    summary: "Export a .schema.dcf as JSON Schema (Draft 2020-12)",
+    usage: "SCHEMA",
+    examples: cli_clone_strs([
+      "dcf json-schema app.schema.dcf > app.schema.json",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "lsp",
+    summary: "Run the stdio Language Server Protocol server",
+    usage: "[--schema-prefix NAME=DIR]...",
+    examples: cli_clone_strs([
+      "dcf lsp",
+      "dcf lsp --schema-prefix acme=/path/to/schemas",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "prefixes",
+    summary: "Manage $prefix schema directories",
+    usage: "[list | set NAME DIR | rm NAME]",
+    subcommands: cli_clone_cmds([
+      .{ name: "list", summary: "List registered schema prefixes" },
+      .{ name: "set", summary: "Register a schema prefix directory" },
+      .{ name: "rm", summary: "Remove a registered schema prefix" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf prefixes list",
+      "dcf prefixes set acme ~/acme/schemas",
+      "dcf prefixes rm acme",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "migrate-schema",
+    summary: "Migrate a legacy DCF 0.2 schema to current syntax",
+    usage: "SCHEMA",
+    examples: cli_clone_strs([
+      "dcf migrate-schema old.schema.dcf > new.schema.dcf",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "completions",
+    summary: "Generate shell tab-completion scripts (bash, zsh, fish)",
+    usage: "<bash|zsh|fish>",
+    subcommands: cli_clone_cmds([
+      .{ name: "bash", summary: "Bash completion script" },
+      .{ name: "zsh", summary: "Zsh completion script" },
+      .{ name: "fish", summary: "Fish completion script" },
+    ]),
+    examples: cli_clone_strs([
+      "eval \"$(dcf completions bash)\"",
+      "eval \"$(dcf completions zsh)\"",
+      "dcf completions fish | source",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "doctor",
+    summary: "Check dcf installation, schema prefix registry, and environment",
+    usage: "[--json]",
+    flags: cli_clone_flags([
+      .{ long: "json", desc: "Emit diagnostics report as compact JSON" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf doctor",
+      "dcf doctor --json",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "self-update",
+    summary: "Update dcf to the latest signed GitHub release",
+    usage: "[VERSION | --version VERSION] [--check] [--force]",
+    flags: cli_clone_flags([
+      .{ long: "version", value_name: "VERSION", desc: "Install a specific release version" },
+      .{ long: "check", desc: "Check whether a newer release is available" },
+      .{ long: "force", desc: "Reinstall same version or overwrite package-managed install" },
+    ]),
+    examples: cli_clone_strs([
+      "dcf self-update --check",
+      "dcf self-update",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "version",
+    summary: "Print version information",
+    usage: "",
+    examples: cli_clone_strs([
+      "dcf version",
+      "dcf -V",
+    ]),
+  })
+
+  #push(&cmds, .{
+    name: "help",
+    summary: "Show help for dcf or a specific subcommand",
+    usage: "[COMMAND]",
+    examples: cli_clone_strs([
+      "dcf help",
+      "dcf help check",
+    ]),
+  })
+
+  return .{
+    name: "dcf",
+    version: Version,
+    summary: "configuration language with schemas",
+    usage: "dcf <command> [options] [args...]",
+    global_flags: global_flags,
+    commands: cmds[..],
+  }
+}
+
+fn cli_command_alias(input: str) str {
+  case input {
+    "format", "pretty", "reformat" => return "fmt"
+    "validate", "lint", "verify" => return "check"
+    "convert", "export", "to-json" => return "json"
+    "scaffold", "new", "create" => return "init"
+    "generate", "codegen" => return "gen"
+    "query", "read", "pick" => return "get"
+    "edit", "patch", "write" => return "set"
+    "compare", "delta" => return "diff"
+    "update", "upgrade" => return "self-update"
+    "completion", "complete" => return "completions"
+    "from", "parse" => return "import"
+    "from_json", "json2dcf" => return "from-json"
+    "from_toml", "toml", "toml2dcf" => return "from-toml"
+    "from_yaml", "yaml", "yml", "yaml2dcf" => return "from-yaml"
+    "health", "diag", "diagnose", "status" => return "doctor"
+    "guess", "derive" => return "infer"
+    "prefix" => return "prefixes"
+    "migrate" => return "migrate-schema"
+    "jsonschema" => return "json-schema"
+    _ => return ""
+  }
+}
+
+fn unknown_command(input: str) i32 {
+  region scratch(label: "dcf.cli.unknown_cmd", limit: 64 * 1024) {
+    app := dcf_app_def()
+    console.eprintln("dcf: unknown command '{}'", input)
+    hint := cli_command_alias(input)
+    if hint.len == 0 {
+      hint = kit.suggest_cmd(input, app.commands)
+    }
+    if hint.len > 0 {
+      console.eprintln("  did you mean '{}'?", hint)
+    }
+    console.eprintln("Run 'dcf help' for available commands.")
+  }
+  return 2
+}
+
+fn unknown_flag(cmd_name: str, bad_flag: str) i32 {
+  region scratch(label: "dcf.cli.unknown_flag", limit: 64 * 1024) {
+    app := dcf_app_def()
+    flag_tok := bad_flag
+    eq := strings.find_byte(bad_flag, '=') catch bad_flag.len
+    if eq < bad_flag.len { flag_tok = bad_flag[..eq] }
+    sug: str = ""
+    if cmd_name.len > 0 {
+      cmd := kit.find_cmd(app.commands, cmd_name)
+      if cmd != nil {
+        merged := #alloc([]kit.FlagDef, cmd.flags.len + app.global_flags.len)
+        for i in 0..cmd.flags.len { merged[i] = cmd.flags[i] }
+        for i in 0..app.global_flags.len { merged[cmd.flags.len + i] = app.global_flags[i] }
+        sug = kit.suggest_flag(flag_tok, merged[..])
+      } else {
+        sug = kit.suggest_flag(flag_tok, app.global_flags)
+      }
+      if sug.len > 0 && sug != flag_tok {
+        console.eprintln("dcf {}: unknown flag '{}' (did you mean '{}'?)", cmd_name, bad_flag, sug)
+      } else {
+        console.eprintln("dcf {}: unknown flag '{}'", cmd_name, bad_flag)
+      }
+      console.eprintln("Run 'dcf {} --help' for usage.", cmd_name)
+    } else {
+      sug = kit.suggest_flag(flag_tok, app.global_flags)
+      if sug.len > 0 && sug != flag_tok {
+        console.eprintln("dcf: unknown flag '{}' (did you mean '{}'?)", bad_flag, sug)
+      } else {
+        console.eprintln("dcf: unknown flag '{}'", bad_flag)
+      }
+      console.eprintln("Run 'dcf --help' for usage.")
+    }
+  }
+  return 2
+}
+
+fn print_help() i32 {
+  region scratch(label: "dcf.cli.help", limit: 128 * 1024) {
+    app := dcf_app_def()
+    color := kit.use_color(1)
+    console.print("{}", kit.render_app_help(&app, color))
+    console.println("")
+    console.println("{}", kit.bold("Examples:", color))
+    console.println("  dcf check app.dcf                 Validate against //@schema or syntax")
+    console.println("  dcf fmt --write .                 Format all *.dcf files in place")
+    console.println("  dcf json app.dcf --resolve        Resolve defaults and export JSON")
+    console.println("  dcf from-json config.json         Convert JSON into canonical DCF")
+  }
+  return 0
+}
+
+fn print_subcommand_usage(cmd_name: str) i32 {
+  region scratch(label: "dcf.cli.usage", limit: 64 * 1024) {
+    app := dcf_app_def()
+    cmd := kit.find_cmd(app.commands, cmd_name)
+    if cmd != nil {
+      if cmd.usage.len > 0 {
+        console.eprintln("usage: dcf {} {}", cmd.name, cmd.usage)
+      } else {
+        console.eprintln("usage: dcf {}", cmd.name)
+      }
+    } else {
+      console.eprintln("usage: dcf <command> [options] [args...]")
+    }
+    console.eprintln("Run 'dcf {} --help' for more information.", cmd_name)
+  }
+  return 2
+}
+
+fn print_subcommand_help(cmd_name: str) i32 {
+  if cmd_name == "help" { return print_help() }
+  region scratch(label: "dcf.cli.cmd_help", limit: 128 * 1024) {
+    app := dcf_app_def()
+    cmd := kit.find_cmd(app.commands, cmd_name)
+    if cmd == nil { return unknown_command(cmd_name) }
+    console.print("{}", kit.render_cmd_help(app.name, cmd, app.global_flags, kit.use_color(1)))
+  }
+  return 0
+}
+
+fn cmd_help(arguments: []str) i32 {
+  if arguments.len == 0 { return print_help() }
+  if arguments[0] == "-h" || arguments[0] == "--help" { return print_help() }
+  return print_subcommand_help(arguments[0])
+}
+
+// ------------------------------------------------------------------ dcf diff
+
+fn diff_load_and_prepare(
+  path: str,
+  do_resolve: bool,
+  no_schema: bool,
+  explicit_schemas: []const str,
+  out_text: *str,
+  out_had_schema: *bool,
+) i32 in region {
+  out_had_schema.* = false
+  source := read(path) catch err {
+    console.eprintln("dcf diff: {}: {}", path, err)
+    return 1
+  }
+  problem: dcf.Problem
+  loader := make_fs_schema_loader()
+  base: str = ""
+  if path != "-" { base = normalize_path(path) }
+  root := dcf.parse_tree_with_loader(source, base, &loader, &problem) catch {
+    return report_with_source(path, source, &problem)
+  }
+
+  schema_paths: [32]str
+  schema_count: usize = 0
+  for sp in explicit_schemas {
+    if schema_count < 32 {
+      schema_paths[schema_count] = sp
+      schema_count += 1
+    }
+  }
+  if schema_count == 0 && do_resolve && !no_schema {
+    headers: [32]SchemaHeader
+    schema_disabled := false
+    hcount := extract_schema_headers_with_extend(&loader, base, source, headers[..], &schema_disabled)
+    if !schema_disabled {
+      for hi in 0..hcount {
+        if schema_count >= 32 { break }
+        if headers[hi].fragment.len > 0 {
+          schema_paths[schema_count] = strings.format("{}#{}", headers[hi].resolved_path, headers[hi].fragment)
+        } else {
+          schema_paths[schema_count] = headers[hi].resolved_path
+        }
+        schema_count += 1
+      }
+    }
+  }
+  if schema_count > 0 {
+    out_had_schema.* = true
+    rules: *const dcf.Schema = nil
+    for si in 0..schema_count {
+      parsed := load_schema_file(schema_paths[si], &problem)
+      if parsed == nil { return 1 }
+      if rules == nil {
+        rules = parsed
+      } else {
+        rules = dcf.merge_schemas(rules, parsed, &problem) catch { return report(schema_paths[si], &problem) }
+      }
+    }
+    if do_resolve {
+      root = dcf.resolve(root, rules, &problem) catch {
+        return report_with_source(path, source, &problem)
+      }
+    } else {
+      problems := dcf.check_all(root, rules)
+      if problems.len > 0 {
+        for p_idx in 0..problems.len {
+          _ = report_with_source(path, source, &problems[p_idx])
+        }
+        return 1
+      }
+    }
+  }
+  out_text.* = dcf.format_value(root)
+  return 0
+}
+
+fn cmd_diff(arguments: []str) i32 in region {
+  do_resolve := false
+  no_schema := false
+  schema_paths: [32]str
+  schema_count: usize = 0
+  files: [2]str
+  file_count: usize = 0
+  i: usize = 0
+  for i < arguments.len {
+    arg := arguments[i]
+    if arg == "-h" || arg == "--help" { return print_subcommand_help("diff") }
+    if arg == "--resolve" {
+      do_resolve = true
+      i += 1
+      continue
+    }
+    if arg == "--no-schema" {
+      no_schema = true
+      i += 1
+      continue
+    }
+    if arg == "--schema" {
+      if i + 1 >= arguments.len || schema_count >= 32 {
+        console.eprintln("dcf diff: --schema requires a schema path")
+        return 2
+      }
+      schema_paths[schema_count] = arguments[i + 1]
+      schema_count += 1
+      i += 2
+      continue
+    }
+    if arg.len > 1 && arg[0] == '-' { return unknown_flag("diff", arg) }
+    if file_count >= 2 {
+      console.eprintln("dcf diff: unexpected extra argument '{}'", arg)
+      return 2
+    }
+    files[file_count] = arg
+    file_count += 1
+    i += 1
+  }
+  if file_count != 2 { return print_subcommand_usage("diff") }
+  text_a: str = ""
+  text_b: str = ""
+  had_schema_a := false
+  had_schema_b := false
+  rc_a := diff_load_and_prepare(files[0], do_resolve, no_schema, schema_paths[..schema_count], &text_a, &had_schema_a)
+  if rc_a != 0 { return rc_a }
+  rc_b := diff_load_and_prepare(files[1], do_resolve, no_schema, schema_paths[..schema_count], &text_b, &had_schema_b)
+  if rc_b != 0 { return rc_b }
+  if do_resolve && !had_schema_a && !had_schema_b {
+    console.eprintln("dcf diff: --resolve requires --schema SCHEMA or a //@schema header")
+    return 2
+  }
+  if text_a == text_b { return 0 }
+  console.print("{}", format_unified_diff_labels(files[0], files[1], text_a, text_b, diag_use_color(1)))
+  return 1
+}
+
+// ------------------------------------------------------------------ completions, doctor & self-update
+
+fn cmd_completions(arguments: []str) i32 {
+  region scratch(label: "dcf.completions", limit: 256 * 1024) {
+    app := dcf_app_def()
+    spec := kit.to_completion_spec(&app)
+    return kit.run_completions_cmd(&spec, arguments)
+  }
+}
+
+fn doctor_check_registry(reg: str) kit.DoctorCheck in region {
+  if reg.len == 0 {
+    return .{
+      name: "prefixes registry",
+      status: .Warn,
+      detail: "HOME and XDG_CONFIG_HOME unset",
+      hint: "set HOME or XDG_CONFIG_HOME to store $prefix schema mappings",
+    }
+  }
+  if !fs.exists(reg) {
+    return .{
+      name: "prefixes registry",
+      status: .Warn,
+      detail: strings.format("{} not found (optional)", reg),
+      hint: "run 'dcf prefixes set <name> <dir>' or '<tool> schemas' to register schema prefixes",
+    }
+  }
+  src := read_regular_file(reg, MaxFile) catch err {
+    return .{
+      name: "prefixes registry",
+      status: .Fail,
+      detail: strings.format("cannot read {}: {}", reg, err),
+      hint: "check file permissions on prefixes.dcf",
+    }
+  }
+  problem: dcf.Problem
+  tree := dcf.parse_tree(src, &problem) catch nil
+  if tree == nil || tree.kind != .Table {
+    return .{
+      name: "prefixes registry",
+      status: .Fail,
+      detail: strings.format("invalid DCF in {}: {}", reg, dcf.describe(&problem)),
+      hint: strings.format("fix syntax errors in {}", reg),
+    }
+  }
+  reg_count: usize = 0
+  m := tree.first
+  for m != nil {
+    if m.kind == .String && m.key.len > 0 && m.text.len > 0 { reg_count += 1 }
+    m = m.next
+  }
+  return .{
+    name: "prefixes registry",
+    status: .Ok,
+    detail: strings.format("{} ({} registered)", reg, reg_count),
+  }
+}
+
+fn cmd_doctor(arguments: []str) i32 {
+  as_json := false
+  for arg in arguments {
+    case arg {
+      "-h", "--help" => return print_subcommand_help("doctor")
+      "--json" => { as_json = true }
+      _ => {
+        if arg.len > 1 && arg[0] == '-' { return unknown_flag("doctor", arg) }
+        console.eprintln("dcf doctor: unexpected argument '{}'", arg)
+        return print_subcommand_usage("doctor")
+      }
+    }
+  }
+  region scratch(label: "dcf.doctor", limit: 2 * 1024 * 1024) {
+    checks: [..]kit.DoctorCheck
+    #reserve(&checks, 16)
+
+    exe := kit.self_executable("dcf")
+    if exe.len > 0 {
+      #push(&checks, .{
+        name: "dcf",
+        status: .Ok,
+        detail: strings.format("v{} ({})", Version, exe),
+      })
+    } else {
+      #push(&checks, .{
+        name: "dcf",
+        status: .Ok,
+        detail: strings.format("v{}", Version),
+      })
+    }
+
+    #push(&checks, doctor_check_registry(prefixes_registry_path()))
+
+    entries: [64]SchemaPrefixPair
+    pcount := collect_all_schema_prefixes(entries[..])
+    for pi in 0..pcount {
+      e := entries[pi]
+      pname := strings.format("prefix ${}", e.name)
+      md := fs.metadata(e.dir) catch .{}
+      if fs.is_directory(md) {
+        #push(&checks, .{
+          name: pname,
+          status: .Ok,
+          detail: strings.format("-> {}", e.dir),
+        })
+      } else {
+        #push(&checks, .{
+          name: pname,
+          status: .Warn,
+          detail: strings.format("-> {} (directory missing)", e.dir),
+          hint: strings.format("run 'dcf prefixes set {} <dir>' or 'dcf prefixes rm {}'", e.name, e.name),
+        })
+      }
+    }
+
+    #push(&checks, kit.check_binary_on_path("dyn", false, "install dyn from https://github.com/17robots/dyn to compile generated Dyn loaders"))
+    #push(&checks, kit.check_binary_on_path("curl", false, "install curl to enable 'dcf self-update'"))
+
+    return kit.run_doctor_report("dcf", Version, checks[..], as_json)
+  }
+}
+
+fn cmd_self_update(arguments: []str) i32 {
+  return kit.run_self_update("17robots/dcf", "dcf", Version, "", arguments, "")
+}

@@ -3006,6 +3006,759 @@ def test_lsp_inlay_hints():
     print("PASS lsp inlayHintProvider ($ref, schema aliases/formats/defaults, range filter)")
 
 
+def test_day1_json_resolve_fmt_help():
+    with tempfile.TemporaryDirectory(prefix="dcf-day1-") as tmp:
+        d = Path(tmp)
+        # 1. dcf json --resolve auto-discovers //@schema
+        sch = d / "app.schema.dcf"
+        sch.write_text("name: string\nport: u16 = 8080\ntimeout: duration = 5s\n", encoding="utf-8")
+        app = d / "app.dcf"
+        app.write_text("//@schema app.schema.dcf\nname = chirp\n", encoding="utf-8")
+        rj = run(DCF, "json", str(app), "--resolve", "--pretty")
+        assert rj.returncode == 0, f"json --resolve //@schema failed: {rj.stderr}"
+        obj = json.loads(rj.stdout)
+        assert obj == {"name": "chirp", "port": 8080, "timeout": 5000000000}, obj
+
+        # json --resolve without schema gives clean error (not 650-char wall)
+        bare = d / "bare.dcf"
+        bare.write_text("name = chirp\n", encoding="utf-8")
+        rj_err = run(DCF, "json", str(bare), "--resolve")
+        assert rj_err.returncode == 2
+        assert "//@schema" in rj_err.stderr and len(rj_err.stderr) < 200, rj_err.stderr
+
+        # 2. Multi-file and directory dcf fmt, skipping .git/deps/build/node_modules
+        proj = d / "proj"
+        (proj / "cfg").mkdir(parents=True)
+        for skip in (".git", "deps", "build", "node_modules"):
+            (proj / skip).mkdir(parents=True)
+            (proj / skip / "ignored.dcf").write_text("a=1\n", encoding="utf-8")
+        f1 = proj / "a.dcf"
+        f2 = proj / "cfg" / "b.dcf"
+        f_ok = proj / "cfg" / "clean.dcf"
+        f1.write_text("x=1\n", encoding="utf-8")
+        f2.write_text("y=2\n", encoding="utf-8")
+        f_ok.write_text("z = 3\n", encoding="utf-8")
+
+        r_chk = run(DCF, "fmt", "--check", str(proj))
+        assert r_chk.returncode == 1, f"expected fmt --check to fail: {r_chk.stderr}"
+        assert "a.dcf" in r_chk.stderr and "b.dcf" in r_chk.stderr, r_chk.stderr
+        assert "ignored.dcf" not in r_chk.stderr, r_chk.stderr
+        assert "clean.dcf" not in r_chk.stderr, r_chk.stderr
+
+        # Multi-file explicit paths with --write
+        r_wr = run(DCF, "fmt", "--write", str(f1), str(f2))
+        assert r_wr.returncode == 0, r_wr.stderr
+        assert f1.read_text(encoding="utf-8") == "x = 1\n"
+        assert f2.read_text(encoding="utf-8") == "y = 2\n"
+        # Ignored files must remain untouched
+        assert (proj / ".git" / "ignored.dcf").read_text(encoding="utf-8") == "a=1\n"
+        assert (proj / "deps" / "ignored.dcf").read_text(encoding="utf-8") == "a=1\n"
+        assert (proj / "build" / "ignored.dcf").read_text(encoding="utf-8") == "a=1\n"
+        assert (proj / "node_modules" / "ignored.dcf").read_text(encoding="utf-8") == "a=1\n"
+        # Now directory check passes!
+        r_chk2 = run(DCF, "fmt", "--check", str(proj))
+        assert r_chk2.returncode == 0, r_chk2.stderr
+
+        # 3. Bare `dcf` prints clean help (exit 0)
+        r_bare = run(DCF)
+        assert r_bare.returncode == 0, r_bare.stderr
+        assert "Usage: dcf <command>" in r_bare.stdout and "import" in r_bare.stdout and "diff" in r_bare.stdout
+
+        # Per-subcommand --help / -h and `dcf help <cmd>`
+        for sub in (
+            "check", "resolve", "schema", "init", "gen", "json", "fmt",
+            "import", "infer", "get", "set", "diff", "json-schema", "lsp",
+            "prefixes", "migrate-schema", "completions", "self-update", "version",
+        ):
+            rh1 = run(DCF, sub, "--help")
+            assert rh1.returncode == 0 and len(rh1.stdout.strip()) > 0, f"{sub} --help failed: {rh1.stderr}"
+            assert "usage: dcf check FILE [OVERLAY...] [--schema SCHEMA]... [--no-schema] [--json|--diagnostics json] |" not in rh1.stdout
+            rh2 = run(DCF, sub, "-h")
+            assert rh2.returncode == 0, f"{sub} -h failed: {rh2.stderr}"
+            rh3 = run(DCF, "help", sub)
+            assert rh3.returncode == 0 and sub in rh3.stdout, f"help {sub} failed: {rh3.stderr}"
+
+        # Unknown command typo suggestions
+        for bad, expected in [("format", "fmt"), ("validate", "check"), ("improt", "import"), ("chcek", "check")]:
+            ru = run(DCF, bad)
+            assert ru.returncode == 2
+            assert f"did you mean '{expected}'?" in ru.stderr, f"for {bad}: {ru.stderr}"
+        ru_far = run(DCF, "zzzzunknowncmd")
+        assert ru_far.returncode == 2 and "unknown command" in ru_far.stderr
+
+    print("PASS day1 fixes (json --resolve //@schema, multi-file/dir fmt, per-cmd --help, typo suggestions)")
+
+
+def test_import_and_infer():
+    with tempfile.TemporaryDirectory(prefix="dcf-imp-inf-") as tmp:
+        d = Path(tmp)
+        # 1. dcf import JSON
+        jf = d / "cfg.json"
+        jf.write_text(
+            json.dumps({
+                "name": "chirp",
+                "port": 8080,
+                "debug": False,
+                "rate": 1.5,
+                "dropped": None,
+                "db": {"host": "localhost", "port": 5432},
+                "tags": ["web", "api"],
+            }),
+            encoding="utf-8",
+        )
+        out_j = d / "from_json.dcf"
+        rj = run(DCF, "import", str(jf), "-o", str(out_j))
+        assert rj.returncode == 0, rj.stderr
+        assert run(DCF, "check", str(out_j)).returncode == 0
+        back = json.loads(run(DCF, "json", str(out_j)).stdout)
+        assert back == {
+            "name": "chirp",
+            "port": 8080,
+            "debug": False,
+            "rate": 1.5,
+            "db": {"host": "localhost", "port": 5432},
+            "tags": ["web", "api"],
+        }, back
+
+        # stdin JSON import with --from json
+        r_stdin = subprocess.run(
+            [DCF, "import", "-", "--from", "json"],
+            input='{"a": 1, "b": true}\n',
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert r_stdin.returncode == 0, r_stdin.stderr
+        assert "a = 1" in r_stdin.stdout and "b = true" in r_stdin.stdout
+
+        # 2. dcf import .env
+        envf = d / ".env.production"
+        envf.write_text(
+            '# comment line\n'
+            'export PORT=8080 # inline comment\n'
+            'DEBUG=true\n'
+            'RATE=0.75\n'
+            'HOST=localhost\n'
+            'URL=https://example.com/path#frag\n'
+            'QUOTED_NUM="8080"\n'
+            'SINGLE=\'a # not comment\'\n'
+            'EMPTY=\n',
+            encoding="utf-8",
+        )
+        out_e = d / "from_env.dcf"
+        re = run(DCF, "import", str(envf), "-o", str(out_e))
+        assert re.returncode == 0, re.stderr
+        assert run(DCF, "check", str(out_e)).returncode == 0
+        ej = json.loads(run(DCF, "json", str(out_e)).stdout)
+        assert ej["PORT"] == 8080
+        assert ej["DEBUG"] is True
+        assert ej["RATE"] == 0.75
+        assert ej["HOST"] == "localhost"
+        assert ej["URL"] == "https://example.com/path#frag"
+        assert ej["QUOTED_NUM"] == "8080"
+        assert ej["SINGLE"] == "a # not comment"
+        assert ej["EMPTY"] == ""
+
+        # 3. dcf import TOML
+        tomlf = d / "app.toml"
+        tomlf.write_text(
+            '# sample toml\n'
+            'title = "Chirp"\n'
+            'port = 8_080\n'
+            'hex_val = 0xff\n'
+            'enabled = true\n'
+            'created = 2025-01-15T12:00:00Z\n'
+            'tags = ["a", "b",]\n'
+            'inline = { x = 1, y = "hi" }\n'
+            '\n'
+            '[database]\n'
+            'host = "db.local"\n'
+            'pool.max = 16\n'
+            '\n'
+            '[[routes]]\n'
+            'method = "GET"\n'
+            'path = "/"\n'
+            '\n'
+            '[[routes]]\n'
+            'method = "POST"\n'
+            'path = "/login"\n',
+            encoding="utf-8",
+        )
+        out_t = d / "from_toml.dcf"
+        rt = run(DCF, "import", str(tomlf), "-o", str(out_t))
+        assert rt.returncode == 0, rt.stderr
+        assert run(DCF, "check", str(out_t)).returncode == 0
+        tj = json.loads(run(DCF, "json", str(out_t)).stdout)
+        assert tj["title"] == "Chirp"
+        assert tj["port"] == 8080
+        assert tj["hex_val"] == 255
+        assert tj["enabled"] is True
+        assert tj["created"] == "2025-01-15T12:00:00Z"
+        assert tj["tags"] == ["a", "b"]
+        assert tj["inline"] == {"x": 1, "y": "hi"}
+        assert tj["database"] == {"host": "db.local", "pool": {"max": 16}}
+        assert tj["routes"] == [{"method": "GET", "path": "/"}, {"method": "POST", "path": "/login"}]
+
+        # 4. dcf infer (multi-file merge, optional keys, format detection, valid schema)
+        dev = d / "dev.dcf"
+        dev.write_text(
+            'name = chirp\n'
+            'port = 8080\n'
+            'ratio = 1\n'
+            'timeout = 5s\n'
+            'max_body = 4MiB\n'
+            'debug = true\n'
+            'homepage = "https://example.com/app"\n'
+            'contact = "ops@example.com"\n'
+            'bind_ip = "127.0.0.1"\n'
+            'listen = "0.0.0.0:8080"\n'
+            'version = "1.2.3"\n'
+            'id = "550e8400-e29b-41d4-a716-446655440000"\n'
+            'deployed_at = "2025-01-15T12:00:00Z"\n'
+            'routes = [\n'
+            '  { method = GET, path = / }\n'
+            '  { method = POST, path = /login, auth = true }\n'
+            ']\n',
+            encoding="utf-8",
+        )
+        prod = d / "prod.dcf"
+        prod.write_text(
+            'name = chirp\n'
+            'port = 443\n'
+            'ratio = 2.5\n'
+            'timeout = 10s\n'
+            'max_body = 16MiB\n'
+            'homepage = "https://prod.example.com"\n'
+            'contact = "admin@example.com"\n'
+            'bind_ip = "10.0.0.1"\n'
+            'listen = "10.0.0.1:443"\n'
+            'version = "2.0.0"\n'
+            'id = "123e4567-e89b-12d3-a456-426614174000"\n'
+            'deployed_at = "2025-02-20T08:30:00Z"\n'
+            'tls = true\n'
+            'routes = [\n'
+            '  { method = GET, path = /health }\n'
+            ']\n',
+            encoding="utf-8",
+        )
+        inferred = d / "inferred.schema.dcf"
+        ri = run(DCF, "infer", str(dev), str(prod), "-o", str(inferred))
+        assert ri.returncode == 0, ri.stderr
+        sch_text = inferred.read_text(encoding="utf-8")
+        assert "debug?: bool" in sch_text, sch_text
+        assert "tls?: bool" in sch_text, sch_text
+        assert "ratio: float" in sch_text, sch_text
+        assert "timeout: duration" in sch_text, sch_text
+        assert "max_body: size" in sch_text, sch_text
+        assert "homepage: string format url" in sch_text, sch_text
+        assert "contact: string format email" in sch_text, sch_text
+        assert "bind_ip: string format ipv4" in sch_text, sch_text
+        assert "listen: string format hostport" in sch_text, sch_text
+        assert "version: string format semver" in sch_text, sch_text
+        assert "id: string format uuid" in sch_text, sch_text
+        assert "deployed_at: string format rfc3339" in sch_text, sch_text
+        assert "auth?: bool" in sch_text, sch_text
+        # Inferred schema must parse cleanly and validate BOTH source files!
+        assert run(DCF, "schema", str(inferred)).returncode == 0, sch_text
+        assert run(DCF, "check", str(dev), "--schema", str(inferred)).returncode == 0
+        assert run(DCF, "check", str(prod), "--schema", str(inferred)).returncode == 0
+
+    print("PASS dcf import (JSON, .env, TOML) + dcf infer (multi-file merge + formats)")
+
+
+def test_get_and_set():
+    with tempfile.TemporaryDirectory(prefix="dcf-get-set-") as tmp:
+        d = Path(tmp)
+        sch = d / "app.schema.dcf"
+        sch.write_text(
+            'name: string\n'
+            'port: u16 = 8080 min 1\n'
+            'timeout: duration = 5s\n'
+            'database: {\n'
+            '  host: string\n'
+            '  ssl?: bool\n'
+            '}\n'
+            'routes: [{\n'
+            '  method: GET | POST | PUT | DELETE\n'
+            '  path: string\n'
+            '}]\n'
+            'extra?: string\n',
+            encoding="utf-8",
+        )
+        cfg = d / "app.dcf"
+        orig = (
+            '//@schema app.schema.dcf\n'
+            '// Top-level service config\n'
+            'name = chirp\n'
+            'port = 18090 // HTTP port\n'
+            '\n'
+            'database {\n'
+            '  // primary host\n'
+            '  host = localhost\n'
+            '}\n'
+            '\n'
+            'routes = [\n'
+            '  { method = GET, path = / }\n'
+            '  { method = POST, path = /login }\n'
+            ']\n'
+        )
+        cfg.write_text(orig, encoding="utf-8")
+
+        # dcf get scalars, nested paths, list indices, --resolve, --json, missing path
+        assert run(DCF, "get", str(cfg), "name").stdout.strip() == "chirp"
+        assert run(DCF, "get", str(cfg), "port").stdout.strip() == "18090"
+        assert run(DCF, "get", str(cfg), "database.host").stdout.strip() == "localhost"
+        assert run(DCF, "get", str(cfg), ".routes[0].method").stdout.strip() == "GET"
+        assert run(DCF, "get", str(cfg), "routes[1].path").stdout.strip() == "/login"
+        r_res = run(DCF, "get", str(cfg), "timeout", "--resolve")
+        assert r_res.returncode == 0 and r_res.stdout.strip() == "5s", (r_res.stdout, r_res.stderr)
+        r_js = run(DCF, "get", str(cfg), "database", "--json")
+        assert r_js.returncode == 0 and json.loads(r_js.stdout) == {"host": "localhost"}
+        r_miss = run(DCF, "get", str(cfg), "database.missing_key")
+        assert r_miss.returncode != 0
+
+        # dcf set surgical scalar patch preserves comments!
+        rs1 = run(DCF, "set", str(cfg), "port", "9090", "--write")
+        assert rs1.returncode == 0, rs1.stderr
+        after1 = cfg.read_text(encoding="utf-8")
+        assert "port = 9090 // HTTP port\n" in after1, after1
+        assert "// Top-level service config\n" in after1, after1
+        assert "// primary host\n" in after1, after1
+
+        # dcf set nested array element field preserves everything else
+        rs2 = run(DCF, "set", str(cfg), "routes[0].method", "PUT", "-w")
+        assert rs2.returncode == 0, rs2.stderr
+        assert "{ method = PUT, path = / }" in cfg.read_text(encoding="utf-8")
+
+        # dcf set inserts missing leaf key into block table cleanly
+        rs3 = run(DCF, "set", str(cfg), "database.ssl", "true", "--write")
+        assert rs3.returncode == 0, rs3.stderr
+        after3 = cfg.read_text(encoding="utf-8")
+        assert "  ssl = true\n" in after3 and "// primary host\n" in after3, after3
+        assert run(DCF, "get", str(cfg), "database.ssl").stdout.strip() == "true"
+
+        # dcf set appends top-level missing key and handles spaces in string value
+        rs4 = run(DCF, "set", str(cfg), "extra", "hello world", "--write")
+        assert rs4.returncode == 0, rs4.stderr
+        assert run(DCF, "get", str(cfg), "extra").stdout.strip() == "hello world"
+
+        # dcf set schema validation rejects invalid value WITHOUT modifying file
+        before_bad = cfg.read_text(encoding="utf-8")
+        rs_bad = run(DCF, "set", str(cfg), "port", "0", "--write")
+        assert rs_bad.returncode != 0, "expected schema validation to fail for port = 0"
+        assert cfg.read_text(encoding="utf-8") == before_bad, "file was modified despite schema error!"
+
+        # --no-schema bypasses validation
+        rs_nosh = run(DCF, "set", str(cfg), "port", "0", "--no-schema")
+        assert rs_nosh.returncode == 0 and "port = 0 // HTTP port" in rs_nosh.stdout
+
+    print("PASS dcf get & dcf set (dot/index query, --resolve, comment-preserving patch, schema guard)")
+
+
+def test_diff_completions_self_update_and_vscode():
+    with tempfile.TemporaryDirectory(prefix="dcf-diff-comp-") as tmp:
+        d = Path(tmp)
+        sch = d / "app.schema.dcf"
+        sch.write_text("name: string\nport: u16 = 8080\n", encoding="utf-8")
+        a = d / "a.dcf"
+        b = d / "b.dcf"
+        c = d / "c.dcf"
+        a.write_text("//@schema app.schema.dcf\n// comment\nname = chirp\n", encoding="utf-8")
+        b.write_text("//@schema app.schema.dcf\nname=chirp\nport = 8080\n", encoding="utf-8")
+        c.write_text("//@schema app.schema.dcf\nname = chirp\nport = 9090\n", encoding="utf-8")
+
+        # Without --resolve, a and b differ (b has explicit port = 8080)
+        rd1 = run(DCF, "diff", str(a), str(b))
+        assert rd1.returncode == 1 and "+port = 8080" in rd1.stdout, (rd1.returncode, rd1.stdout)
+        # With --resolve, a fills port = 8080 default so a and b are identical!
+        rd2 = run(DCF, "diff", str(a), str(b), "--resolve")
+        assert rd2.returncode == 0 and rd2.stdout == "", (rd2.returncode, rd2.stdout)
+        # With --resolve, a and c differ (8080 vs 9090)
+        rd3 = run(DCF, "diff", str(a), str(c), "--resolve")
+        assert rd3.returncode == 1 and "-port = 8080" in rd3.stdout and "+port = 9090" in rd3.stdout, rd3.stdout
+
+        # dcf completions bash|zsh|fish
+        for shell in ("bash", "zsh", "fish"):
+            rc = run(DCF, "completions", shell)
+            assert rc.returncode == 0, f"completions {shell} failed: {rc.stderr}"
+            for kw in ("import", "infer", "get", "set", "diff", "completions", "self-update"):
+                assert kw in rc.stdout, f"missing {kw} in {shell} completions"
+        assert run(DCF, "completions", "powershell").returncode == 2
+
+        # dcf self-update --help
+        rsu = run(DCF, "self-update", "--help")
+        assert rsu.returncode == 0 and "self-update" in rsu.stdout
+
+        # VS Code extension JS syntax + live mock-vscode integration against real `build/dcf lsp`
+        ext_js = ROOT / "editors" / "vscode" / "extension.js"
+        node_chk = subprocess.run(["node", "--check", str(ext_js)], capture_output=True, text=True, timeout=10)
+        assert node_chk.returncode == 0, f"node --check failed: {node_chk.stderr}"
+
+        # End-to-end provider test in Node using a lightweight vscode stub
+        ws_dir = d / "ws"
+        ws_dir.mkdir()
+        (ws_dir / "app.schema.dcf").write_text("name: string\nport: u16 = 8080\nlocals?: { base_port: u16 }\n", encoding="utf-8")
+        doc_file = ws_dir / "app.dcf"
+        doc_text = "//@schema app.schema.dcf\nlocals {\n  base_port = 8080\n}\nname = chirp\nport = $locals.base_port\n"
+        doc_file.write_text(doc_text, encoding="utf-8")
+
+        harness = d / "test_vscode_ext.js"
+        harness.write_text(
+            r'''
+"use strict";
+const Module = require("module");
+const assert = require("assert");
+const path = require("path");
+
+const dcfBin = process.argv[2];
+const extPath = process.argv[3];
+const wsDir = process.argv[4];
+const docPath = process.argv[5];
+const docText = process.argv[6];
+
+const providers = {};
+const errors = [];
+let published = null;
+
+class Position { constructor(line, character) { this.line = line; this.character = character; } }
+class Range {
+  constructor(a, b, c, d) {
+    if (a instanceof Position) { this.start = a; this.end = b; }
+    else { this.start = new Position(a, b); this.end = new Position(c, d); }
+  }
+}
+class Uri {
+  constructor(s) { this._s = s; }
+  toString() { return this._s; }
+  static parse(s) { return new Uri(s); }
+  static file(p) { return new Uri("file://" + p); }
+}
+class Location { constructor(uri, range) { this.uri = uri; this.range = range; } }
+class Diagnostic { constructor(range, message, severity) { this.range = range; this.message = message; this.severity = severity; } }
+class MarkdownString { constructor(value) { this.value = value; } }
+class Hover { constructor(contents) { this.contents = contents; } }
+class CompletionItem { constructor(label, kind) { this.label = label; this.kind = kind; } }
+class CodeAction { constructor(title, kind) { this.title = title; this.kind = kind; } }
+class WorkspaceEdit {
+  constructor() { this.edits = []; }
+  replace(uri, range, newText) { this.edits.push({ uri: uri.toString(), range, newText }); }
+}
+class DocumentSymbol {
+  constructor(name, detail, kind, range, selectionRange) {
+    this.name = name; this.detail = detail; this.kind = kind;
+    this.range = range; this.selectionRange = selectionRange; this.children = [];
+  }
+}
+class InlayHint { constructor(position, label, kind) { this.position = position; this.label = label; this.kind = kind; } }
+class TextEdit { static replace(range, newText) { return { range, newText }; } }
+
+let currentBin = dcfBin;
+const docObj = {
+  uri: Uri.file(docPath),
+  languageId: "dcf",
+  version: 1,
+  getText: () => docText,
+};
+
+const vscodeMock = {
+  Position, Range, Uri, Location, Diagnostic, MarkdownString, Hover,
+  CompletionItem, CodeAction, WorkspaceEdit, DocumentSymbol, InlayHint, TextEdit,
+  DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+  DiagnosticTag: { Unnecessary: 1, Deprecated: 2 },
+  CompletionItemKind: { Property: 9 },
+  CodeActionKind: { QuickFix: "quickfix" },
+  InlayHintKind: { Type: 1, Parameter: 2 },
+  window: {
+    createOutputChannel: () => ({ appendLine: () => {}, append: () => {}, dispose: () => {} }),
+    showErrorMessage: (msg) => { errors.push(msg); return Promise.resolve(undefined); },
+    showInformationMessage: () => {},
+  },
+  commands: {
+    registerCommand: () => ({ dispose: () => {} }),
+    executeCommand: () => {},
+  },
+  workspace: {
+    workspaceFolders: [
+      { uri: Uri.file(wsDir), name: "ws1" },
+      { uri: Uri.file(path.dirname(wsDir)), name: "ws2" },
+    ],
+    textDocuments: [docObj],
+    getConfiguration: () => ({
+      get: (k, def) => (k === "executablePath" ? currentBin : def),
+    }),
+    onDidOpenTextDocument: () => ({ dispose: () => {} }),
+    onDidChangeTextDocument: () => ({ dispose: () => {} }),
+    onDidCloseTextDocument: () => ({ dispose: () => {} }),
+  },
+  languages: {
+    createDiagnosticCollection: () => ({
+      set: (u, d) => { published = d; },
+      delete: () => {},
+      dispose: () => {},
+    }),
+    registerCompletionItemProvider: (_, p) => { providers.completion = p; return { dispose: () => {} }; },
+    registerHoverProvider: (_, p) => { providers.hover = p; return { dispose: () => {} }; },
+    registerDefinitionProvider: (_, p) => { providers.definition = p; return { dispose: () => {} }; },
+    registerDocumentFormattingEditProvider: (_, p) => { providers.formatting = p; return { dispose: () => {} }; },
+    registerCodeActionsProvider: (_, p) => { providers.codeAction = p; return { dispose: () => {} }; },
+    registerReferenceProvider: (_, p) => { providers.references = p; return { dispose: () => {} }; },
+    registerRenameProvider: (_, p) => { providers.rename = p; return { dispose: () => {} }; },
+    registerDocumentSymbolProvider: (_, p) => { providers.documentSymbol = p; return { dispose: () => {} }; },
+    registerInlayHintsProvider: (_, p) => { providers.inlayHints = p; return { dispose: () => {} }; },
+  },
+};
+
+const origLoad = Module._load;
+Module._load = function (req, parent, isMain) {
+  if (req === "vscode") return vscodeMock;
+  return origLoad.apply(this, arguments);
+};
+
+const ext = require(extPath);
+const ctx = { subscriptions: [] };
+ext.activate(ctx);
+
+(async () => {
+  try {
+    // Wait for initialize + didOpen
+    await new Promise((r) => setTimeout(r, 300));
+    assert(providers.references, "reference provider not registered");
+    assert(providers.rename, "rename provider not registered");
+    assert(providers.documentSymbol, "documentSymbol provider not registered");
+    assert(providers.inlayHints, "inlayHints provider not registered");
+
+    const syms = await providers.documentSymbol.provideDocumentSymbols(docObj);
+    assert(syms.length >= 3, "expected document symbols: " + JSON.stringify(syms));
+    assert(syms.some((s) => s.name === "port"), "missing port symbol");
+
+    const refs = await providers.references.provideReferences(docObj, new Position(2, 3), { includeDeclaration: true });
+    assert(refs.length >= 2, "expected >=2 references for base_port, got " + refs.length);
+
+    const ren = await providers.rename.provideRenameEdits(docObj, new Position(2, 3), "http_port");
+    assert(ren && ren.edits.length >= 2, "expected >=2 rename edits");
+
+    const hints = await providers.inlayHints.provideInlayHints(docObj, new Range(0, 0, 10, 0));
+    assert(hints.length >= 1, "expected inlay hints");
+
+    // Verify codeAction serializes ctx.diagnostics -> returns real QuickFix for missing required key!
+    const fakeDiag = new Diagnostic(new Range(1, 0, 1, 10), 'missing required key "name"', 0);
+    fakeDiag.source = "dcf";
+    const actions = await providers.codeAction.provideCodeActions(docObj, new Range(1, 0, 1, 10), { diagnostics: [fakeDiag] });
+    assert(actions.length >= 1 && actions.some((a) => a.title.includes("name")), "expected quickfix for missing key: " + JSON.stringify(actions));
+
+    // Clean up first client
+    for (const s of ctx.subscriptions) { if (s && s.dispose) s.dispose(); }
+
+    // Now test ENOENT actionable error message
+    currentBin = "/nonexistent/dcf-missing-binary-xyz";
+    const ctx2 = { subscriptions: [] };
+    ext.activate(ctx2);
+    await new Promise((r) => setTimeout(r, 200));
+    assert(errors.some((e) => e.includes("not found on PATH") && e.includes("dcf.executablePath")), "expected ENOENT actionable error: " + JSON.stringify(errors));
+    for (const s of ctx2.subscriptions) { if (s && s.dispose) s.dispose(); }
+    process.exit(0);
+  } catch (err) {
+    console.error(err);
+    process.exit(1);
+  }
+})();
+''',
+            encoding="utf-8",
+        )
+        r_node = subprocess.run(
+            ["node", str(harness), str(Path(DCF).resolve()), str(ext_js), str(ws_dir), str(doc_file), doc_text],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert r_node.returncode == 0, f"VS Code extension harness failed:\nstdout: {r_node.stdout}\nstderr: {r_node.stderr}"
+
+    print("PASS dcf diff + completions + self-update + VS Code extension live LSP integration")
+
+
+def test_wave2a_cli_doctor_converters_and_inference():
+    with tempfile.TemporaryDirectory(prefix="dcf-wave2a-") as tmp:
+        d = Path(tmp)
+
+        # 1. -V / --version / version consistency
+        v1 = run(DCF, "version")
+        v2 = run(DCF, "-V")
+        v3 = run(DCF, "--version")
+        assert v1.returncode == 0 and v2.returncode == 0 and v3.returncode == 0
+        assert v1.stdout == v2.stdout == v3.stdout and v1.stdout.startswith("dcf "), (v1.stdout, v2.stdout, v3.stdout)
+
+        # 2. Per-subcommand --help for new commands + unknown flag suggestions
+        for sub in ("doctor", "from-json", "from-toml", "from-yaml"):
+            rh = run(DCF, sub, "--help")
+            assert rh.returncode == 0 and sub in rh.stdout, f"{sub} --help: {rh.stdout} {rh.stderr}"
+        rf1 = run(DCF, "check", "--schem")
+        assert rf1.returncode == 2 and "unknown flag '--schem'" in rf1.stderr and "did you mean '--schema'?" in rf1.stderr, rf1.stderr
+        rf2 = run(DCF, "fmt", "--writ")
+        assert rf2.returncode == 2 and "unknown flag '--writ'" in rf2.stderr and "did you mean '--write'?" in rf2.stderr, rf2.stderr
+        rf3 = run(DCF, "--bogus-flag")
+        assert rf3.returncode == 2 and "unknown flag '--bogus-flag'" in rf3.stderr, rf3.stderr
+
+        # 3. dcf doctor & dcf doctor --json (missing, valid, and malformed prefixes.dcf)
+        env_clean = os.environ.copy()
+        env_clean["HOME"] = str(d / "home_missing")
+        env_clean["XDG_CONFIG_HOME"] = str(d / "xdg_missing")
+        env_clean.pop("DCF_SCHEMA_PREFIXES", None)
+        r_doc1 = subprocess.run([DCF, "doctor", "--json"], env=env_clean, capture_output=True, text=True, timeout=15)
+        assert r_doc1.returncode == 0, (r_doc1.stdout, r_doc1.stderr)
+        doc_obj = json.loads(r_doc1.stdout)
+        assert doc_obj["tool"] == "dcf" and doc_obj["ok"] is True, doc_obj
+        assert any(c["name"] == "prefixes registry" and c["status"] == "warn" for c in doc_obj["checks"]), doc_obj
+
+        xdg_ok = d / "xdg_ok"
+        (xdg_ok / "dcf").mkdir(parents=True)
+        schema_dir = d / "my_deck_schemas"
+        schema_dir.mkdir()
+        (schema_dir / "deck.schema.dcf").write_text("default?: string\nrecipes: map { { sh: string } }\n", encoding="utf-8")
+        (xdg_ok / "dcf" / "prefixes.dcf").write_text(f'deck = "{schema_dir}"\n', encoding="utf-8")
+        env_ok = os.environ.copy()
+        env_ok["XDG_CONFIG_HOME"] = str(xdg_ok)
+        env_ok.pop("DCF_SCHEMA_PREFIXES", None)
+        r_doc2 = subprocess.run([DCF, "doctor", "--json"], env=env_ok, capture_output=True, text=True, timeout=15)
+        assert r_doc2.returncode == 0, (r_doc2.stdout, r_doc2.stderr)
+        doc_obj2 = json.loads(r_doc2.stdout)
+        assert doc_obj2["ok"] is True
+        assert any(c["name"] == "prefixes registry" and c["status"] == "ok" for c in doc_obj2["checks"]), doc_obj2
+        assert any(c["name"] == "prefix $deck" and c["status"] == "ok" for c in doc_obj2["checks"]), doc_obj2
+
+        # Broken prefixes.dcf causes doctor to exit 1 with fail
+        xdg_bad = d / "xdg_bad"
+        (xdg_bad / "dcf").mkdir(parents=True)
+        (xdg_bad / "dcf" / "prefixes.dcf").write_text("bad = = =\n", encoding="utf-8")
+        env_bad = os.environ.copy()
+        env_bad["XDG_CONFIG_HOME"] = str(xdg_bad)
+        r_doc3 = subprocess.run([DCF, "doctor", "--json"], env=env_bad, capture_output=True, text=True, timeout=15)
+        assert r_doc3.returncode == 1, (r_doc3.stdout, r_doc3.stderr)
+        assert json.loads(r_doc3.stdout)["ok"] is False
+
+        # 4. dcf from-json, from-toml, from-yaml (stdin & files)
+        r_fj = subprocess.run(
+            [DCF, "from-json", "-"],
+            input='{"a":1,"b":"hello world","flag":true,"empty":null,"nested":{"x":2}}\n',
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert r_fj.returncode == 0, r_fj.stderr
+        assert "a = 1\n" in r_fj.stdout and 'b = "hello world"\n' in r_fj.stdout and "empty" not in r_fj.stdout, r_fj.stdout
+
+        toml_file = d / "sample.toml"
+        toml_file.write_text('name = "demo"\n[server]\nport = 8080\n', encoding="utf-8")
+        r_ft = run(DCF, "from-toml", str(toml_file))
+        assert r_ft.returncode == 0 and "name = demo\n" in r_ft.stdout and "server {\n" in r_ft.stdout, r_ft.stdout
+
+        yaml_file = d / "sample.yaml"
+        yaml_file.write_text(
+            "name: demo\n"
+            "greeting: hello world\n"
+            "server:\n"
+            "  port: 8080\n"
+            "  tls: true\n"
+            "routes:\n"
+            "  - method: GET\n"
+            "    path: /\n"
+            "  - method: POST\n"
+            "    path: /login\n",
+            encoding="utf-8",
+        )
+        r_fy = run(DCF, "from-yaml", str(yaml_file))
+        assert r_fy.returncode == 0, r_fy.stderr
+        out_fy = d / "from_yaml.dcf"
+        out_fy.write_text(r_fy.stdout, encoding="utf-8")
+        assert run(DCF, "check", str(out_fy)).returncode == 0, r_fy.stdout
+        yj = json.loads(run(DCF, "json", str(out_fy)).stdout)
+        assert yj == {
+            "name": "demo",
+            "greeting": "hello world",
+            "server": {"port": 8080, "tls": True},
+            "routes": [{"method": "GET", "path": "/"}, {"method": "POST", "path": "/login"}],
+        }, yj
+
+        # 5. Filename-based default schema inference
+        deck_good = d / "deck.dcf"
+        deck_good.write_text('default = test\nrecipes {\n  test { sh = "echo ok" }\n}\n', encoding="utf-8")
+        deck_bad = d / "sub" / "deck.dcf"
+        deck_bad.parent.mkdir()
+        deck_bad.write_text('bogus_key = 123\nrecipes {\n  test { sh = "echo ok" }\n}\n', encoding="utf-8")
+        deck_optout = d / "optout" / "deck.dcf"
+        deck_optout.parent.mkdir()
+        deck_optout.write_text('//@schema off\nbogus_key = 123\n', encoding="utf-8")
+
+        # When $deck prefix is registered: valid passes, invalid fails against inferred schema, //@schema off skips!
+        assert subprocess.run([DCF, "check", str(deck_good)], env=env_ok, capture_output=True, text=True, timeout=15).returncode == 0
+        r_inf_bad = subprocess.run([DCF, "check", str(deck_bad)], env=env_ok, capture_output=True, text=True, timeout=15)
+        assert r_inf_bad.returncode == 1 and "bogus_key" in r_inf_bad.stderr, (r_inf_bad.returncode, r_inf_bad.stderr)
+        assert subprocess.run([DCF, "check", str(deck_optout)], env=env_ok, capture_output=True, text=True, timeout=15).returncode == 0
+
+        # When $deck prefix is NOT registered: never fails on deck_bad (syntax-only check)!
+        r_inf_unreg = subprocess.run([DCF, "check", str(deck_bad)], env=env_clean, capture_output=True, text=True, timeout=15)
+        assert r_inf_unreg.returncode == 0, (r_inf_unreg.returncode, r_inf_unreg.stderr)
+
+        # Completions include doctor, from-json, from-toml, from-yaml
+        for shell in ("bash", "zsh", "fish"):
+            rc = run(DCF, "completions", shell)
+            assert rc.returncode == 0
+            for kw in ("doctor", "from-json", "from-toml", "from-yaml"):
+                assert kw in rc.stdout, f"missing {kw} in {shell} completions"
+
+    print("PASS wave2a (kit/cli help+flag suggestions, doctor, from-json/toml/yaml, filename schema inference)")
+
+
+def test_audit_regressions():
+    with tempfile.TemporaryDirectory(prefix="dcf-audit-reg-") as tmp:
+        d = Path(tmp)
+
+        # 1. Huge array index in dcf get returns exit 2 cleanly (no integer overflow panic)
+        cfg = d / "cfg.dcf"
+        cfg.write_text("routes = [{ method = GET }]\n", encoding="utf-8")
+        r_ovf = run(DCF, "get", str(cfg), "routes[99999999999999999999999999]")
+        assert r_ovf.returncode == 2 and "out of range" in r_ovf.stderr, (r_ovf.returncode, r_ovf.stderr)
+
+        # 2. dcf infer on mixed scalars and container tags emits valid DCF schema
+        f1 = d / "a.dcf"
+        f2 = d / "b.dcf"
+        f1.write_text('val = 1\nmix = [1, "two"]\nimg = "redis:7"\n', encoding="utf-8")
+        f2.write_text('val = "one"\nmix = [3]\nimg = "postgres:16"\n', encoding="utf-8")
+        sch = d / "out.schema.dcf"
+        ri = run(DCF, "infer", str(f1), str(f2), "-o", str(sch))
+        assert ri.returncode == 0, ri.stderr
+        sch_text = sch.read_text(encoding="utf-8")
+        assert "val: any" in sch_text, sch_text
+        assert "mix: [any]" in sch_text, sch_text
+        assert "hostport" not in sch_text, sch_text
+        assert run(DCF, "schema", str(sch)).returncode == 0, sch_text
+        assert run(DCF, "check", str(f1), "--schema", str(sch)).returncode == 0
+        assert run(DCF, "check", str(f2), "--schema", str(sch)).returncode == 0
+
+        # 3. dcf set: dotted ancestor in block & list, trailing comma inline table, whitespace value, flags after VALUE
+        blk = d / "blk.dcf"
+        blk.write_text("server {\n  db.host = localhost\n}\nroutes = [{ db.host = a }]\ninline = { a = 1, }\n", encoding="utf-8")
+        r_s1 = run(DCF, "set", str(blk), "server.db.port", "5432")
+        assert r_s1.returncode == 0 and "  db.port = 5432\n" in r_s1.stdout, (r_s1.returncode, r_s1.stdout, r_s1.stderr)
+        r_s2 = run(DCF, "set", str(blk), "routes[0].db.port", "5432")
+        assert r_s2.returncode == 0 and "db.port = 5432" in r_s2.stdout, (r_s2.returncode, r_s2.stdout, r_s2.stderr)
+        r_s3 = run(DCF, "set", str(blk), "inline.b", "2")
+        assert r_s3.returncode == 0 and ",," not in r_s3.stdout and "b = 2" in r_s3.stdout, (r_s3.returncode, r_s3.stdout, r_s3.stderr)
+        r_ws = run(DCF, "set", str(blk), "greeting", " hello ")
+        assert r_ws.returncode == 0 and '" hello "' in r_ws.stdout, (r_ws.returncode, r_ws.stdout, r_ws.stderr)
+        r_nl = run(DCF, "set", str(blk), "num", "123\n")
+        assert r_nl.returncode == 0 and '"123\\n"' in r_nl.stdout, (r_nl.returncode, r_nl.stdout, r_nl.stderr)
+        r_badflag = run(DCF, "set", str(blk), "inline.a", "2", "--bogus")
+        assert r_badflag.returncode == 2 and "unknown flag '--bogus'" in r_badflag.stderr, (r_badflag.returncode, r_badflag.stderr)
+        r_dash = run(DCF, "set", str(blk), "flag", "--", "-w")
+        assert r_dash.returncode == 0 and 'flag = "-w"' in r_dash.stdout, (r_dash.returncode, r_dash.stdout, r_dash.stderr)
+
+        # 4. Unknown flag with `=` must not self-suggest the same flag name
+        r_eq = run(DCF, "check", str(cfg), "--schema=foo")
+        assert r_eq.returncode == 2 and "did you mean '--schema'" not in r_eq.stderr, (r_eq.returncode, r_eq.stderr)
+
+    print("PASS audit regressions (query overflow, infer unions/hostport, set patching, unknown_flag)")
+
+
 test_merge_and_resolve()
 test_fmt()
 test_init()
@@ -3024,3 +3777,9 @@ test_fragment_schemas_and_reverse_use_lsp()
 test_security_and_bug_regressions()
 test_ux_diagnostics_and_diff()
 test_lsp_inlay_hints()
+test_day1_json_resolve_fmt_help()
+test_import_and_infer()
+test_get_and_set()
+test_diff_completions_self_update_and_vscode()
+test_wave2a_cli_doctor_converters_and_inference()
+test_audit_regressions()

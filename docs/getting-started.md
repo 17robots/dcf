@@ -9,7 +9,7 @@ DCF (Dyn Configuration Format) is a small, human-friendly configuration format w
 Prebuilt native binaries for Linux (x86-64 & ARM64), macOS (ARM64), and Windows (x86-64) are published on [GitHub Releases](https://github.com/17robots/dcf/releases):
 
 ```sh
-mise use -g github:17robots/dcf@0.18.15
+mise use -g github:17robots/dcf@0.18.16
 dcf version
 ```
 
@@ -19,7 +19,7 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 
 ### Build from source
 
-Requires [Dyn](https://17robots.github.io/dyn/) (`0.1.0-preview.98+`) and a C99 compiler:
+Requires [Dyn](https://17robots.github.io/dyn/) (`0.1.0-preview.100+`) and a C99 compiler:
 
 ```sh
 git clone https://github.com/17robots/dcf.git
@@ -58,7 +58,7 @@ dcf fmt --write app.dcf
 dcf json app.dcf --pretty
 ```
 
-> **Tip:** Files without a `//@schema` header always stay freeform in both `dcf check` and `dcf lsp` — even if a `.schema.dcf` file sits in the same directory. If you `extend` a schema-backed file and want to drop its schema, put `//@schema off` at the top.
+> **Tip:** Generic `.dcf` files without a `//@schema` header stay freeform in `dcf check` and `dcf lsp` even if a `.schema.dcf` file sits in the same directory. Well-known tool config names (`deck.dcf`, `dyn.dcf`, `cluster.dcf`, `infra.dcf`, `image.dcf`, `door.dcf`, `.dial.dcf`) automatically use their registered `$prefix` schema when installed; put `//@schema off` at the top (or pass `--no-schema`) to keep any file freeform.
 
 ## Adding a schema when you want validation
 
@@ -111,6 +111,21 @@ If someone writes an invalid value — such as `method = PATCH` or `port = 0` �
 $ dcf check app.dcf
 app.dcf:14:14: routes[0].method: expected one of "GET", "POST", "PUT", "DELETE"
 ```
+
+## Everyday CLI workflows
+
+Once you have a config, `dcf` includes everyday tools for migrating, querying, patching, and diffing configs without reaching for external parsers:
+
+```sh
+dcf import config.json -o app.dcf              # convert JSON, YAML, .env, or TOML to DCF
+dcf infer dev.dcf prod.dcf -o app.schema.dcf   # infer a schema from existing configs
+dcf get app.dcf database.host                  # query a value by dot/index path
+dcf set app.dcf port 9090 --write              # patch in place while keeping comments
+dcf diff dev.dcf prod.dcf --resolve            # compare resolved configs semantically
+dcf fmt --check .                              # check formatting across a directory
+```
+
+You can also enable shell tab-completions (`dcf completions bash|zsh|fish`), register shared schema directories (`dcf prefixes set name dir` or `--schema-prefix name=dir`), and update standalone binaries with `dcf self-update`.
 
 ## Next steps
 

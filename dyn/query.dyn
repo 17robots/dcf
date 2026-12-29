@@ -1,0 +1,982 @@
+// `dcf get FILE PATH [--resolve] [--schema S] [--json] [--raw]`
+// `dcf set FILE PATH VALUE [--write|-w] [--no-schema]`
+// jq/yq-style querying and comment-preserving in-place patching for DCF files.
+use "dcf"
+use "core/bytes"
+use "core/strings"
+use "std/console"
+use "std/fs"
+
+struct QuerySeg {
+  is_index: bool,
+  key: str,
+  index: usize,
+}
+
+fn query_parse_path(raw: str, out: []QuerySeg, err: *str) usize in region {
+  if raw.len == 0 {
+    err.* = "path cannot be empty"
+    return 0
+  }
+  at: usize = 0
+  if raw[at] == '.' {
+    at += 1
+    if at >= raw.len {
+      err.* = "path cannot be '.' alone"
+      return 0
+    }
+  }
+  count: usize = 0
+  for at < raw.len {
+    if count >= out.len {
+      err.* = "path is nested too deeply"
+      return 0
+    }
+    ch := raw[at]
+    if ch == '.' {
+      err.* = strings.format("unexpected '.' in path '{}'", raw)
+      return 0
+    }
+    if ch == '[' {
+      at += 1
+      if at >= raw.len {
+        err.* = strings.format("unclosed '[' in path '{}'", raw)
+        return 0
+      }
+      if raw[at] == '"' || raw[at] == '\'' {
+        quote := raw[at]
+        at += 1
+        kb: strings.Builder
+        closed := false
+        for at < raw.len {
+          c := raw[at]
+          if c == '\\' && at + 1 < raw.len {
+            strings.push_byte(&kb, raw[at + 1])
+            at += 2
+            continue
+          }
+          if c == quote {
+            at += 1
+            closed = true
+            break
+          }
+          strings.push_byte(&kb, c)
+          at += 1
+        }
+        if !closed || at >= raw.len || raw[at] != ']' {
+          err.* = strings.format("invalid quoted bracket key in path '{}'", raw)
+          return 0
+        }
+        at += 1 // consume ']'
+        out[count] = .{ is_index: false, key: strings.text(&kb) }
+        count += 1
+      } else {
+        num_start := at
+        idx: usize = 0
+        for at < raw.len && raw[at] != ']' {
+          if !bytes.ascii_is_digit(raw[at]) {
+            err.* = strings.format("expected non-negative integer index in path '{}'", raw)
+            return 0
+          }
+          d: usize = raw[at] - '0'
+          if idx > (0x7fffffff - d) / 10 {
+            err.* = strings.format("array index out of range in path '{}'", raw)
+            return 0
+          }
+          idx = idx * 10 + d
+          at += 1
+        }
+        if at == num_start || at >= raw.len || raw[at] != ']' {
+          err.* = strings.format("invalid array index in path '{}'", raw)
+          return 0
+        }
+        at += 1 // consume ']'
+        out[count] = .{ is_index: true, index: idx }
+        count += 1
+      }
+      if at < raw.len {
+        if raw[at] == '.' {
+          at += 1
+          if at >= raw.len {
+            err.* = strings.format("trailing '.' in path '{}'", raw)
+            return 0
+          }
+        } else if raw[at] != '[' {
+          err.* = strings.format("expected '.' or '[' after ']' in path '{}'", raw)
+          return 0
+        }
+      }
+      continue
+    }
+    if ch == '"' || ch == '\'' {
+      quote := ch
+      at += 1
+      kb: strings.Builder
+      closed := false
+      for at < raw.len {
+        c := raw[at]
+        if c == '\\' && at + 1 < raw.len {
+          strings.push_byte(&kb, raw[at + 1])
+          at += 2
+          continue
+        }
+        if c == quote {
+          at += 1
+          closed = true
+          break
+        }
+        strings.push_byte(&kb, c)
+        at += 1
+      }
+      if !closed {
+        err.* = strings.format("unterminated quoted key in path '{}'", raw)
+        return 0
+      }
+      out[count] = .{ is_index: false, key: strings.text(&kb) }
+      count += 1
+      if at < raw.len {
+        if raw[at] == '.' {
+          at += 1
+          if at >= raw.len {
+            err.* = strings.format("trailing '.' in path '{}'", raw)
+            return 0
+          }
+        } else if raw[at] != '[' {
+          err.* = strings.format("expected '.' or '[' after quoted key in path '{}'", raw)
+          return 0
+        }
+      }
+      continue
+    }
+    start := at
+    for at < raw.len && raw[at] != '.' && raw[at] != '[' && raw[at] != ']' {
+      at += 1
+    }
+    if at == start {
+      err.* = strings.format("unexpected character in path '{}'", raw)
+      return 0
+    }
+    out[count] = .{ is_index: false, key: raw[start..at] }
+    count += 1
+    if at < raw.len {
+      if raw[at] == '.' {
+        at += 1
+        if at >= raw.len {
+          err.* = strings.format("trailing '.' in path '{}'", raw)
+          return 0
+        }
+      } else if raw[at] != '[' {
+        err.* = strings.format("unexpected ']' in path '{}'", raw)
+        return 0
+      }
+    }
+  }
+  return count
+}
+
+fn query_navigate(root: *const dcf.Value, segs: []const QuerySeg) *const dcf.Value {
+  cur := root
+  for seg in segs {
+    if seg.is_index {
+      cur = dcf.at(cur, seg.index)
+    } else {
+      cur = dcf.get(cur, seg.key)
+    }
+    if dcf.is_missing(cur) { return cur }
+  }
+  return cur
+}
+
+fn query_print_value(val: *const dcf.Value, as_json: bool) in region {
+  if as_json {
+    console.println("{}", dcf.to_json_options(val, false, false))
+    return
+  }
+  case dcf.kind(val) {
+    .String => console.println("{}", val.text)
+    .Bool => {
+      if val.boolean {
+        console.println("true")
+      } else {
+        console.println("false")
+      }
+    }
+    .Integer => {
+      if val.text.len > 0 {
+        console.println("{}", val.text)
+      } else if val.negative {
+        console.println("-{}", val.magnitude)
+      } else {
+        console.println("{}", val.magnitude)
+      }
+    }
+    .Float, .Duration, .Size => {
+      if val.text.len > 0 {
+        console.println("{}", val.text)
+      } else {
+        console.print("{}", dcf.format_value(val))
+      }
+    }
+    .List, .Table => {
+      console.print("{}", dcf.format_value(val))
+    }
+    .Missing => {}
+  }
+}
+
+fn cmd_get(arguments: []str) i32 in region {
+  do_resolve := false
+  as_json := false
+  no_schema := false
+  schema_paths: [32]str
+  schema_count: usize = 0
+  pos_args: [4]str
+  pos_count: usize = 0
+  i: usize = 0
+  for i < arguments.len {
+    arg := arguments[i]
+    if arg == "-h" || arg == "--help" { return print_subcommand_help("get") }
+    if arg == "--resolve" {
+      do_resolve = true
+      i += 1
+      continue
+    }
+    if arg == "--json" {
+      as_json = true
+      i += 1
+      continue
+    }
+    if arg == "--raw" || arg == "-r" {
+      as_json = false
+      i += 1
+      continue
+    }
+    if arg == "--no-schema" {
+      no_schema = true
+      i += 1
+      continue
+    }
+    if arg == "--schema" {
+      if i + 1 >= arguments.len || schema_count >= 32 {
+        console.eprintln("dcf get: --schema requires a schema path")
+        return 2
+      }
+      schema_paths[schema_count] = arguments[i + 1]
+      schema_count += 1
+      i += 2
+      continue
+    }
+    if arg.len > 1 && arg[0] == '-' { return unknown_flag("get", arg) }
+    if pos_count >= 2 {
+      console.eprintln("dcf get: unexpected extra argument '{}'", arg)
+      return 2
+    }
+    pos_args[pos_count] = arg
+    pos_count += 1
+    i += 1
+  }
+  if pos_count != 2 { return print_subcommand_usage("get") }
+  file_path := pos_args[0]
+  query_path := pos_args[1]
+
+  segs: [64]QuerySeg
+  path_err: str = ""
+  seg_count := query_parse_path(query_path, segs[..], &path_err)
+  if path_err.len > 0 || seg_count == 0 {
+    console.eprintln("dcf get: {}", path_err)
+    return 2
+  }
+
+  source := read(file_path) catch err {
+    console.eprintln("dcf get: {}: {}", file_path, err)
+    return 1
+  }
+  problem: dcf.Problem
+  loader := make_fs_schema_loader()
+  base: str = ""
+  if file_path != "-" { base = normalize_path(file_path) }
+  root := dcf.parse_tree_with_loader(source, base, &loader, &problem) catch {
+    return report_with_source(file_path, source, &problem)
+  }
+
+  if do_resolve && schema_count == 0 && !no_schema {
+    headers: [32]SchemaHeader
+    schema_disabled := false
+    hcount := extract_schema_headers_with_extend(&loader, base, source, headers[..], &schema_disabled)
+    if !schema_disabled {
+      for hi in 0..hcount {
+        if headers[hi].fragment.len > 0 {
+          schema_paths[schema_count] = strings.format("{}#{}", headers[hi].resolved_path, headers[hi].fragment)
+        } else {
+          schema_paths[schema_count] = headers[hi].resolved_path
+        }
+        schema_count += 1
+      }
+    }
+  }
+  if do_resolve && schema_count == 0 {
+    console.eprintln("dcf get: --resolve requires --schema SCHEMA or a //@schema header")
+    return 2
+  }
+  if schema_count > 0 {
+    rules: *const dcf.Schema = nil
+    for si in 0..schema_count {
+      parsed := load_schema_file(schema_paths[si], &problem)
+      if parsed == nil { return 1 }
+      if rules == nil {
+        rules = parsed
+      } else {
+        rules = dcf.merge_schemas(rules, parsed, &problem) catch { return report(schema_paths[si], &problem) }
+      }
+    }
+    if do_resolve {
+      root = dcf.resolve(root, rules, &problem) catch {
+        return report_with_source(file_path, source, &problem)
+      }
+    } else {
+      problems := dcf.check_all(root, rules)
+      if problems.len > 0 {
+        for p_idx in 0..problems.len {
+          _ = report_with_source(file_path, source, &problems[p_idx])
+        }
+        return 1
+      }
+    }
+  }
+
+  found := query_navigate(root, segs[..seg_count])
+  if dcf.is_missing(found) {
+    console.eprintln("dcf get: path '{}' not found", query_path)
+    return 1
+  }
+  query_print_value(found, as_json)
+  return 0
+}
+
+// ------------------------------------------------------------------ dcf set
+
+fn query_line_col_to_byte(source: str, target_line: usize, target_col: usize) usize {
+  if target_line == 0 || target_col == 0 { return source.len }
+  at: usize = 0
+  if strings.starts_with(source, "\xef\xbb\xbf") { at = 3 }
+  line: usize = 1
+  for line < target_line && at < source.len {
+    if source[at] == '\n' { line += 1 }
+    at += 1
+  }
+  if line != target_line { return source.len }
+  col: usize = 1
+  for col < target_col && at < source.len && source[at] != '\n' {
+    step := diag_utf8_len(source[at])
+    if at + step > source.len { step = 1 }
+    at += step
+    col += 1
+  }
+  return at
+}
+
+fn query_line_start_at(source: str, pos: usize) usize {
+  p := pos
+  for p > 0 && source[p - 1] != '\n' { p -= 1 }
+  return p
+}
+
+fn query_line_indent_str(source: str, pos: usize) str {
+  ls := query_line_start_at(source, pos)
+  p := ls
+  for p < source.len && (source[p] == ' ' || source[p] == '\t') { p += 1 }
+  return source[ls..p]
+}
+
+fn query_scan_balanced(source: str, start: usize, open_ch: u8, close_ch: u8) usize {
+  depth: usize = 0
+  p := start
+  for p < source.len {
+    ch := source[p]
+    // Line comment
+    if ch == '/' && p + 1 < source.len && source[p + 1] == '/' {
+      for p < source.len && source[p] != '\n' { p += 1 }
+      continue
+    }
+    // Block string """..."""
+    if ch == '"' && p + 2 < source.len && source[p + 1] == '"' && source[p + 2] == '"' {
+      p += 3
+      for p < source.len && source[p] != '\n' { p += 1 }
+      if p < source.len { p += 1 }
+      for p < source.len {
+        ls := p
+        for p < source.len && source[p] != '\n' { p += 1 }
+        ln := strings.trim(source[ls..p])
+        if p < source.len { p += 1 }
+        if ln == "\"\"\"" { break }
+      }
+      continue
+    }
+    // Quoted string
+    if ch == '"' {
+      p += 1
+      for p < source.len {
+        if source[p] == '\\' && p + 1 < source.len {
+          p += 2
+          continue
+        }
+        if source[p] == '"' {
+          p += 1
+          break
+        }
+        p += 1
+      }
+      continue
+    }
+    // Raw string
+    if ch == '`' {
+      p += 1
+      for p < source.len && source[p] != '`' { p += 1 }
+      if p < source.len { p += 1 }
+      continue
+    }
+    if ch == open_ch {
+      depth += 1
+    } else if ch == close_ch {
+      if depth > 0 { depth -= 1 }
+      if depth == 0 { return p + 1 }
+    }
+    p += 1
+  }
+  return source.len
+}
+
+fn query_scan_value_end(source: str, start: usize) usize {
+  if start >= source.len { return start }
+  ch := source[start]
+  // Triple-quoted block string.
+  if ch == '"' && start + 2 < source.len && source[start + 1] == '"' && source[start + 2] == '"' {
+    p := start + 3
+    for p < source.len && source[p] != '\n' { p += 1 }
+    if p < source.len { p += 1 }
+    for p < source.len {
+      ls := p
+      for p < source.len && source[p] != '\n' { p += 1 }
+      ln := strings.trim(source[ls..p])
+      if ln == "\"\"\"" { return p }
+      if p < source.len { p += 1 }
+    }
+    return source.len
+  }
+  if ch == '"' {
+    p := start + 1
+    for p < source.len {
+      if source[p] == '\\' && p + 1 < source.len {
+        p += 2
+        continue
+      }
+      if source[p] == '"' { return p + 1 }
+      p += 1
+    }
+    return source.len
+  }
+  if ch == '`' {
+    p := start + 1
+    for p < source.len && source[p] != '`' { p += 1 }
+    if p < source.len { return p + 1 }
+    return source.len
+  }
+  if ch == '{' { return query_scan_balanced(source, start, '{', '}') }
+  if ch == '[' { return query_scan_balanced(source, start, '[', ']') }
+  p := start
+  for p < source.len {
+    b := source[p]
+    if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == ',' || b == '}' || b == ']' { break }
+    if b == '/' && p + 1 < source.len && source[p + 1] == '/' { break }
+    p += 1
+  }
+  return p
+}
+
+fn query_has_unquoted_comment(s: str) bool {
+  in_q := false
+  in_raw := false
+  i: usize = 0
+  for i < s.len {
+    c := s[i]
+    if in_raw {
+      if c == '`' { in_raw = false }
+      i += 1
+      continue
+    }
+    if in_q {
+      if c == '\\' && i + 1 < s.len {
+        i += 2
+        continue
+      }
+      if c == '"' { in_q = false }
+      i += 1
+      continue
+    }
+    if c == '"' {
+      in_q = true
+    } else if c == '`' {
+      in_raw = true
+    } else if c == '/' && i + 1 < s.len && s[i + 1] == '/' { return true }
+    i += 1
+  }
+  return false
+}
+
+fn query_is_ws(b: u8) bool {
+  return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+fn query_parse_replacement_value(raw: str) *const dcf.Value in region {
+  if raw.len == 0 || query_is_ws(raw[0]) || query_is_ws(raw[raw.len - 1]) || query_has_unquoted_comment(raw) {
+    return imp_make_string(raw)
+  }
+  wrapped := strings.format("v = {}\n", raw)
+  problem: dcf.Problem
+  _ = problem
+  tree := dcf.parse_tree(wrapped, &problem) catch {
+    return imp_make_string(raw)
+  }
+  if tree != nil && tree.kind == .Table && tree.count == 1 && tree.first != nil {
+    return tree.first
+  }
+  return imp_make_string(raw)
+}
+
+fn query_format_value_inline(val: *const dcf.Value) str in region {
+  if val.kind == .Table {
+    if val.count == 0 { return "{}" }
+    inner := dcf.format_value(val)
+    out: strings.Builder
+    strings.push(&out, "{\n")
+    lines := strings.splitter(inner, "\n")
+    for strings.next(&lines) {
+      if lines.item.len == 0 { continue }
+      strings.push(&out, "  ")
+      strings.push(&out, lines.item)
+      strings.push_byte(&out, '\n')
+    }
+    strings.push_byte(&out, '}')
+    return strings.text(&out)
+  }
+  formatted := dcf.format_value(val)
+  if formatted.len > 0 && formatted[formatted.len - 1] == '\n' {
+    formatted = formatted[..formatted.len - 1]
+  }
+  return formatted
+}
+
+fn query_reindent_multiline(text: str, indent: str) str in region {
+  if indent.len == 0 || !strings.contains(text, "\n") { return text }
+  out: strings.Builder
+  lines := strings.splitter(text, "\n")
+  first := true
+  for strings.next(&lines) {
+    if !first {
+      strings.push_byte(&out, '\n')
+      strings.push(&out, indent)
+    }
+    first = false
+    strings.push(&out, lines.item)
+  }
+  return strings.text(&out)
+}
+
+fn query_is_bare_key(name: str) bool {
+  if name.len == 0 { return false }
+  if !(bytes.ascii_is_alpha(name[0]) || name[0] == '_') { return false }
+  for b in name {
+    if !(bytes.ascii_is_alnum(b) || b == '_' || b == '-') { return false }
+  }
+  return true
+}
+
+fn query_push_key(out: *strings.Builder, name: str) in region {
+  if query_is_bare_key(name) {
+    strings.push(out, name)
+  } else {
+    push_quoted(out, name)
+  }
+}
+
+fn query_format_nested_insert(segs: []const QuerySeg, val: *const dcf.Value, base_indent: str) str in region {
+  out: strings.Builder
+  if segs.len == 1 {
+    strings.push(&out, base_indent)
+    query_push_key(&out, segs[0].key)
+    rhs := query_format_value_inline(val)
+    strings.push(&out, " = ")
+    strings.push(&out, query_reindent_multiline(rhs, base_indent))
+    return strings.text(&out)
+  }
+  for i in 0..segs.len - 1 {
+    strings.push(&out, base_indent)
+    for _ in 0..i { strings.push(&out, "  ") }
+    query_push_key(&out, segs[i].key)
+    strings.push(&out, " {\n")
+  }
+  leaf := segs[segs.len - 1]
+  leaf_indent_b: strings.Builder
+  strings.push(&leaf_indent_b, base_indent)
+  for _ in 0..segs.len - 1 { strings.push(&leaf_indent_b, "  ") }
+  leaf_indent := strings.text(&leaf_indent_b)
+  rhs := query_format_value_inline(val)
+  strings.push(&out, leaf_indent)
+  query_push_key(&out, leaf.key)
+  strings.push(&out, " = ")
+  strings.push(&out, query_reindent_multiline(rhs, leaf_indent))
+  strings.push_byte(&out, '\n')
+  depth := segs.len - 1
+  for depth > 0 {
+    depth -= 1
+    strings.push(&out, base_indent)
+    for _ in 0..depth { strings.push(&out, "  ") }
+    strings.push_byte(&out, '}')
+    if depth > 0 { strings.push_byte(&out, '\n') }
+  }
+  return strings.text(&out)
+}
+
+fn query_has_equals_before(source: str, val_start: usize) bool {
+  ls := query_line_start_at(source, val_start)
+  p := val_start
+  for p > ls {
+    p -= 1
+    c := source[p]
+    if c == ' ' || c == '\t' { continue }
+    return c == '='
+  }
+  return false
+}
+
+fn query_format_dotted_insert(segs: []const QuerySeg, val: *const dcf.Value, base_indent: str) str in region {
+  out: strings.Builder
+  strings.push(&out, base_indent)
+  for k in 0..segs.len {
+    if k > 0 { strings.push_byte(&out, '.') }
+    query_push_key(&out, segs[k].key)
+  }
+  rhs := query_format_value_inline(val)
+  strings.push(&out, " = ")
+  strings.push(&out, query_reindent_multiline(rhs, base_indent))
+  return strings.text(&out)
+}
+
+fn query_apply_set(source: str, root: *const dcf.Value, segs: []const QuerySeg, new_val: *const dcf.Value, err_out: *str) str in region {
+  // Walk existing local nodes as far as possible, tracking the deepest non-dotted table ancestor
+  // so inserting under a dotted key inside a `{ ... }` block or list element stays inside that block.
+  cur := root
+  matched: usize = 0
+  block_ancestor: *const dcf.Value = root
+  block_matched: usize = 0
+  for matched < segs.len {
+    seg := segs[matched]
+    nxt: *const dcf.Value = &dcf.missing
+    if seg.is_index {
+      nxt = dcf.at(cur, seg.index)
+    } else {
+      nxt = dcf.get(cur, seg.key)
+    }
+    if dcf.is_missing(nxt) || dcf.value_from_use(nxt) { break }
+    cur = nxt
+    matched += 1
+    if cur.kind == .Table && !dcf.value_dotted(cur) {
+      block_ancestor = cur
+      block_matched = matched
+    }
+  }
+
+  // Case 1: Target already exists locally -> surgically patch its value token span.
+  if matched == segs.len {
+    if cur.line == 0 || cur.column == 0 {
+      err_out.* = "target node has no source location"
+      return ""
+    }
+    val_start := query_line_col_to_byte(source, cur.line, cur.column)
+    if val_start >= source.len {
+      err_out.* = "could not locate target value span in source"
+      return ""
+    }
+    val_end := query_scan_value_end(source, val_start)
+    indent := query_line_indent_str(source, val_start)
+    rhs := query_format_value_inline(new_val)
+    rhs_indented := query_reindent_multiline(rhs, indent)
+    prefix_eq := ""
+    // If replacing a block table (`foo { ... }`, no `=`) with a non-table value, insert `= `.
+    if source[val_start] == '{' && !query_has_equals_before(source, val_start) &&
+      (rhs_indented.len == 0 || rhs_indented[0] != '{') {
+      prefix_eq = "= "
+    }
+    out: strings.Builder
+    strings.push(&out, source[..val_start])
+    strings.push(&out, prefix_eq)
+    strings.push(&out, rhs_indented)
+    strings.push(&out, source[val_end..])
+    return strings.text(&out)
+  }
+
+  // Case 2: Path doesn't exist locally -> ensure remaining segments are keys and ancestor is a table.
+  if cur.kind != .Table {
+    err_out.* = "cannot set child key on a non-table value"
+    return ""
+  }
+  for k in matched..segs.len {
+    if segs[k].is_index {
+      err_out.* = strings.format("array index [{}] out of range", segs[k].index)
+      return ""
+    }
+  }
+
+  // Subcase 2a: Append at root level.
+  if matched == 0 {
+    snippet := query_format_nested_insert(segs, new_val, "")
+    out: strings.Builder
+    strings.push(&out, source)
+    if source.len > 0 && source[source.len - 1] != '\n' {
+      strings.push_byte(&out, '\n')
+    }
+    strings.push(&out, snippet)
+    strings.push_byte(&out, '\n')
+    return strings.text(&out)
+  }
+
+  // Subcase 2b: Ancestor table was formed by dotted keys.
+  // If all matched ancestors are root-level dotted keys, append a dotted key at end of file.
+  // Otherwise fall through to Subcase 2c and insert a dotted key inside the enclosing `{ ... }` block.
+  use_dotted_insert := false
+  if dcf.value_dotted(cur) {
+    if block_matched == 0 {
+      out: strings.Builder
+      strings.push(&out, source)
+      if source.len > 0 && source[source.len - 1] != '\n' {
+        strings.push_byte(&out, '\n')
+      }
+      strings.push(&out, query_format_dotted_insert(segs, new_val, ""))
+      strings.push_byte(&out, '\n')
+      return strings.text(&out)
+    }
+    cur = block_ancestor
+    matched = block_matched
+    use_dotted_insert = true
+  }
+
+  // Subcase 2c: Ancestor is a `{ ... }` block or inline table -> insert before closing `}`.
+  brace_start := query_line_col_to_byte(source, cur.line, cur.column)
+  if brace_start >= source.len || source[brace_start] != '{' {
+    err_out.* = "could not locate ancestor table block in source"
+    return ""
+  }
+  brace_end_after := query_scan_balanced(source, brace_start, '{', '}')
+  if brace_end_after <= brace_start + 1 || source[brace_end_after - 1] != '}' {
+    err_out.* = "could not locate closing '}' of ancestor table"
+    return ""
+  }
+  close_brace := brace_end_after - 1
+  is_multiline := strings.contains(source[brace_start..close_brace], "\n")
+
+  if !is_multiline {
+    // Inline table `{ ... }`.
+    rhs := query_format_value_inline(new_val)
+    inline_entry: strings.Builder
+    for k in matched..segs.len {
+      if k > matched { strings.push_byte(&inline_entry, '.') }
+      query_push_key(&inline_entry, segs[k].key)
+    }
+    strings.push(&inline_entry, " = ")
+    strings.push(&inline_entry, rhs)
+    entry_str := strings.text(&inline_entry)
+
+    out: strings.Builder
+    if cur.count == 0 {
+      strings.push(&out, source[..brace_start])
+      strings.push(&out, "{ ")
+      strings.push(&out, entry_str)
+      strings.push(&out, " }")
+      strings.push(&out, source[close_brace + 1..])
+    } else {
+      ins := close_brace
+      for ins > brace_start + 1 && (source[ins - 1] == ' ' || source[ins - 1] == '\t') {
+        ins -= 1
+      }
+      strings.push(&out, source[..ins])
+      if ins > brace_start + 1 && source[ins - 1] == ',' {
+        strings.push(&out, " ")
+      } else {
+        strings.push(&out, ", ")
+      }
+      strings.push(&out, entry_str)
+      strings.push(&out, source[ins..])
+    }
+    return strings.text(&out)
+  }
+
+  // Multi-line block table: insert cleanly before the closing `}` line.
+  close_line_start := query_line_start_at(source, close_brace)
+  member_indent := strings.format("{}  ", query_line_indent_str(source, close_brace))
+  if cur.first != nil && cur.first.key_line > 0 {
+    first_pos := query_line_col_to_byte(source, cur.first.key_line, 1)
+    if first_pos < source.len {
+      mi := query_line_indent_str(source, first_pos)
+      if mi.len > 0 { member_indent = mi }
+    }
+  }
+  snippet := ""
+  if use_dotted_insert {
+    snippet = query_format_dotted_insert(segs[matched..], new_val, member_indent)
+  } else {
+    snippet = query_format_nested_insert(segs[matched..], new_val, member_indent)
+  }
+  out: strings.Builder
+  strings.push(&out, source[..close_line_start])
+  if close_line_start > 0 && source[close_line_start - 1] != '\n' {
+    strings.push_byte(&out, '\n')
+  }
+  strings.push(&out, snippet)
+  strings.push_byte(&out, '\n')
+  strings.push(&out, source[close_line_start..])
+  return strings.text(&out)
+}
+
+fn cmd_set(arguments: []str) i32 in region {
+  write_back := false
+  no_schema := false
+  end_of_flags := false
+  schema_paths: [32]str
+  schema_count: usize = 0
+  pos_args: [4]str
+  pos_count: usize = 0
+  i: usize = 0
+  for i < arguments.len {
+    arg := arguments[i]
+    if !end_of_flags {
+      if arg == "--" {
+        end_of_flags = true
+        i += 1
+        continue
+      }
+      if arg == "-h" || arg == "--help" { return print_subcommand_help("set") }
+      if arg == "--write" || arg == "-w" {
+        write_back = true
+        i += 1
+        continue
+      }
+      if arg == "--no-schema" {
+        no_schema = true
+        i += 1
+        continue
+      }
+      if arg == "--schema" {
+        if i + 1 >= arguments.len || schema_count >= 32 {
+          console.eprintln("dcf set: --schema requires a schema path")
+          return 2
+        }
+        schema_paths[schema_count] = arguments[i + 1]
+        schema_count += 1
+        i += 2
+        continue
+      }
+    }
+    if pos_count < 3 {
+      // Allow negative numbers like `-10` as VALUE (3rd positional arg), or anything after `--`.
+      if !end_of_flags && pos_count < 2 && arg.len > 1 && arg[0] == '-' {
+        return unknown_flag("set", arg)
+      }
+      pos_args[pos_count] = arg
+      pos_count += 1
+      i += 1
+      continue
+    }
+    if !end_of_flags && arg.len > 1 && arg[0] == '-' { return unknown_flag("set", arg) }
+    console.eprintln("dcf set: unexpected extra argument '{}'", arg)
+    return 2
+  }
+  if pos_count != 3 { return print_subcommand_usage("set") }
+  file_path := pos_args[0]
+  query_path := pos_args[1]
+  raw_value := pos_args[2]
+
+  if write_back && file_path == "-" {
+    console.eprintln("dcf set: --write cannot be used with stdin")
+    return 2
+  }
+
+  segs: [64]QuerySeg
+  path_err: str = ""
+  seg_count := query_parse_path(query_path, segs[..], &path_err)
+  if path_err.len > 0 || seg_count == 0 {
+    console.eprintln("dcf set: {}", path_err)
+    return 2
+  }
+
+  source := read(file_path) catch err {
+    console.eprintln("dcf set: {}: {}", file_path, err)
+    return 1
+  }
+
+  problem: dcf.Problem
+  loader := make_fs_schema_loader()
+  base: str = ""
+  if file_path != "-" { base = normalize_path(file_path) }
+  root := dcf.parse_tree_unresolved_with_loader(source, base, &loader, &problem) catch {
+    return report_with_source(file_path, source, &problem)
+  }
+
+  new_val := query_parse_replacement_value(raw_value)
+  patch_err: str = ""
+  patched := query_apply_set(source, root, segs[..seg_count], new_val, &patch_err)
+  if patch_err.len > 0 {
+    console.eprintln("dcf set: {}: {}", query_path, patch_err)
+    return 1
+  }
+
+  // Validate modified output (syntax + schema unless --no-schema).
+  new_root := dcf.parse_tree_with_loader(patched, base, &loader, &problem) catch {
+    return report_with_source(file_path, patched, &problem)
+  }
+  if !no_schema {
+    if schema_count == 0 {
+      headers: [32]SchemaHeader
+      schema_disabled := false
+      hcount := extract_schema_headers_with_extend(&loader, base, patched, headers[..], &schema_disabled)
+      if !schema_disabled {
+        for hi in 0..hcount {
+          if headers[hi].fragment.len > 0 {
+            schema_paths[schema_count] = strings.format("{}#{}", headers[hi].resolved_path, headers[hi].fragment)
+          } else {
+            schema_paths[schema_count] = headers[hi].resolved_path
+          }
+          schema_count += 1
+        }
+      }
+    }
+    if schema_count > 0 {
+      rules: *const dcf.Schema = nil
+      for si in 0..schema_count {
+        parsed := load_schema_file(schema_paths[si], &problem)
+        if parsed == nil { return 1 }
+        if rules == nil {
+          rules = parsed
+        } else {
+          rules = dcf.merge_schemas(rules, parsed, &problem) catch { return report(schema_paths[si], &problem) }
+        }
+      }
+      problems := dcf.check_all(new_root, rules)
+      if problems.len > 0 {
+        for p_idx in 0..problems.len {
+          _ = report_with_source(file_path, patched, &problems[p_idx])
+        }
+        return 1
+      }
+    }
+  }
+
+  if write_back {
+    fs.write_text(file_path, patched) catch err {
+      console.eprintln("dcf set: {}: {}", file_path, err)
+      return 1
+    }
+    return 0
+  }
+  console.print("{}", patched)
+  return 0
+}

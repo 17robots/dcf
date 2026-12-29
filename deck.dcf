@@ -1,0 +1,72 @@
+//@schema $deck/deck.schema.dcf
+// Task recipes for dcf (mirrors justfile). Run `deck list` to see available recipes.
+
+shell = [bash, "-euo", pipefail, "-c"]
+default = verify
+
+vars {
+  dyn { env = DYN, default = dyn }
+}
+
+recipes {
+  build {
+    doc = "Build release build/dcf and C99 build/dcf-c"
+    sh = """
+      mkdir -p build
+      {{dyn}} build dyn --release --output build/dcf
+      cc -std=c99 -Wall -Wextra -Wpedantic -Werror -O2 -o build/dcf-c c/dcf_tool.c -lm
+      """
+  }
+
+  check {
+    doc = "Type-check Dyn sources, C99 tool, and shell scripts"
+    sh = """
+      {{dyn}} check dyn
+      cc -std=c99 -Wall -Wextra -Wpedantic -Werror -O2 -fsyntax-only c/dcf_tool.c
+      bash -n scripts/install.sh
+      """
+  }
+
+  test {
+    doc = "Run conformance, tooling, Dyn SDK unit tests, and C99 ASan/UBSan suite"
+    deps = [build]
+    sh = """
+      python3 tests/run.py build/dcf
+      python3 tests/run.py build/dcf-c
+      python3 tests/tools.py build/dcf build/dcf-c
+      {{dyn}} test dyn
+      cc -std=c99 -Wall -Wextra -g -fsanitize=address,undefined -o build/test-resolve c/test_resolve.c -lm
+      build/test-resolve
+      """
+  }
+
+  fmt {
+    doc = "Format Dyn sources"
+    sh = "{{dyn}} fmt dyn"
+  }
+
+  differential {
+    doc = "Run differential fuzzing suite comparing build/dcf and build/dcf-c"
+    deps = [build]
+    sh = "python3 tests/differential.py build/dcf build/dcf-c 3000"
+  }
+
+  site {
+    doc = "Build the documentation site into build/site"
+    sh = """
+      mkdir -p build
+      {{dyn}} build site --release --output build/dcf-site
+      build/dcf-site . build/site
+      """
+  }
+
+  "test-site" {
+    doc = "Build and validate the documentation site"
+    sh = "python3 tests/site.py"
+  }
+
+  verify {
+    doc = "Run check and test"
+    deps = [check, test]
+  }
+}

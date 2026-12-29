@@ -7,9 +7,9 @@ use "std/fs"
 use "std/process"
 use kitsite "../deps/kit/site"
 
-const Tagline: str = "A clean configuration format with first-class schemas, typed units, lossless formatting, and a built-in language server."
+const Tagline: str = "Configuration that stays readable for humans and verifiable for tools — no YAML coercion surprises, no JSON quote noise, and optional schemas when you want strict validation."
 
-const Logo: str = "<svg class=\"logo\" viewBox=\"0 0 32 32\" aria-hidden=\"true\"><rect width=\"32\" height=\"32\" rx=\"6\"/><path d=\"M11 8.5h-2.5v15H11M21 8.5h2.5v15H21M14.5 16h3\"/></svg>"
+const Logo: str = "<svg class=\"logo\" viewBox=\"0 0 32 32\" aria-hidden=\"true\"><rect width=\"32\" height=\"32\" rx=\"3\"/><path d=\"M11 8.5h-2.5v15H11M21 8.5h2.5v15H21M14.5 16h3\"/></svg>"
 
 const HeroDataSample: str = "//@schema app.schema.dcf\n\nname = chirp\nport = 18090\ntimeout = 5s\nmax_body = 4MiB\n\ndatabase {\n  host = localhost\n  path = data/chirp.sqlite3\n}\n\nroutes = [\n  { method = GET, path = / }\n  { method = POST, path = /login }\n]\n"
 
@@ -28,14 +28,7 @@ const TopTabs: [4]kitsite.NavLink = [
   .{ href: "spec.html", label: "Reference", section: "reference" },
 ]
 
-const SideLinks: [6]kitsite.NavLink = [
-  .{ href: "https://17robots.github.io/", label: "17robots Hub", section: "" },
-  .{ href: "https://17robots.github.io/dyn/", label: "Dyn Language", section: "" },
-  .{ href: "https://17robots.github.io/desk/", label: "Desk Orchestrator", section: "" },
-  .{ href: "https://17robots.github.io/dam/", label: "Dam IaC", section: "" },
-  .{ href: "https://17robots.github.io/draw/", label: "Draw Images", section: "" },
-  .{ href: "https://17robots.github.io/deck/", label: "Deck Pipelines", section: "" },
-]
+const SideLinks: [0]kitsite.NavLink = []
 
 const PathOverrides: [2]kitsite.PathRule = [
   .{ source: "SPEC.md", output: "spec.html" },
@@ -45,12 +38,12 @@ const PathOverrides: [2]kitsite.PathRule = [
 fn read_dcf_version(root: str) str in region out {
   region scratch(from: &out) {
     raw := fs.read_text(path.join(root, "dyn/main.dyn")) catch {
-      return "0.18.15"
+      return "0.18.16"
     }
     needle := "const Version: str = \""
-    at := strings.find(raw, needle) catch { return "0.18.15" }
+    at := strings.find(raw, needle) catch { return "0.18.16" }
     rest := raw[at + needle.len..]
-    close := strings.find_byte(rest, '"') catch { return "0.18.15" }
+    close := strings.find_byte(rest, '"') catch { return "0.18.16" }
     in out {
       return #clone(rest[..close])
     }
@@ -58,21 +51,23 @@ fn read_dcf_version(root: str) str in region out {
 }
 
 fn render_home(o: *kitsite.Out, site: *const kitsite.Site) in region {
-  kitsite.head(o, "", "DCF — Dyn Configuration Format", Tagline)
+  kitsite.head(o, "", "DCF — Typed Configuration Format", Tagline)
   kitsite.raw(o, "<body class=\"home\">\n")
   kitsite.top_bar(o, site.cfg, "", "", false)
   kitsite.raw(o, "<main id=\"dcf-content\">\n")
 
-  kitsite.raw(o, "<section class=\"band band-hero\">\n<div class=\"band-inner hero\">\n<div class=\"pitch\">\n<a class=\"release-pill\" href=\"changes.html\"><span class=\"dot\" aria-hidden=\"true\"></span><span>v")
+  // Hero
+  kitsite.raw(o, "<section class=\"band band-hero\">\n<div class=\"band-inner hero\">\n<div class=\"pitch\">\n<p class=\"hero-ver\"><a href=\"changes.html\">v")
   kitsite.text(o, site.version)
-  kitsite.raw(o, "</span><span class=\"sep\" aria-hidden=\"true\">&#183;</span><span>use/extend, dcf gen &amp; Dyn SDK &#8594;</span></a>\n<h1>DCF</h1>\n<p class=\"lead\">")
+  kitsite.raw(o, " &#183; DCF 0.6 spec</a></p>\n<h1>DCF</h1>\n<p class=\"lead\">")
   kitsite.text(o, Tagline)
-  kitsite.raw(o, "</p>\n<p class=\"actions\"><a class=\"button primary\" href=\"docs/getting-started.html\">Get Started</a><a class=\"button\" href=\"spec.html\">Read the Spec</a><a class=\"button\" href=\"docs/cli.html\">CLI Reference</a></p>\n")
+  kitsite.raw(o, "</p>\n<p class=\"actions\"><a class=\"button primary\" href=\"docs/getting-started.html\">Get Started</a><a class=\"action-link\" href=\"spec.html\">Specification</a><a class=\"action-link\" href=\"docs/cli.html\">CLI</a></p>\n")
   kitsite.raw(o, "<div class=\"hero-install\">\n<div class=\"install-box\"><span class=\"prompt\" aria-hidden=\"true\">$</span><code id=\"dcf-install-cmd\">mise use -g github:17robots/dcf@")
   kitsite.text(o, site.version)
-  kitsite.raw(o, "</code><button type=\"button\" class=\"install-copy\" data-copy-target=\"dcf-install-cmd\" aria-label=\"Copy install command\">Copy</button></div>\n<p class=\"install-meta\">Linux x64/ARM64 &#183; macOS ARM64 &#183; Windows x64 &#183; Single binary &amp; C99 header</p>\n</div>\n</div>\n")
+  kitsite.raw(o, "</code><button type=\"button\" class=\"install-copy\" data-copy-target=\"dcf-install-cmd\" aria-label=\"Copy install command\">Copy</button></div>\n<p class=\"install-meta\">Single binary &amp; C99 header (<code>c/dcf.h</code>)</p>\n</div>\n</div>\n")
 
-  kitsite.raw(o, "<div class=\"hero-code\">\n<div class=\"hero-window\">\n<div class=\"hero-chrome\"><span class=\"dots\" aria-hidden=\"true\"><i></i><i></i><i></i></span><div class=\"hero-tabs\" role=\"tablist\" aria-label=\"DCF example files\"><button type=\"button\" role=\"tab\" aria-selected=\"true\" class=\"hero-tab active\" data-tab=\"data\" data-cmd=\"dcf check app.dcf\" data-out=\"ok (0 errors)\">app.dcf</button><button type=\"button\" role=\"tab\" aria-selected=\"false\" class=\"hero-tab\" data-tab=\"schema\" data-cmd=\"dcf schema app.schema.dcf\" data-out=\"ok (0 errors)\">app.schema.dcf</button><button type=\"button\" role=\"tab\" aria-selected=\"false\" class=\"hero-tab\" data-tab=\"play\" data-cmd=\"dcf check app.dcf --schema app.schema.dcf\" data-out=\"ok (0 errors)\">Playground</button></div><span class=\"chrome-tag\">validated</span></div>\n")
+  // Workbench with live browser playground
+  kitsite.raw(o, "<div class=\"hero-code\">\n<div class=\"hero-window\">\n<div class=\"hero-chrome\"><div class=\"hero-tabs\" role=\"tablist\" aria-label=\"DCF example files\"><button type=\"button\" role=\"tab\" aria-selected=\"true\" class=\"hero-tab active\" data-tab=\"data\" data-cmd=\"dcf check app.dcf\" data-out=\"ok (0 errors)\">app.dcf</button><button type=\"button\" role=\"tab\" aria-selected=\"false\" class=\"hero-tab\" data-tab=\"schema\" data-cmd=\"dcf schema app.schema.dcf\" data-out=\"ok (0 errors)\">app.schema.dcf</button><button type=\"button\" role=\"tab\" aria-selected=\"false\" class=\"hero-tab\" data-tab=\"play\" data-cmd=\"dcf check app.dcf --schema app.schema.dcf\" data-out=\"ok (0 errors)\">Playground</button></div><span class=\"chrome-tag\">schema-checked</span></div>\n")
   kitsite.raw(o, "<div class=\"hero-pane\" data-pane=\"data\"><div class=\"code\" data-lang=\"dcf\"><pre><code>")
   kitsite.highlight_dcf(o, strings.trim_right(HeroDataSample))
   kitsite.raw(o, "</code></pre></div></div>\n")
@@ -84,44 +79,33 @@ fn render_home(o: *kitsite.Out, site: *const kitsite.Site) in region {
   kitsite.raw(o, "</textarea></div><div class=\"play-col\"><label class=\"play-label\" for=\"dcf-play-schema\">app.schema.dcf</label><textarea id=\"dcf-play-schema\" class=\"play-ed\" spellcheck=\"false\">")
   kitsite.text(o, PlaySchemaSample)
   kitsite.raw(o, "</textarea></div></div>\n<pre id=\"dcf-play-out\" class=\"play-out ok\" aria-live=\"polite\">ok (0 errors)</pre>\n</div>\n")
-  kitsite.raw(o, "<div class=\"hero-term\"><span class=\"t-prompt\">$</span> <span class=\"t-cmd\" id=\"hero-term-cmd\">dcf check app.dcf</span><span class=\"t-out\" id=\"hero-term-out\">ok (0 errors)</span></div>\n</div>\n</div>\n</div>\n")
+  kitsite.raw(o, "<div class=\"hero-term\"><span class=\"t-prompt\">$</span> <span class=\"t-cmd\" id=\"hero-term-cmd\">dcf check app.dcf</span><span class=\"t-out\" id=\"hero-term-out\">ok (0 errors)</span></div>\n</div>\n</div>\n</div>\n</section>\n")
 
-  kitsite.raw(o, "<div class=\"band-inner\">\n<div class=\"stats-bar\">\n")
-  kitsite.raw(o, "<div class=\"stat\"><span class=\"stat-n\">270+</span><span class=\"stat-l\">Conformance Tests</span></div>\n")
-  kitsite.raw(o, "<div class=\"stat\"><span class=\"stat-n\">11</span><span class=\"stat-l\">Built-in String Formats</span></div>\n")
-  kitsite.raw(o, "<div class=\"stat\"><span class=\"stat-n\">2</span><span class=\"stat-l\">Bit-for-bit SDKs (Dyn &amp; C99)</span></div>\n")
-  kitsite.raw(o, "<div class=\"stat\"><span class=\"stat-n\">0</span><span class=\"stat-l\">External Dependencies</span></div>\n")
+  // Value
+  kitsite.raw(o, "<section class=\"band\">\n<div class=\"band-inner\">\n")
+  kitsite.section_head(o, "Why DCF", "Start with a plain config file today; add a schema when mistakes start costing you time.")
+  kitsite.raw(o, "<div class=\"point-grid\">\n")
+  kitsite.point_item(o, "No silent type surprises", "Country codes like NO never turn into booleans, version numbers like 1.10 never lose precision, and durations (5s) or byte sizes (4MiB) are real types instead of string conventions.", "")
+  kitsite.point_item(o, "Catch bad config before deploy", "Attach a schema to flag typos, out-of-range ports, and missing fields in your editor or CI instead of finding out after a restart.", "")
+  kitsite.point_item(o, "Reuse config without template soup", "Layer environment overrides with extend and share typed definitions with use — avoiding brittle string-templated YAML and copy-pasted boilerplate.", "")
+  kitsite.point_item(o, "Instant editor feedback & easy embedding", "Any schema unlocks hover docs, completion, and diagnostics via dcf lsp, while Dyn and single-header C99 SDKs parse straight into typed structs.", "")
   kitsite.raw(o, "</div>\n</div>\n</section>\n")
 
-  kitsite.raw(o, "<section class=\"band band-why\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Why DCF?</h2>\n<div class=\"why-grid\">\n")
-  kitsite.raw(o, "<div class=\"why-card\"><span class=\"why-num\">01</span><h3>Zero Ambiguity</h3><p>Words are strings, numbers are numbers, and <code>true</code>/<code>false</code> are booleans — no YAML &ldquo;Norway problem&rdquo;, no silent type coercion, and clean comments everywhere.</p></div>\n")
-  kitsite.raw(o, "<div class=\"why-card\"><span class=\"why-num\">02</span><h3>Optional Schemas</h3><p>Start completely freeform with zero boilerplate, or add <code>.schema.dcf</code> files for bounds, formats, tagged unions, <code>any</code> subtrees, and composable <code>use</code> imports.</p></div>\n")
-  kitsite.raw(o, "<div class=\"why-card\"><span class=\"why-num\">03</span><h3>Complete Tooling</h3><p>Scaffold environment configs with <code>dcf init</code>, preserve comments with <code>dcf fmt</code>, export JSON &amp; JSON Schema, and get instant hover/quick-fix LSP diagnostics in your editor.</p></div>\n")
+  // Documentation
+  kitsite.raw(o, "<section class=\"band\">\n<div class=\"band-inner\">\n")
+  kitsite.section_head(o, "Documentation", "")
+  kitsite.raw(o, "<div class=\"doc-list\">\n")
+  kitsite.doc_row(o, "docs/syntax.html", "Data Syntax", "Tables, arrays, bare words, triple-quoted strings, durations, byte sizes, and overlays.")
+  kitsite.doc_row(o, "docs/schemas.html", "Schemas & Composition", "Type aliases, bounds, string formats, tagged unions, defaults, and use imports.")
+  kitsite.doc_row(o, "docs/cli.html", "CLI Reference", "Validation, formatting, JSON/YAML/TOML/.env import, query/patch, diff, infer, and doctor.")
+  kitsite.doc_row(o, "docs/dyn-sdk.html", "Dyn SDK", "Typed comptime decoding/encoding and schema validation in Dyn.")
+  kitsite.doc_row(o, "docs/c-sdk.html", "C99 SDK", "Single-header C99 parser, validator, and typed header codegen.")
+  kitsite.doc_row(o, "docs/editors.html", "Editors & LSP", "Set up dcf lsp and tree-sitter-dcf in VS Code, Zed, Helix, Neovim, and DNA.")
   kitsite.raw(o, "</div>\n</div>\n</section>\n")
 
-  kitsite.raw(o, "<section class=\"band band-build\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Designed for Real Configs</h2>\n<p class=\"band-sub\">Everything configuration needs — from human-readable syntax and typed units to overlays and schema composition.</p>\n<div class=\"domain-grid\">\n")
-  kitsite.feature_card(o, "docs/syntax.html", "Typed Data & Units", "First-class durations (5s, 250ms), byte sizes (4MiB, 64KiB), bare words, triple-quoted strings, dotted keys, and overlay merging.", "Data syntax")
-  kitsite.feature_card(o, "docs/schemas.html", "Schemas & use Imports", "Type aliases, min/max bounds, 11 linear-time formats, tagged table unions, constrained map keys, and composable use imports.", "Schema guide")
-  kitsite.feature_card(o, "docs/cli.html", "Scaffolding & Formatting", "Generate dev/prod starter configs from schemas with dcf init, format losslessly with dcf fmt -, and export JSON Schema.", "CLI reference")
-  kitsite.feature_card(o, "docs/editors.html", "Built-in LSP & Grammars", "Live multi-error diagnostics, quick-fix code actions, @deprecated hints, and Tree-sitter/TextMate grammars for every editor.", "Editors & LSP")
-  kitsite.raw(o, "</div>\n</div>\n</section>\n")
-
-  kitsite.raw(o, "<section class=\"band band-ecosystem\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">SDKs &amp; Ecosystem</h2>\n<p class=\"band-sub\">Two differentially-fuzzed implementations (Dyn and single-header C99) guaranteed to agree on every input.</p>\n<div class=\"eco-grid\">\n")
-  kitsite.eco_card(o, "docs/dyn-sdk.html", "Pure Dyn", "Dyn SDK (dyn/dcf)", "Parse straight into Dyn structs with dcf.parse<T>, encode back with dcf.encode<T>, derive schemas with dcf.schema_of<T>, or generate code with dcf gen dyn.", "Zero C deps · Dyn 0.1.0-preview.98+")
-  kitsite.eco_card(o, "docs/c-sdk.html", "Single Header", "C99 SDK (c/dcf.h)", "Drop one MIT-licensed C99 header into any C/C++/FFI project for parsing, schema validation, dcf_write serialization, and typed structs via dcf gen c.", "C99 · ASan/UBSan verified")
-  kitsite.eco_card(o, "docs/editors.html", "Editors", "LSP & Grammars", "Built into DNA Editor and dyn-editors (VS Code, Zed, Helix, Neovim), plus Highlight.js, PrismJS, Chroma, Pygments, Shiki, and bat.", "dcf lsp · tree-sitter-dcf")
-  kitsite.raw(o, "</div>\n</div>\n</section>\n")
-
-  kitsite.raw(o, "</main>\n<div class=\"band-foot\"><div class=\"band-inner\">\n<div class=\"foot-grid\">\n")
-  kitsite.raw(o, "<div class=\"foot-brand\"><div class=\"brand\">")
-  kitsite.raw(o, Logo)
-  kitsite.raw(o, "<span>DCF</span></div><p>Dyn Configuration Format (v")
-  kitsite.text(o, site.version)
-  kitsite.raw(o, "). Built by a zero-dependency static generator written in Dyn.</p></div>\n")
-  kitsite.raw(o, "<div class=\"foot-col\"><h4>Guide</h4><ul><li><a href=\"docs/getting-started.html\">Getting started</a></li><li><a href=\"docs/syntax.html\">Data syntax</a></li><li><a href=\"docs/schemas.html\">Schemas &amp; composition</a></li><li><a href=\"docs/cli.html\">CLI reference</a></li></ul></div>\n")
-  kitsite.raw(o, "<div class=\"foot-col\"><h4>SDKs &amp; Spec</h4><ul><li><a href=\"docs/dyn-sdk.html\">Dyn SDK</a></li><li><a href=\"docs/c-sdk.html\">C99 SDK</a></li><li><a href=\"spec.html\">DCF 0.6 specification</a></li><li><a href=\"changes.html\">Changelog</a></li></ul></div>\n")
-  kitsite.raw(o, "<div class=\"foot-col\"><h4>17robots</h4><ul><li><a href=\"https://17robots.github.io/\">All 17robots Tools</a></li><li><a href=\"https://17robots.github.io/dyn/\">Dyn Language</a></li><li><a href=\"https://17robots.github.io/desk/\">Desk Orchestrator</a></li><li><a href=\"https://17robots.github.io/dam/\">Dam IaC</a></li><li><a href=\"https://17robots.github.io/draw/\">Draw Images</a></li></ul></div>\n")
-  kitsite.raw(o, "</div>\n</div></div>\n<script>\n")
+  kitsite.raw(o, "</main>\n")
+  kitsite.home_footer(o, "DCF", site.version, site.cfg.repository, "changes.html", "Changelog")
+  kitsite.raw(o, "<script>\n")
   kitsite.raw(o, PlaygroundJsSrc)
   kitsite.raw(o, "</script>\n</body>\n</html>\n")
 }

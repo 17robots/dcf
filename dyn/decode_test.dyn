@@ -1,6 +1,7 @@
 use "dcf"
 use "core/strings"
 use "std/testing"
+use "core/mem"
 
 enum Level { Debug, Info, Warn }
 
@@ -323,7 +324,7 @@ storage { kind = local, path = /var/data }
 fn mem_schema_loader(user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult in region {
   _ = user
   _ = from_path
-  resolved := #clone(import_path)
+  resolved := mem.clone(import_path)
   case import_path {
     "types.schema.dcf" => return .{
       source: "type Port = u16 min 1\n",
@@ -462,7 +463,7 @@ fn test_any_and_raw_value_decode() {
 fn mem_data_loader(user: rawptr, from_path: str, import_path: str) dcf.SchemaLoadResult in region {
   _ = user
   _ = from_path
-  resolved := #clone(import_path)
+  resolved := mem.clone(import_path)
   case import_path {
     "base.dcf" => return .{
       source: "name = base_app\nport = 8080\ndatabase { host = localhost, path = base.db }\n",
@@ -762,8 +763,8 @@ fn diamond_test_resolve(_cnt: *usize, from_path: str, import_path: str) str in r
 fn test_perf_and_layout_invariants() {
   region {
     // Compact struct layout invariants.
-    testing.expect(#sizeof(dcf.Value) == 112, strings.format("Value size: {}", #sizeof(dcf.Value)))
-    testing.expect(#sizeof(dcf.Rule) == 152, strings.format("Rule size: {}", #sizeof(dcf.Rule)))
+    testing.expect(#typeof(dcf.Value).size == 112, strings.format("Value size: {}", #typeof(dcf.Value).size))
+    testing.expect(#typeof(dcf.Rule).size == 152, strings.format("Rule size: {}", #typeof(dcf.Rule).size))
 
     // Large table + large schema (exercises TableIndex & RuleIndex >= 16 threshold).
     doc_b: strings.Builder

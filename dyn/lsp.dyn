@@ -8,6 +8,7 @@ use "core/io"
 use "std/console"
 use "core/strings"
 use "std/fs"
+use "core/mem"
 
 const LspMaxCacheEntries: usize = 64
 const LspMaxHeaderLine: usize = 8192
@@ -131,9 +132,9 @@ fn lsp_make_doc(uri: str, text: str, version: u64) LspDoc {
     mem: region(label: "dcf.lsp.doc", limit: LspDocLimit),
   }
   in doc.mem {
-    doc.uri = #clone(uri)
+    doc.uri = mem.clone(uri)
     doc.path = normalize_path(uri_to_path(doc.uri))
-    doc.text = #clone(text)
+    doc.text = mem.clone(text)
     doc.starts = line_starts(doc.text)
     doc.can_be_infer_parent = lsp_doc_can_be_infer_parent(doc.uri, doc.path, doc.text)
   }
@@ -158,7 +159,7 @@ fn lsp_remove_doc(server: *LspServer, uri: str) {
   server.doc_seq += 1
   for i in 0..server.docs.len {
     if server.docs[i].uri == uri {
-      #delete(&server.docs, i)
+      _ = #remove(&server.docs, i)
       return
     }
   }
@@ -306,7 +307,7 @@ fn lsp_read_message(br: *bufio.Reader) str in region {
     }
   }
   if !has_len || content_len == 0 || content_len > LspMaxBody { return "" }
-  buf := #try_alloc([]u8, content_len) catch { return "" }
+  buf := #try_alloc_many(u8, content_len) catch { return "" }
   got := io.read_exact(bufio.reader_adapter(br), buf) catch 0
   if got < content_len { return "" }
   return #cast(str, buf)
@@ -494,7 +495,7 @@ fn lsp_schema_loader_fn(server: *LspServer, from_path: str, import_path: str) dc
     open_doc := lsp_find_doc_by_path(server, resolved)
     if open_doc != nil {
       return .{
-        source: #clone(open_doc.text),
+        source: mem.clone(open_doc.text),
         resolved_path: resolved,
         ok: true,
       }
@@ -667,7 +668,7 @@ fn lsp_stamp_valid(server: *LspServer, st: *const LspFileStamp) bool {
 }
 
 fn lsp_make_stamp(server: *LspServer, path: str) LspFileStamp in region {
-  st := LspFileStamp{ path: #clone(path) }
+  st := LspFileStamp{ path: mem.clone(path) }
   if server != nil {
     open_doc := lsp_find_doc_by_path(server, path)
     if open_doc != nil {
@@ -697,7 +698,7 @@ fn lsp_tracked_add_stamp(tl: *LspTrackedLoader, st: LspFileStamp) in region {
   }
   node := #alloc(LspFileStamp)
   node.* = .{
-    path: #clone(st.path),
+    path: mem.clone(st.path),
     size: st.size,
     inode: st.inode,
     modified_seconds: st.modified_seconds,
@@ -731,7 +732,7 @@ fn lsp_tracked_schema_loader_fn(tl: *LspTrackedLoader, from_path: str, import_pa
         doc_version: open_doc.version,
       })
       return .{
-        source: #clone(open_doc.text),
+        source: mem.clone(open_doc.text),
         resolved_path: resolved,
         ok: true,
       }
@@ -761,9 +762,9 @@ fn lsp_tracked_schema_loader_fn(tl: *LspTrackedLoader, from_path: str, import_pa
 
 fn lsp_clone_problem_in_region(dst: *dcf.Problem, src: *const dcf.Problem) in region {
   p_path: str = ""
-  if src.path.len > 0 { p_path = #clone(src.path) }
+  if src.path.len > 0 { p_path = mem.clone(src.path) }
   p_msg: str = ""
-  if src.message.len > 0 { p_msg = #clone(src.message) }
+  if src.message.len > 0 { p_msg = mem.clone(src.message) }
   dst.* = .{
     line: src.line,
     column: src.column,
@@ -841,12 +842,12 @@ fn lsp_data_cache_remove(server: *LspServer, target: *LspDataCacheEntry) {
 }
 
 fn lsp_cache_data_into(server: *LspServer, path: str, out_prob: *dcf.Problem, req_mem: *region) bool in region {
-  norm_path := #clone(path)
+  norm_path := mem.clone(path)
   open_doc := lsp_find_doc_by_path(server, path)
   root_stamp := #alloc(LspFileStamp)
   data_text: str = ""
   if open_doc != nil {
-    data_text = #clone(open_doc.text)
+    data_text = mem.clone(open_doc.text)
     root_stamp.* = .{
       path: norm_path,
       from_open_doc: true,
@@ -932,12 +933,12 @@ fn lsp_add_schema_parse_diag(diags: *json.Value, h: SchemaHeader, prob: *const d
 }
 
 fn lsp_cache_schema_into(server: *LspServer, h: SchemaHeader, diags: *json.Value, out_prob: *dcf.Problem, req_mem: *region) bool in region {
-  norm_path := #clone(h.resolved_path)
+  norm_path := mem.clone(h.resolved_path)
   open_doc := lsp_find_doc_by_path(server, h.resolved_path)
   root_stamp := #alloc(LspFileStamp)
   schema_text: str = ""
   if open_doc != nil {
-    schema_text = #clone(open_doc.text)
+    schema_text = mem.clone(open_doc.text)
     root_stamp.* = .{
       path: norm_path,
       from_open_doc: true,
@@ -1092,7 +1093,7 @@ fn lsp_infer_capture_open_stamps(server: *LspServer, target_path: str) *LspDocSt
     doc := &server.docs[i]
     if doc.path != target_path && doc.can_be_infer_parent {
       node := #alloc(LspDocStamp)
-      node.* = .{ path: #clone(doc.path), version: doc.version }
+      node.* = .{ path: mem.clone(doc.path), version: doc.version }
       if tail == nil { head = node } else { tail.next = node }
       tail = node
     }
@@ -1107,7 +1108,7 @@ fn lsp_clone_file_stamps(head: *const LspFileStamp) *LspFileStamp in region {
   for cur != nil {
     st := #alloc(LspFileStamp)
     st.* = .{
-      path: #clone(cur.path),
+      path: mem.clone(cur.path),
       size: cur.size,
       inode: cur.inode,
       modified_seconds: cur.modified_seconds,
@@ -1178,9 +1179,9 @@ fn lsp_infer_entry_valid(server: *LspServer, entry: *const LspInferCacheEntry) b
 
 fn lsp_clone_schema_header(h: SchemaHeader) SchemaHeader in region {
   return .{
-    raw_path: #clone(h.raw_path),
-    resolved_path: #clone(h.resolved_path),
-    fragment: #clone(h.fragment),
+    raw_path: mem.clone(h.raw_path),
+    resolved_path: mem.clone(h.resolved_path),
+    fragment: mem.clone(h.fragment),
     line: h.line,
   }
 }
@@ -1208,7 +1209,7 @@ fn lsp_infer_store_entry_in_region(server: *LspServer, src: *const LspInferCache
   if !src.found { open_stamps = lsp_infer_capture_open_stamps(server, src.target_path) }
   entry := #alloc(LspInferCacheEntry)
   entry.* = .{
-    target_path: #clone(src.target_path),
+    target_path: mem.clone(src.target_path),
     found: src.found,
     hcount: src.hcount,
     dir0_has: src.dir0_has,
@@ -1220,8 +1221,8 @@ fn lsp_infer_store_entry_in_region(server: *LspServer, src: *const LspInferCache
     next: server.infer_cache,
   }
   if src.found {
-    entry.parent_path = #clone(src.parent_path)
-    entry.fragment = #clone(src.fragment)
+    entry.parent_path = mem.clone(src.parent_path)
+    entry.fragment = mem.clone(src.fragment)
     for hi in 0..src.hcount { entry.headers[hi] = lsp_clone_schema_header(src.headers[hi]) }
     entry.parent_stamp = .{
       path: entry.parent_path,
@@ -1234,8 +1235,8 @@ fn lsp_infer_store_entry_in_region(server: *LspServer, src: *const LspInferCache
       next: nil,
     }
   } else {
-    if src.dir0.len > 0 { entry.dir0 = #clone(src.dir0) }
-    if src.dir1.len > 0 { entry.dir1 = #clone(src.dir1) }
+    if src.dir0.len > 0 { entry.dir0 = mem.clone(src.dir0) }
+    if src.dir1.len > 0 { entry.dir1 = mem.clone(src.dir1) }
     entry.scanned_stamps = lsp_clone_file_stamps(src.scanned_stamps)
   }
   server.infer_cache = entry
@@ -1305,8 +1306,8 @@ fn lsp_infer_parent_fragment_schema(server: *LspServer, uri: str) *const dcf.Sch
   pheaders: [32]SchemaHeader
   for i in 0..server.docs.len {
     if !server.docs[i].can_be_infer_parent { continue }
-    cand_path := #clone(server.docs[i].path)
-    cand_text := #clone(server.docs[i].text)
+    cand_path := mem.clone(server.docs[i].path)
+    cand_text := mem.clone(server.docs[i].text)
     cand_ver := server.docs[i].version
     frag: str = ""
     pcount: usize = 0
@@ -1831,8 +1832,8 @@ fn lsp_republish_open_data_docs(server: *LspServer, changed_uri: str) {
   for i in 0..server.docs.len {
     if server.docs[i].uri != changed_uri {
       region diag(label: "dcf.lsp.diag", limit: LspReqLimit, block: 64 * 1024) {
-        uri := #clone(server.docs[i].uri)
-        text := #clone(server.docs[i].text)
+        uri := mem.clone(server.docs[i].uri)
+        text := mem.clone(server.docs[i].text)
         lsp_publish_diagnostics(server, uri, text)
       }
     }
@@ -2406,7 +2407,7 @@ fn lsp_data_preview(server: *LspServer, label: str, target_path: str) str in reg
   open_doc := lsp_find_doc_by_path(server, target_path)
   text: str = ""
   if open_doc != nil {
-    text = #clone(open_doc.text)
+    text = mem.clone(open_doc.text)
   } else {
     text = read_regular_file(target_path, MaxFile) catch { return "" }
   }
@@ -2660,7 +2661,7 @@ fn lsp_handle_hover(server: *LspServer, params: *const json.Value) *json.Value i
   if line0 >= LspMaxLine { return json.push_null() }
   doc := lsp_find_doc(server, uri)
   if doc == nil { return json.push_null() }
-  line := #clone(lsp_line_of(doc.text, doc.starts, line0))
+  line := mem.clone(lsp_line_of(doc.text, doc.starts, line0))
   col0 := lsp_char_to_byte(line, col_char, server.utf8_positions)
   md: str = ""
   if lsp_is_schema_uri(uri) {
@@ -2737,7 +2738,7 @@ fn lsp_handle_hover(server: *LspServer, params: *const json.Value) *json.Value i
     rules := lsp_load_schema_for(server, uri, doc.text)
     resolved_root := lsp_resolve_data_with_schema(tolerant_root, rules)
     // 1. Hovering on a `//@schema ...` line gives a glimpse of that schema + resolved composite.
-    trimmed := lsp_trim_ws(#clone(line))
+    trimmed := lsp_trim_ws(mem.clone(line))
     rel := parse_schema_directive_path(trimmed)
     if rel.len > 0 {
       hfrag: str = ""
@@ -2937,8 +2938,8 @@ fn lsp_apply_prefixes_object(obj: *const json.Value) {
 fn lsp_republish_all_docs(server: *LspServer) {
   for i in 0..server.docs.len {
     region diag(label: "dcf.lsp.diag", limit: LspReqLimit, block: 64 * 1024) {
-      uri := #clone(server.docs[i].uri)
-      text := #clone(server.docs[i].text)
+      uri := mem.clone(server.docs[i].uri)
+      text := mem.clone(server.docs[i].text)
       lsp_publish_diagnostics(server, uri, text)
     }
   }
@@ -3362,13 +3363,13 @@ fn lsp_handle_completion(server: *LspServer, params: *const json.Value) *json.Va
   if line0 >= LspMaxLine { return items }
   doc := lsp_find_doc(server, uri)
   if doc == nil { return items }
-  line := #clone(lsp_line_of(doc.text, doc.starts, line0))
+  line := mem.clone(lsp_line_of(doc.text, doc.starts, line0))
   col0 := lsp_char_to_byte(line, col_char, server.utf8_positions)
   before := line[..col0]
   if lsp_complete_schema_directive(server, items, uri, before) { return items }
   if lsp_is_schema_uri(uri) {
-    schema_text := #clone(doc.text)
-    schema_before := #clone(before)
+    schema_text := mem.clone(doc.text)
+    schema_before := mem.clone(before)
     return lsp_complete_schema_doc(server, uri, schema_text, line0, schema_before)
   }
   if lsp_complete_use_or_extend(server, items, uri, before, false) { return items }
@@ -3810,7 +3811,7 @@ fn lsp_handle_references(server: *LspServer, params: *const json.Value) *json.Va
   if line0 >= LspMaxLine { return locs }
   doc := lsp_find_doc(server, uri)
   if doc == nil || lsp_is_schema_uri(uri) { return locs }
-  line := #clone(lsp_line_of(doc.text, doc.starts, line0))
+  line := mem.clone(lsp_line_of(doc.text, doc.starts, line0))
   col0 := lsp_char_to_byte(line, col_char, server.utf8_positions)
   root := lsp_parse_data_tolerant(server, uri, doc.text, line0)
   sym := lsp_symbol_at(doc.text, doc.starts, line0, col0, root)
@@ -3839,7 +3840,7 @@ fn lsp_handle_rename(server: *LspServer, params: *const json.Value) *json.Value 
   if line0 >= LspMaxLine { return json.push_null() }
   doc := lsp_find_doc(server, uri)
   if doc == nil || lsp_is_schema_uri(uri) { return json.push_null() }
-  line := #clone(lsp_line_of(doc.text, doc.starts, line0))
+  line := mem.clone(lsp_line_of(doc.text, doc.starts, line0))
   col0 := lsp_char_to_byte(line, col_char, server.utf8_positions)
   root := lsp_parse_data_tolerant(server, uri, doc.text, line0)
   sym := lsp_symbol_at(doc.text, doc.starts, line0, col0, root)
@@ -3873,7 +3874,7 @@ fn lsp_handle_definition(server: *LspServer, params: *const json.Value) *json.Va
   if line0 >= LspMaxLine { return json.push_null() }
   doc := lsp_find_doc(server, uri)
   if doc == nil { return json.push_null() }
-  line := #clone(lsp_line_of(doc.text, doc.starts, line0))
+  line := mem.clone(lsp_line_of(doc.text, doc.starts, line0))
   col0 := lsp_char_to_byte(line, col_char, server.utf8_positions)
   if !lsp_is_schema_uri(uri) {
     // Clicking on a `//@schema ...` line jumps to that exact schema file.
@@ -4356,8 +4357,8 @@ fn lsp_handle_code_action(server: *LspServer, params: *const json.Value) *json.V
     }
   }
   if !json.is_array(diags) { return actions }
-  doc_text := #clone(doc.text)
-  doc_starts := #clone(doc.starts)
+  doc_text := mem.clone(doc.text)
+  doc_starts := mem.clone(doc.starts)
   tried_raw := false
   raw_root: *const dcf.Value = nil
   has_blanked := false

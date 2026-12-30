@@ -363,7 +363,7 @@ fn format_unified_diff_labels(old_label: str, new_label: str, old_text: str, new
   if m > 0 && n > 0 && m * n <= 2000000 {
     // Classic LCS DP over the changed middle window.
     stride := n + 1
-    dp := #alloc([]u32, (m + 1) * stride)
+    dp := #alloc_many(u32, (m + 1) * stride)
     i := m
     for i > 0 {
       i -= 1

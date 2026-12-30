@@ -8,21 +8,21 @@ use "std/fs"
 
 fn cli_clone_strs(items: []const str) []const str in region {
   if items.len == 0 { return [] }
-  out := #alloc([]str, items.len)
+  out := #alloc_many(str, items.len)
   for i in 0..items.len { out[i] = items[i] }
   return out[..]
 }
 
 fn cli_clone_flags(items: []const kit.FlagDef) []const kit.FlagDef in region {
   if items.len == 0 { return [] }
-  out := #alloc([]kit.FlagDef, items.len)
+  out := #alloc_many(kit.FlagDef, items.len)
   for i in 0..items.len { out[i] = items[i] }
   return out[..]
 }
 
 fn cli_clone_cmds(items: []const kit.CmdDef) []const kit.CmdDef in region {
   if items.len == 0 { return [] }
-  out := #alloc([]kit.CmdDef, items.len)
+  out := #alloc_many(kit.CmdDef, items.len)
   for i in 0..items.len { out[i] = items[i] }
   return out[..]
 }
@@ -447,7 +447,7 @@ fn unknown_flag(cmd_name: str, bad_flag: str) i32 {
     if cmd_name.len > 0 {
       cmd := kit.find_cmd(app.commands, cmd_name)
       if cmd != nil {
-        merged := #alloc([]kit.FlagDef, cmd.flags.len + app.global_flags.len)
+        merged := #alloc_many(kit.FlagDef, cmd.flags.len + app.global_flags.len)
         for i in 0..cmd.flags.len { merged[i] = cmd.flags[i] }
         for i in 0..app.global_flags.len { merged[cmd.flags.len + i] = app.global_flags[i] }
         sug = kit.suggest_flag(flag_tok, merged[..])

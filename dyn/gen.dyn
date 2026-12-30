@@ -2,6 +2,7 @@
 use cfmt "core/fmt"
 use "dcf"
 use "core/strings"
+use "core/mem"
 
 // ------------------------------------------------------------ name helpers
 
@@ -1079,7 +1080,7 @@ fn dyn_gen_value_expr(g: *DynGen, r: *const dcf.Rule, type_name: str, val_expr: 
       idx := strings.format("i_{}", depth)
       inner_indent := strings.format("{}  ", indent)
       strings.push_format(out, "{}{} := dcf.length({})\n", indent, cnt, val_expr)
-      strings.push_format(out, "{}{} := #alloc([]{}, {})\n", indent, slc, elem_t, cnt)
+      strings.push_format(out, "{}{} := #alloc_many({}, {})\n", indent, slc, elem_t, cnt)
       strings.push_format(out, "{}{} := {}.first\n", indent, cur, val_expr)
       strings.push_format(out, "{}{}: usize = 0\n", indent, idx)
       strings.push_format(out, "{}for {} != nil {{\n", indent, cur)
@@ -1099,7 +1100,7 @@ fn dyn_gen_value_expr(g: *DynGen, r: *const dcf.Rule, type_name: str, val_expr: 
       idx := strings.format("i_{}", depth)
       inner_indent := strings.format("{}  ", indent)
       strings.push_format(out, "{}{} := dcf.length({})\n", indent, cnt, val_expr)
-      strings.push_format(out, "{}{} := #alloc([]dcf.MapEntry<{}>, {})\n", indent, slc, val_t, cnt)
+      strings.push_format(out, "{}{} := #alloc_many(dcf.MapEntry<{}>, {})\n", indent, slc, val_t, cnt)
       strings.push_format(out, "{}{} := {}.first\n", indent, cur, val_expr)
       strings.push_format(out, "{}{}: usize = 0\n", indent, idx)
       strings.push_format(out, "{}for {} != nil {{\n", indent, cur)
@@ -1265,7 +1266,7 @@ pub fn generate_dyn(rules: *const dcf.Schema, root_name: str, dcf_import: str) s
     strings.push(&buf, "}\n")
 
     in out {
-      return #clone(strings.text(&buf))
+      return mem.clone(strings.text(&buf))
     }
   }
 }
@@ -1861,7 +1862,7 @@ fn c_gen_table_struct(g: *CGen, r: *const dcf.Rule, hint: str, skip_key: str, is
     if !(skip_key.len > 0 && fc.name == skip_key) { total_fields += 1 }
     fc = fc.next
   }
-  primary_names := #alloc([]str, total_fields)
+  primary_names := #alloc_many(str, total_fields)
   fi: usize = 0
   fc = r.fields
   for fc != nil {
@@ -2020,7 +2021,7 @@ pub fn generate_c(rules: *const dcf.Schema, prefix_raw: str, root_raw: str) str 
     strings.push(&buf, "#ifdef __cplusplus\n}\n#endif\n\n")
     strings.push_format(&buf, "#endif /* {} */\n", guard)
     in out {
-      return #clone(strings.text(&buf))
+      return mem.clone(strings.text(&buf))
     }
   }
 }

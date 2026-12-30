@@ -5,6 +5,7 @@ use "core/path"
 use "core/strings"
 use "std/fs"
 use "std/process"
+use "core/mem"
 use kitsite "../deps/kit/site"
 
 const Tagline: str = "Configuration that stays readable for humans and verifiable for tools — no YAML coercion surprises, no JSON quote noise, and optional schemas when you want strict validation."
@@ -38,14 +39,14 @@ const PathOverrides: [2]kitsite.PathRule = [
 fn read_dcf_version(root: str) str in region out {
   region scratch(from: &out) {
     raw := fs.read_text(path.join(root, "dyn/main.dyn")) catch {
-      return "0.18.16"
+      return "0.18.17"
     }
     needle := "const Version: str = \""
-    at := strings.find(raw, needle) catch { return "0.18.16" }
+    at := strings.find(raw, needle) catch { return "0.18.17" }
     rest := raw[at + needle.len..]
-    close := strings.find_byte(rest, '"') catch { return "0.18.16" }
+    close := strings.find_byte(rest, '"') catch { return "0.18.17" }
     in out {
-      return #clone(rest[..close])
+      return mem.clone(rest[..close])
     }
   }
 }

@@ -1,6 +1,7 @@
 // dcf fmt: canonical formatter for DCF data files and DCF 0.3 schemas.
 use "dcf"
 use "core/strings"
+use "core/mem"
 
 nocopy struct Formatter {
   source: str,
@@ -79,7 +80,7 @@ fn fmt_inline_comment(f: *const Formatter, line_number: usize) str {
 }
 
 fn fmt_compute_close_lines(source: str, line_count: usize) []usize in region {
-  close_lines := #alloc([]usize, line_count)
+  close_lines := #alloc_many(usize, line_count)
   stack: [256]usize
   sp: usize = 0
   overflow: usize = 0
@@ -413,9 +414,9 @@ fn fmt_table_has_own(table: *const dcf.Value) bool {
 
 fn fmt_clone_problem(dst: *dcf.Problem, src: *const dcf.Problem) in region {
   p_path: str = ""
-  if src.path.len > 0 { p_path = #clone(src.path) }
+  if src.path.len > 0 { p_path = mem.clone(src.path) }
   p_msg: str = ""
-  if src.message.len > 0 { p_msg = #clone(src.message) }
+  if src.message.len > 0 { p_msg = mem.clone(src.message) }
   dst.* = .{
     line: src.line,
     column: src.column,
@@ -578,7 +579,7 @@ fn fmt_table_members(f: *Formatter, table: *const dcf.Value, indent: usize, top:
   if count <= small_items.len {
     items = small_items[..count]
   } else {
-    items = #alloc([]FmtDataItem, count)
+    items = #alloc_many(FmtDataItem, count)
   }
   idx: usize = 0
   u = dcf.value_uses(table)
@@ -704,7 +705,7 @@ pub fn format_data_with_loader(source: str, base_path: str, loader: *const dcf.S
     f := Formatter{
       source: source,
       starts: starts,
-      emitted_comments: #alloc([]bool, starts.len + 1),
+      emitted_comments: #alloc_many(bool, starts.len + 1),
       close_lines: fmt_compute_close_lines(source, starts.len),
       output: strings.make_builder(source.len + source.len / 8 + 64),
     }
@@ -714,12 +715,12 @@ pub fn format_data_with_loader(source: str, base_path: str, loader: *const dcf.S
         last -= 1
       }
       if last >= 1 { fmt_emit_comments(&f, last + 1, 0, true, true, false) }
-      in out { return #clone(strings.text(&f.output)) }
+      in out { return mem.clone(strings.text(&f.output)) }
     }
     root_last: usize = 0
     fmt_table_members(&f, root, 0, true, &root_last)
     fmt_emit_trailing_comments(&f, root_last, false)
-    in out { return #clone(strings.text(&f.output)) }
+    in out { return mem.clone(strings.text(&f.output)) }
   }
 }
 
@@ -998,7 +999,7 @@ fn fmt_schema_table_items(f: *Formatter, table: *const dcf.Rule, own_aliases: *c
   if count <= small_items.len {
     items = small_items[..count]
   } else {
-    items = #alloc([]FmtSchemaItem, count)
+    items = #alloc_many(FmtSchemaItem, count)
   }
   idx: usize = 0
   u = dcf.rule_uses(table)
@@ -1105,7 +1106,7 @@ pub fn format_schema_with_loader(source: str, base_path: str, loader: *const dcf
     f := Formatter{
       source: source,
       starts: starts,
-      emitted_comments: #alloc([]bool, starts.len + 1),
+      emitted_comments: #alloc_many(bool, starts.len + 1),
       close_lines: fmt_compute_close_lines(source, starts.len),
       output: strings.make_builder(source.len + source.len / 8 + 64),
     }
@@ -1120,6 +1121,6 @@ pub fn format_schema_with_loader(source: str, base_path: str, loader: *const dcf
     } else {
       fmt_emit_trailing_comments(&f, last_line, true)
     }
-    in out { return #clone(strings.text(&f.output)) }
+    in out { return mem.clone(strings.text(&f.output)) }
   }
 }

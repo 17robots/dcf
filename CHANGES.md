@@ -1,5 +1,9 @@
 # Changes
 
+## 0.18.17
+
+- **Toolchain & deps:** upgraded to Dyn `0.1.0-preview.101` (including `dcf gen dyn` `#alloc_many` codegen) and `kit` `v0.11.18`.
+
 ## 0.18.16
 
 - **Query, edit, import & schema inference:** added `dcf get` / `dcf set`, `dcf import` (JSON/TOML/YAML/`.env` to DCF), `dcf infer`, and `kit` CLI/diag/doctor/completions integration.

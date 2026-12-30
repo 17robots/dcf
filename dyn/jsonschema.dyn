@@ -2,6 +2,7 @@
 use "dcf"
 use "core/encoding/json"
 use "core/strings"
+use "core/mem"
 
 fn dcf_value_to_json(v: *const dcf.Value) *json.Value in region {
   case v.kind {
@@ -233,7 +234,7 @@ pub fn schema_to_json_schema(rules: *const dcf.Schema) str in region out {
     }
     encoded := json.encode_pretty(doc, 2)
     in out {
-      return #clone(encoded)
+      return mem.clone(encoded)
     }
   }
 }

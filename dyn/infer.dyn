@@ -5,6 +5,7 @@ use "core/bytes"
 use "core/strings"
 use "std/console"
 use "std/fs"
+use "core/mem"
 
 const InferMaskString: u32 = 1 << 0
 const InferMaskInt: u32 = 1 << 1
@@ -66,7 +67,7 @@ fn infer_find_or_add_field(tbl: *InferNode, name: str) *InferField in region {
     f = f.next
   }
   nf := #alloc(InferField)
-  nf.name = #clone(name)
+  nf.name = mem.clone(name)
   nf.node = infer_new_node()
   if tbl.fields_last == nil {
     tbl.fields_first = nf

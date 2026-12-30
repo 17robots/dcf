@@ -3,6 +3,7 @@
 use "dcf"
 use "core/bytes"
 use "core/strings"
+use "core/mem"
 
 const MaxMigrateDepth: usize = 128
 
@@ -90,9 +91,9 @@ pub fn migrate_schema(source: str, problem: *dcf.Problem) str!dcf.Err in region 
       text = migrate_v02_to_v03(source, &local_prob) catch err {
         in out {
           p_path: str = ""
-          if local_prob.path.len > 0 { p_path = #clone(local_prob.path) }
+          if local_prob.path.len > 0 { p_path = mem.clone(local_prob.path) }
           p_msg: str = ""
-          if local_prob.message.len > 0 { p_msg = #clone(local_prob.message) }
+          if local_prob.message.len > 0 { p_msg = mem.clone(local_prob.message) }
           problem.* = .{
             line: local_prob.line,
             column: local_prob.column,
@@ -106,9 +107,9 @@ pub fn migrate_schema(source: str, problem: *dcf.Problem) str!dcf.Err in region 
       text = migrate_v01_to_v03(source, &local_prob) catch err {
         in out {
           p_path: str = ""
-          if local_prob.path.len > 0 { p_path = #clone(local_prob.path) }
+          if local_prob.path.len > 0 { p_path = mem.clone(local_prob.path) }
           p_msg: str = ""
-          if local_prob.message.len > 0 { p_msg = #clone(local_prob.message) }
+          if local_prob.message.len > 0 { p_msg = mem.clone(local_prob.message) }
           problem.* = .{
             line: local_prob.line,
             column: local_prob.column,
@@ -131,7 +132,7 @@ pub fn migrate_schema(source: str, problem: *dcf.Problem) str!dcf.Err in region 
       fail .Schema
     }
     in out {
-      return #clone(text)
+      return mem.clone(text)
     }
   }
 }
@@ -596,7 +597,7 @@ fn line_starts(source: str) []usize in region {
     count += 1
     scan += off + 1
   }
-  starts := #alloc([]usize, count)
+  starts := #alloc_many(usize, count)
   starts[0] = 0
   line: usize = 1
   pos: usize = 0

@@ -8,6 +8,7 @@ use "core/strings"
 use "core/unicode/utf8"
 use "std/console"
 use "std/fs"
+use "core/mem"
 
 fn imp_node(kind: dcf.Kind) *dcf.Value in region {
   v := #alloc(dcf.Value)
@@ -37,7 +38,7 @@ fn imp_table_get(table: *dcf.Value, key: str) *dcf.Value {
 }
 
 fn imp_table_set(table: *dcf.Value, key: str, val: *dcf.Value) in region {
-  val.key = #clone(key)
+  val.key = mem.clone(key)
   existing := imp_table_get(table, key)
   if existing != nil {
     saved_next := existing.next
@@ -50,7 +51,7 @@ fn imp_table_set(table: *dcf.Value, key: str, val: *dcf.Value) in region {
 
 fn imp_make_string(text: str) *dcf.Value in region {
   v := imp_node(.String)
-  v.text = #clone(text)
+  v.text = mem.clone(text)
   return v
 }
 
@@ -617,7 +618,7 @@ fn toml_parse_literal_string(p: *TomlParser) str in region {
         for p.at + q < p.src.len && p.src[p.at + q] == '\'' && q < 5 { q += 1 }
         end := p.at + (q - 3)
         p.at += q
-        return #clone(p.src[start..end])
+        return mem.clone(p.src[start..end])
       }
       if p.src[p.at] == '\n' { p.line += 1 }
       p.at += 1
@@ -630,7 +631,7 @@ fn toml_parse_literal_string(p: *TomlParser) str in region {
   for p.at < p.src.len {
     ch := p.src[p.at]
     if ch == '\'' {
-      res := #clone(p.src[start..p.at])
+      res := mem.clone(p.src[start..p.at])
       p.at += 1
       return res
     }
@@ -677,7 +678,7 @@ fn toml_parse_key_segment(p: *TomlParser) str in region {
     toml_fail(p, "expected key")
     return ""
   }
-  return #clone(p.src[start..p.at])
+  return mem.clone(p.src[start..p.at])
 }
 
 fn toml_parse_key_path(p: *TomlParser, out: []str) usize in region {
